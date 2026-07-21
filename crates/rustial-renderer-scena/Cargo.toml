@@ -1,0 +1,25 @@
+[package]
+name = "rustial-renderer-scena"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+description = "Scena scene-graph renderer for the rustial 2.5D map engine"
+readme = "README.md"
+documentation = "https://docs.rs/rustial-renderer-scena"
+
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
+
+[dependencies]
+rustial-engine.workspace = true
+scena.workspace = true
+glam.workspace = true
+log.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]

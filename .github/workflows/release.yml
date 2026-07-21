@@ -1,0 +1,85 @@
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      stage:
+        description: Release stage to run
+        required: true
+        default: validate
+        type: choice
+        options:
+          - validate
+          - dry-run
+          - publish
+      version:
+        description: Crate version or tag name such as 1.0.0 or v1.0.0
+        required: false
+        type: string
+  push:
+    tags:
+      - "v*"
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+
+jobs:
+  release:
+    name: Release (${{ github.event_name == 'push' && 'publish' || github.event.inputs.stage }})
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+          components: clippy, rustfmt
+
+      - name: Install MSRV toolchain
+        run: rustup toolchain install 1.95.0
+
+      - name: Install cargo-audit
+        run: cargo install cargo-audit --locked
+
+      - name: Cache cargo registry and target
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: release-${{ runner.os }}-${{ hashFiles('**/Cargo.toml') }}
+          restore-keys: |
+            release-${{ runner.os }}-
+
+      - name: Validate release inputs
+        shell: pwsh
+        run: |
+          $stage = if ("${{ github.event_name }}" -eq "push") { "Publish" } else { "${{ github.event.inputs.stage }}" }
+          $version = if ("${{ github.event_name }}" -eq "push") { "${{ github.ref_name }}" } else { "${{ github.event.inputs.version }}" }
+
+          if ($stage -ne "Validate" -and [string]::IsNullOrWhiteSpace($version)) {
+              throw "A version or tag is required for dry-run and publish stages."
+          }
+
+          if ($stage -eq "Publish" -and [string]::IsNullOrWhiteSpace($env:CARGO_REGISTRY_TOKEN)) {
+              throw "CARGO_REGISTRY_TOKEN secret is required for publish stage."
+          }
+
+      - name: Run release stage
+        shell: pwsh
+        run: |
+          $stage = if ("${{ github.event_name }}" -eq "push") { "Publish" } else { ("${{ github.event.inputs.stage }}").Substring(0,1).ToUpper() + ("${{ github.event.inputs.stage }}").Substring(1) }
+          $version = if ("${{ github.event_name }}" -eq "push") { "${{ github.ref_name }}" } else { "${{ github.event.inputs.version }}" }
+
+          if ([string]::IsNullOrWhiteSpace($version)) {
+              pwsh ./scripts/release.ps1 -Stage $stage
+          }
+          else {
+              pwsh ./scripts/release.ps1 -Stage $stage -Version $version
+          }

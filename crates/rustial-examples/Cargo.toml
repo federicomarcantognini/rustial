@@ -1,0 +1,145 @@
+[package]
+name = "rustial-examples"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+default-run = "wgpu_basic"
+description = "Example binaries for the rustial library"
+
+# Bevy and scena both depend on glam, but scena enables `scalar-math` which
+# breaks Bevy's reflect types. Keep the two renderer demo sets on separate
+# features so they are never unified in one build graph.
+[features]
+default = ["bevy-examples", "wgpu-examples"]
+bevy-examples = [
+    "rustial/bevy-renderer",
+    "dep:rustial-renderer-bevy",
+    "dep:bevy",
+]
+wgpu-examples = [
+    "rustial/wgpu-renderer",
+    "dep:rustial-renderer-wgpu",
+    "dep:wgpu",
+    "dep:winit",
+    "dep:pollster",
+]
+scena-examples = [
+    "rustial/scena-renderer",
+    "dep:rustial-renderer-scena",
+    "dep:winit",
+]
+
+[lib]
+name = "rustial_examples"
+path = "src/lib.rs"
+
+[[bin]]
+name = "bevy_basic"
+path = "src/bin/bevy_basic.rs"
+required-features = ["bevy-examples"]
+
+[[bin]]
+name = "bevy_camera_switch"
+path = "src/bin/bevy_camera_switch.rs"
+required-features = ["bevy-examples"]
+
+[[bin]]
+name = "bevy_debug_regression_check"
+path = "src/bin/bevy_debug_regression_check.rs"
+required-features = ["bevy-examples"]
+
+[[bin]]
+name = "bevy_flyto"
+path = "src/bin/bevy_flyto.rs"
+required-features = ["bevy-examples"]
+
+[[bin]]
+name = "bevy_flyto_terrain"
+path = "src/bin/bevy_flyto_terrain.rs"
+required-features = ["bevy-examples"]
+
+[[bin]]
+name = "bevy_flyto_terrain_ground"
+path = "src/bin/bevy_flyto_terrain_ground.rs"
+required-features = ["bevy-examples"]
+
+[[bin]]
+name = "bevy_flyto_terrain_notile"
+path = "src/bin/bevy_flyto_terrain_notile.rs"
+required-features = ["bevy-examples"]
+
+[[bin]]
+name = "bevy_geojson_overlay"
+path = "src/bin/bevy_geojson_overlay.rs"
+required-features = ["bevy-examples"]
+
+[[bin]]
+name = "bevy_model_placement"
+path = "src/bin/bevy_model_placement.rs"
+required-features = ["bevy-examples"]
+
+[[bin]]
+name = "bevy_network_gpkg"
+path = "src/bin/bevy_network_gpkg.rs"
+required-features = ["bevy-examples"]
+
+[[bin]]
+name = "bevy_terrain"
+path = "src/bin/bevy_terrain.rs"
+required-features = ["bevy-examples"]
+
+[[bin]]
+name = "bevy_viz"
+path = "src/bin/bevy_viz.rs"
+required-features = ["bevy-examples"]
+
+[[bin]]
+name = "wgpu_basic"
+path = "src/bin/wgpu_basic.rs"
+required-features = ["wgpu-examples"]
+
+[[bin]]
+name = "wgpu_offline_tiles"
+path = "src/bin/wgpu_offline_tiles.rs"
+required-features = ["wgpu-examples"]
+
+[[bin]]
+name = "wgpu_winit_terrain"
+path = "src/bin/wgpu_winit_terrain.rs"
+required-features = ["wgpu-examples"]
+
+[[bin]]
+name = "wgpu_viz"
+path = "src/bin/wgpu_viz.rs"
+required-features = ["wgpu-examples"]
+
+[[bin]]
+name = "scena_basic"
+path = "src/bin/scena_basic.rs"
+required-features = ["scena-examples"]
+
+[[bin]]
+name = "scena_flyto"
+path = "src/bin/scena_flyto.rs"
+required-features = ["scena-examples"]
+
+[dependencies]
+rustial = { workspace = true, features = ["geojson", "geopackage", "terrain-rgb"] }
+rustial-engine.workspace = true
+rustial-renderer-wgpu = { workspace = true, optional = true }
+rustial-renderer-bevy = { workspace = true, optional = true }
+rustial-renderer-scena = { workspace = true, optional = true }
+
+bevy = { workspace = true, optional = true }
+wgpu = { workspace = true, optional = true }
+winit = { workspace = true, optional = true }
+pollster = { version = "0.4", optional = true }
+
+log.workspace = true
+env_logger.workspace = true
+
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }

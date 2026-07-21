@@ -1,0 +1,38 @@
+[package]
+name = "rustial-renderer-bevy"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+description = "Bevy Engine renderer for the rustial 2.5D map engine"
+readme = "README.md"
+documentation = "https://docs.rs/rustial-renderer-bevy"
+
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
+
+[features]
+default = ["http-tiles"]
+http-tiles = ["dep:reqwest", "dep:tokio"]
+
+[dependencies]
+rustial-engine.workspace = true
+bevy.workspace = true
+bytemuck.workspace = true
+glam.workspace = true
+log.workspace = true
+thiserror.workspace = true
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"], optional = true }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
+tokio = { version = "1", features = ["rt-multi-thread"], optional = true }
+
+[dev-dependencies]
+criterion = "0.5"
+
+[[bench]]
+name = "instanced_bars"
+harness = false

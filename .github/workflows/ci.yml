@@ -1,0 +1,285 @@
+name: CI
+
+on:
+  push:
+    branches: [master, main]
+  pull_request:
+    branches: [master, main]
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+
+jobs:
+  # -------------------------------------------------------------------
+  # Release contract drift guard
+  # -------------------------------------------------------------------
+  release-contract:
+    name: Validate Release Contract
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Validate release contract
+        shell: pwsh
+        run: pwsh ./scripts/release.ps1 -ContractOnly
+
+  # -------------------------------------------------------------------
+  # Style compatibility contract drift guard
+  # -------------------------------------------------------------------
+  style-compatibility-contract:
+    name: Validate Style Compatibility Contract
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Validate style compatibility contract
+        shell: pwsh
+        run: pwsh ./scripts/internal/validate-style-compatibility-contract.ps1
+
+  # -------------------------------------------------------------------
+  # Build & test (all crates, all platforms)
+  # -------------------------------------------------------------------
+  test:
+    name: Test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo registry & build
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.toml') }}
+          restore-keys: ${{ runner.os }}-cargo-
+
+      - name: Build workspace (all features)
+        run: cargo build --workspace --all-features -j 1
+
+      - name: Run tests (all features)
+        run: cargo test --workspace --all-features -j 1
+
+  # -------------------------------------------------------------------
+  # Cross-renderer parity (GPU-enabled, software renderer)
+  #
+  # Installs Mesa's lavapipe (Vulkan software renderer) on Linux and
+  # runs the cross-parity tests that compare WGPU and Bevy headless
+  # render output.  These tests gracefully skip on hosts without a
+  # GPU adapter, so the dedicated Mesa setup here ensures they
+  # actually execute.
+  #
+  # This job is allowed to fail because software renderers may not
+  # support every WGPU feature or may produce driver-specific
+  # artefacts.  The test thresholds (RMSE < 40) are tuned for this.
+  # -------------------------------------------------------------------
+  gpu-parity:
+    name: GPU Parity (lavapipe)
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install Mesa Vulkan drivers (lavapipe)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y mesa-vulkan-drivers libvulkan1 vulkan-tools
+
+      - name: Cache cargo registry & build
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: gpu-parity-${{ hashFiles('**/Cargo.toml') }}
+          restore-keys: gpu-parity-
+
+      - name: Compile cross-parity tests
+        run: cargo test --package rustial --features cross-parity --no-run
+
+      - name: Run cross-parity tests (Vulkan / lavapipe)
+        env:
+          WGPU_BACKEND: vulkan
+          VK_ICD_FILENAMES: /usr/share/vulkan/icd.d/lvp_icd.x86_64.json
+          WGPU_POWER_PREFERENCE: low
+        run: cargo test --package rustial --features cross-parity -- --nocapture
+
+      - name: Run WGPU headless renderer tests
+        env:
+          WGPU_BACKEND: vulkan
+          VK_ICD_FILENAMES: /usr/share/vulkan/icd.d/lvp_icd.x86_64.json
+          WGPU_POWER_PREFERENCE: low
+        run: cargo test --package rustial-renderer-wgpu -- --nocapture
+
+  # -------------------------------------------------------------------
+  # Clippy lint pass
+  # -------------------------------------------------------------------
+  clippy:
+    name: Clippy
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - name: Cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: clippy-${{ hashFiles('**/Cargo.toml') }}
+      - run: cargo clippy --workspace --all-targets --all-features -- -D warnings
+
+  # -------------------------------------------------------------------
+  # Formatting check
+  # -------------------------------------------------------------------
+  fmt:
+    name: Rustfmt
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - run: cargo fmt --all -- --check
+
+  # -------------------------------------------------------------------
+  # Documentation build
+  # -------------------------------------------------------------------
+  doc:
+    name: Documentation
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: doc-${{ hashFiles('**/Cargo.toml') }}
+      - run: cargo doc --workspace --no-deps --all-features
+
+  # -------------------------------------------------------------------
+  # MSRV verification
+  # -------------------------------------------------------------------
+  msrv:
+    name: MSRV (1.95)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.95.0
+      - name: Cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: msrv-${{ hashFiles('**/Cargo.toml') }}
+      - run: cargo check --workspace --all-features
+
+  # -------------------------------------------------------------------
+  # Security audit
+  # -------------------------------------------------------------------
+  audit:
+    name: Security Audit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install cargo-audit
+        run: cargo install cargo-audit --locked
+      - run: cargo audit
+
+  # -------------------------------------------------------------------
+  # WASM compile check (renderer-wgpu + facade must compile to wasm32)
+  # -------------------------------------------------------------------
+  wasm:
+    name: WASM
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - name: Cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: wasm-${{ hashFiles('**/Cargo.toml') }}
+      - name: Build WGPU renderer for WASM
+        run: cargo build --target wasm32-unknown-unknown -p rustial-renderer-wgpu
+      - name: Build facade crate for WASM (wgpu-renderer, no disk-cache)
+        run: cargo build --target wasm32-unknown-unknown -p rustial --features wgpu-renderer --no-default-features
+
+  # -------------------------------------------------------------------
+  # Performance benchmarks (engine + math crates)
+  # -------------------------------------------------------------------
+  bench:
+    name: Benchmarks
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Validate Performance Contract
+        shell: pwsh
+        run: pwsh ./scripts/internal/validate-performance-contract.ps1
+
+      - name: Cache cargo registry & build
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: bench-${{ hashFiles('**/Cargo.toml') }}
+
+      # Restore criterion baseline from previous runs for comparison.
+      - name: Restore benchmark baseline
+        uses: actions/cache@v4
+        with:
+          path: target/criterion
+          key: criterion-baseline-${{ github.ref_name }}
+          restore-keys: |
+            criterion-baseline-master
+
+      - name: Compile benchmarks (engine)
+        run: cargo bench -p rustial-engine --no-run
+
+      - name: Smoke-test engine benchmarks
+        run: cargo bench -p rustial-engine -- --test
+
+      - name: Save benchmark baseline
+        if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+        run: cargo bench -p rustial-engine -- --save-baseline ci-master
+
+      - name: Compare benchmarks against baseline
+        if: github.event_name == 'pull_request'
+        run: cargo bench -p rustial-engine -- --baseline ci-master --noise-threshold 0.10

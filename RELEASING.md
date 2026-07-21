@@ -1,0 +1,114 @@
+# Releasing `rustial`
+
+## Prerequisites
+
+- Rust `1.95` installed.
+- MSRV toolchain installed with `rustup toolchain install 1.95.0`.
+- `wasm32-unknown-unknown` target installed with `rustup target add wasm32-unknown-unknown`.
+- `cargo-audit` installed with `cargo install cargo-audit --locked`.
+- crates.io owner access for all published crates.
+- PowerShell available when using the scripted release flow locally.
+
+## Validation checklist
+
+Before running validation, confirm the intended release version is already set
+consistently in the workspace manifest and release notes:
+
+- `Cargo.toml` workspace package version
+- internal workspace dependency versions in `Cargo.toml`
+- `CHANGELOG.md` release heading
+- planned git tag
+- `scripts/release.ps1 -Stage DryRun -Version <version>` argument
+
+The checked-in manifest version is the source of truth. Do not publish or tag a
+release when the roadmap, changelog, and Cargo metadata disagree.
+
+Run these checks before publishing:
+
+- `./scripts/release.ps1 -ContractOnly -Version <version>`
+- `cargo build --workspace --all-features -j 1`
+- `cargo test --workspace --all-features -j 1`
+- `cargo clippy --workspace --all-targets --all-features -- -D warnings`
+- `cargo fmt --all -- --check`
+- `cargo doc --workspace --no-deps --all-features`
+- `cargo +1.95.0 check --workspace --all-features`
+- `cargo audit`
+- `cargo test --package rustial --features cross-parity --no-run`
+- `cargo build --target wasm32-unknown-unknown -p rustial --features wgpu-renderer --no-default-features`
+
+The serialized `-j 1` build and test commands are intentional for release validation on Windows. They avoid a toolchain/linker stability issue seen when many example binaries are compiled in parallel.
+
+The same validation set is automated by `scripts/release.ps1 -Stage Validate`
+and by the manual/tag-driven GitHub Actions release workflow.
+
+`scripts/release.ps1 -Stage Validate` writes a validation record under
+`target/release-evidence/` containing the exact command set, OS, toolchain
+versions, requested crate version, status, and any failure. Keep the relevant
+evidence file with the release notes or release issue when publishing.
+
+The release contract validator is intentionally separate from the expensive
+build/test commands. It fails fast when Cargo versions, internal workspace
+dependency versions, `CHANGELOG.md`, release documentation, CI/release workflow
+gates, style-spec compatibility documentation, support-contract tests, or the
+public facade panic policy drift out of sync. `-ContractOnly` also runs the
+style-compatibility contract guard so the committed matrix in
+`docs/style-spec-compatibility.md` stays tied to the Rust audit API.
+
+## Publish order
+
+Workspace crates must be published in dependency order:
+
+1. `rustial-engine`
+2. `rustial-renderer-wgpu`
+3. `rustial-renderer-bevy`
+4. `rustial`
+
+`rustial-examples` is `publish = false` and should not be released.
+
+## Dry-run sequence
+
+Because Cargo validates dependency versions against crates.io during packaging, later crates cannot pass `cargo publish --dry-run` until their internal dependencies are already available on crates.io.
+
+Run dry-runs in the same order as publication:
+
+1. `cargo publish --dry-run -p rustial-engine`
+2. Wait for `rustial-engine` `<version>` to become available on crates.io.
+3. `cargo publish --dry-run -p rustial-renderer-wgpu`
+4. `cargo publish --dry-run -p rustial-renderer-bevy`
+5. Wait for both renderer crates to become available on crates.io.
+6. `cargo publish --dry-run -p rustial`
+
+The reproducible scripted path is:
+
+- `pwsh ./scripts/release.ps1 -Stage Validate`
+- `pwsh ./scripts/release.ps1 -Stage DryRun -Version <version>`
+
+The dry-run stage stops with a clear message whenever a dependency crate version
+has not propagated to crates.io yet.
+
+## Publish sequence
+
+After the dry-runs succeed, publish in the same order:
+
+1. `cargo publish -p rustial-engine`
+2. `cargo publish -p rustial-renderer-wgpu`
+3. `cargo publish -p rustial-renderer-bevy`
+4. `cargo publish -p rustial`
+
+The reproducible scripted path is:
+
+- create and push the release tag `v<version>`
+- run `pwsh ./scripts/release.ps1 -Stage Publish -Version v<version>`
+
+During publish, the script waits for each just-published crate version to appear
+on crates.io before continuing to the dependent crate.
+
+## GitHub Actions flow
+
+The repository includes `.github/workflows/release.yml`.
+
+- `workflow_dispatch` supports `validate`, `dry-run`, and `publish` stages.
+- pushing a tag matching `v*` runs the publish stage automatically.
+- the workflow installs the stable toolchain, adds `wasm32-unknown-unknown`,
+  runs the same validation checklist, and then executes the scripted release
+  sequence.

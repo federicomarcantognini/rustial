@@ -1,0 +1,75 @@
+[workspace]
+resolver = "2"
+default-members = ["crates/rustial-examples"]
+
+members = [
+    "crates/rustgeo",
+    "crates/rustial",
+    "crates/rustial-engine",
+    "crates/rustial-renderer-wgpu",
+    "crates/rustial-renderer-bevy",
+    "crates/rustial-renderer-scena",
+    "crates/rustial-examples",
+]
+
+[workspace.package]
+version = "0.0.1"
+edition = "2021"
+rust-version = "1.95"
+license = "MIT"
+repository = "https://github.com/federicomarcantognini/rustial"
+keywords = ["map", "geospatial", "wgpu", "bevy", "rendering"]
+categories = ["graphics", "game-development", "science::geo"]
+
+[workspace.dependencies]
+# Internal crates
+rustgeo = { path = "crates/rustgeo", version = "0.0.1" }
+rustial-engine = { path = "crates/rustial-engine", version = "0.0.1" }
+rustial-renderer-wgpu = { path = "crates/rustial-renderer-wgpu", version = "0.0.1" }
+rustial-renderer-bevy = { path = "crates/rustial-renderer-bevy", version = "0.0.1" }
+rustial-renderer-scena = { path = "crates/rustial-renderer-scena", version = "0.0.1" }
+rustial = { path = "crates/rustial", version = "0.0.1" }
+
+# Math and linear algebra
+glam = "0.32"
+
+# Rendering
+wgpu = "29.0.3"
+bytemuck = { version = "1", features = ["derive"] }
+scena = "1.7"
+
+# Bevy
+bevy = { version = "0.19", default-features = false, features = [
+    "bevy_render",
+    "bevy_core_pipeline",
+    "bevy_asset",
+    "bevy_winit",
+    "bevy_window",
+    "bevy_pbr",
+    "bevy_log",
+    "bevy_text",
+    "bevy_ui",
+] }
+# Logging
+log = "0.4"
+env_logger = "0.11"
+
+# Error handling
+thiserror = "2"
+
+# Planar geometry (buffer / boolean ops)
+geo = "0.33"
+
+# Windowing (examples only)
+winit = "0.30"
+
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 3
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+
