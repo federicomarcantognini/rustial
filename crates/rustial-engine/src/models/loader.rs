@@ -143,14 +143,19 @@ fn extract_gltf_material(
     let alpha_cutoff = mat.alpha_cutoff().unwrap_or(0.5);
     let double_sided = mat.double_sided();
 
+    // `Texture::source()` returns `Option` under the gltf `allow_empty_texture`
+    // feature (enabled unconditionally in Cargo.toml); an empty texture maps to
+    // no texture index.
     let tex_idx = |info: Option<gltf::texture::Info<'_>>| -> Option<usize> {
-        Some(info?.texture().source().index())
+        Some(info?.texture().source()?.index())
     };
 
-    let normal_tex_idx = mat.normal_texture().map(|nt| nt.texture().source().index());
+    let normal_tex_idx = mat
+        .normal_texture()
+        .and_then(|nt| nt.texture().source().map(|s| s.index()));
     let occlusion_tex_idx = mat
         .occlusion_texture()
-        .map(|ot| ot.texture().source().index());
+        .and_then(|ot| ot.texture().source().map(|s| s.index()));
 
     PbrMaterial {
         base_color_factor,

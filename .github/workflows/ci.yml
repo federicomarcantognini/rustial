@@ -42,6 +42,16 @@ jobs:
 
   # -------------------------------------------------------------------
   # Build & test (all crates, all platforms)
+  #
+  # NOTE: a single `--workspace --all-features` build is impossible: the
+  # `scena` renderer forces glam's `scalar-math` feature, which is
+  # incompatible with Bevy's SIMD-backed reflect types. Feature unification
+  # would make that global and break `bevy_reflect`. The gate therefore
+  # covers every feature across three renderer-disjoint invocations:
+  #   * renderer-independent core (engine + rustial-geo + wgpu), all features
+  #   * the Bevy + wgpu column (facade + examples)
+  #   * the scena + wgpu column (facade + examples)
+  # `-j 1` is intentional (Windows parallel-example-link stability).
   # -------------------------------------------------------------------
   test:
     name: Test (${{ matrix.os }})
@@ -66,29 +76,84 @@ jobs:
           key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.toml') }}
           restore-keys: ${{ runner.os }}-cargo-
 
-      - name: Build workspace (all features)
-        run: cargo build --workspace --all-features -j 1
+      - name: Build & test renderer-independent crates (all features)
+        run: cargo test -p rustial-engine -p rustial-geo -p rustial-renderer-wgpu --all-features -j 1 -- --test-threads=1
 
-      - name: Run tests (all features)
-        run: cargo test --workspace --all-features -j 1
+      - name: Build & test Bevy + wgpu column (facade + examples)
+        run: |
+          cargo test -p rustial --no-default-features --features bevy-renderer,wgpu-renderer,geojson,geopackage,shapefile,style-json,disk-cache,terrain-rgb,gltf,obj -j 1 -- --test-threads=1
+          cargo test -p rustial-examples --no-default-features --features bevy-examples,wgpu-examples -j 1 -- --test-threads=1
+
+      - name: Build & test scena + wgpu column (facade + examples)
+        run: |
+          cargo test -p rustial --no-default-features --features scena-renderer,wgpu-renderer,geojson,geopackage,shapefile,style-json,disk-cache,terrain-rgb,gltf,obj -j 1 -- --test-threads=1
+          cargo test -p rustial-examples --no-default-features --features scena-examples,wgpu-examples -j 1 -- --test-threads=1
 
   # -------------------------------------------------------------------
-  # Cross-renderer parity (GPU-enabled, software renderer)
+  # GPU render gate (REQUIRED) — headless WGPU rendering under lavapipe
   #
-  # Installs Mesa's lavapipe (Vulkan software renderer) on Linux and
-  # runs the cross-parity tests that compare WGPU and Bevy headless
-  # render output.  These tests gracefully skip on hosts without a
-  # GPU adapter, so the dedicated Mesa setup here ensures they
-  # actually execute.
+  # Installs Mesa's lavapipe (a software Vulkan device) so the headless
+  # WGPU render tests actually execute in CI instead of skipping on the
+  # adapterless GitHub runners. `RUSTIAL_REQUIRE_GPU=1` turns a missing
+  # adapter / failed device request from a silent test skip into a hard
+  # failure, so this gate cannot pass vacuously.
   #
-  # This job is allowed to fail because software renderers may not
-  # support every WGPU feature or may produce driver-specific
-  # artefacts.  The test thresholds (RMSE < 40) are tuned for this.
+  # GPU-test tiers (see docs/gpu-test-tiers.md):
+  #   * required            — must run and pass here (this job, blocking)
+  #   * flaky-with-owner     — `#[ignore]`d; exercised non-blocking below
+  #   * allowed-to-skip      — feature-gated skips inside the test itself
+  # -------------------------------------------------------------------
+  gpu-render:
+    name: GPU Render Gate (lavapipe, required)
+    runs-on: ubuntu-latest
+    env:
+      WGPU_BACKEND: vulkan
+      VK_ICD_FILENAMES: /usr/share/vulkan/icd.d/lvp_icd.x86_64.json
+      WGPU_POWER_PREFERENCE: low
+      RUSTIAL_REQUIRE_GPU: "1"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install Mesa Vulkan drivers (lavapipe)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y mesa-vulkan-drivers libvulkan1 vulkan-tools
+
+      - name: Cache cargo registry & build
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: gpu-render-${{ hashFiles('**/Cargo.toml') }}
+          restore-keys: gpu-render-
+
+      # Required tier: `#[ignore]`d (flaky-with-owner) tests are skipped;
+      # every other headless render test must obtain the lavapipe adapter
+      # (enforced by RUSTIAL_REQUIRE_GPU) and pass.
+      - name: Run required headless render tests
+        run: cargo test -p rustial-renderer-wgpu --test headless_render -- --nocapture
+
+  # -------------------------------------------------------------------
+  # GPU parity / quarantine (NON-BLOCKING, software renderer)
+  #
+  # Allowed to fail: cross-renderer RMSE comparison is driver-sensitive
+  # (lavapipe vs Bevy's PBR pipeline), and the flaky-with-owner tier is
+  # still exercised here so regressions surface without blocking merges.
   # -------------------------------------------------------------------
   gpu-parity:
-    name: GPU Parity (lavapipe)
+    name: GPU Parity + Quarantine (lavapipe)
     runs-on: ubuntu-latest
     continue-on-error: true
+    env:
+      WGPU_BACKEND: vulkan
+      VK_ICD_FILENAMES: /usr/share/vulkan/icd.d/lvp_icd.x86_64.json
+      WGPU_POWER_PREFERENCE: low
+      RUSTIAL_REQUIRE_GPU: "1"
     steps:
       - uses: actions/checkout@v4
 
@@ -110,22 +175,11 @@ jobs:
           key: gpu-parity-${{ hashFiles('**/Cargo.toml') }}
           restore-keys: gpu-parity-
 
-      - name: Compile cross-parity tests
-        run: cargo test --package rustial --features cross-parity --no-run
-
       - name: Run cross-parity tests (Vulkan / lavapipe)
-        env:
-          WGPU_BACKEND: vulkan
-          VK_ICD_FILENAMES: /usr/share/vulkan/icd.d/lvp_icd.x86_64.json
-          WGPU_POWER_PREFERENCE: low
         run: cargo test --package rustial --features cross-parity -- --nocapture
 
-      - name: Run WGPU headless renderer tests
-        env:
-          WGPU_BACKEND: vulkan
-          VK_ICD_FILENAMES: /usr/share/vulkan/icd.d/lvp_icd.x86_64.json
-          WGPU_POWER_PREFERENCE: low
-        run: cargo test --package rustial-renderer-wgpu -- --nocapture
+      - name: Run flaky-with-owner headless render tests
+        run: cargo test -p rustial-renderer-wgpu --test headless_render -- --ignored --nocapture
 
   # -------------------------------------------------------------------
   # Clippy lint pass
@@ -146,7 +200,17 @@ jobs:
             ~/.cargo/git
             target
           key: clippy-${{ hashFiles('**/Cargo.toml') }}
-      - run: cargo clippy --workspace --all-targets --all-features -- -D warnings
+      # Renderer-disjoint columns (see the Test job note on scena/Bevy glam).
+      - name: Clippy — renderer-independent core (all features)
+        run: cargo clippy -p rustial-engine -p rustial-geo -p rustial-renderer-wgpu --all-features --all-targets -- -D warnings
+      - name: Clippy — Bevy + wgpu column
+        run: |
+          cargo clippy -p rustial --no-default-features --features bevy-renderer,wgpu-renderer,geojson,geopackage,shapefile,style-json,disk-cache,terrain-rgb,gltf,obj --all-targets -- -D warnings
+          cargo clippy -p rustial-examples --no-default-features --features bevy-examples,wgpu-examples --all-targets -- -D warnings
+      - name: Clippy — scena + wgpu column
+        run: |
+          cargo clippy -p rustial --no-default-features --features scena-renderer,wgpu-renderer,geojson,geopackage,shapefile,style-json,disk-cache,terrain-rgb,gltf,obj --all-targets -- -D warnings
+          cargo clippy -p rustial-examples --no-default-features --features scena-examples,wgpu-examples --all-targets -- -D warnings
 
   # -------------------------------------------------------------------
   # Formatting check
@@ -178,7 +242,17 @@ jobs:
             ~/.cargo/git
             target
           key: doc-${{ hashFiles('**/Cargo.toml') }}
-      - run: cargo doc --workspace --no-deps --all-features
+      # Renderer-disjoint columns (see the Test job note on scena/Bevy glam).
+      - name: Doc — renderer-independent core (all features)
+        run: cargo doc -p rustial-engine -p rustial-geo -p rustial-renderer-wgpu --no-deps --all-features
+      - name: Doc — Bevy + wgpu column
+        run: |
+          cargo doc -p rustial --no-default-features --features bevy-renderer,wgpu-renderer,geojson,geopackage,shapefile,style-json,disk-cache,terrain-rgb,gltf,obj --no-deps
+          cargo doc -p rustial-renderer-bevy --no-deps
+      - name: Doc — scena + wgpu column
+        run: |
+          cargo doc -p rustial --no-default-features --features scena-renderer,wgpu-renderer,geojson,geopackage,shapefile,style-json,disk-cache,terrain-rgb,gltf,obj --no-deps
+          cargo doc -p rustial-renderer-scena --no-deps
 
   # -------------------------------------------------------------------
   # MSRV verification
@@ -197,7 +271,13 @@ jobs:
             ~/.cargo/git
             target
           key: msrv-${{ hashFiles('**/Cargo.toml') }}
-      - run: cargo check --workspace --all-features
+      # Renderer-disjoint columns (see the Test job note on scena/Bevy glam).
+      - name: MSRV check — renderer-independent core (all features)
+        run: cargo +1.95.0 check -p rustial-engine -p rustial-geo -p rustial-renderer-wgpu --all-features
+      - name: MSRV check — Bevy + wgpu column
+        run: cargo +1.95.0 check -p rustial --no-default-features --features bevy-renderer,wgpu-renderer,geojson,geopackage,shapefile,style-json,disk-cache,terrain-rgb,gltf,obj
+      - name: MSRV check — scena + wgpu column
+        run: cargo +1.95.0 check -p rustial --no-default-features --features scena-renderer,wgpu-renderer,geojson,geopackage,shapefile,style-json,disk-cache,terrain-rgb,gltf,obj
 
   # -------------------------------------------------------------------
   # Security audit

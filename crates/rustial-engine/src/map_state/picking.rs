@@ -939,6 +939,7 @@ impl MapState {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn pick_visualization_layer(
         &self,
         layer: &dyn std::any::Any,
@@ -1247,61 +1248,6 @@ fn model_horizontal_radius(instance: &ModelInstance) -> f64 {
     instance.scale * 0.5
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::layers::PickGeometryLayer;
-    use crate::{Feature, FeatureCollection, Geometry, LineString, PropertyValue};
-
-    #[test]
-    fn pick_geometry_layer_is_pickable_without_vector_meshes() {
-        let start = GeoCoord::new_checked(0.0, 0.0, 0.0).expect("valid coordinate");
-        let end = GeoCoord::new_checked(0.0, 0.001, 0.0).expect("valid coordinate");
-        let query = GeoCoord::new_checked(0.0, 0.0005, 0.0).expect("valid coordinate");
-        let layer = PickGeometryLayer::new(
-            "pick-layer",
-            FeatureCollection {
-                features: vec![Feature {
-                    geometry: Geometry::LineString(LineString {
-                        coords: vec![start, end],
-                    }),
-                    properties: HashMap::from([(
-                        "id".to_owned(),
-                        PropertyValue::String("edge-1".to_owned()),
-                    )]),
-                }],
-            },
-        )
-        .with_query_metadata(Some("logical-layer".to_owned()), Some("source".to_owned()))
-        .with_source_layer(Some("source-layer".to_owned()));
-
-        let mut state = MapState::new();
-        state.push_layer(Box::new(layer));
-        let result = state.pick_at_geo(
-            query,
-            PickOptions {
-                layers: vec!["pick-layer".to_owned()],
-                sources: vec!["source".to_owned()],
-                tolerance_meters: 0.25,
-                include_symbols: false,
-                include_models: false,
-                include_terrain_surface: false,
-                limit: 1,
-            },
-        );
-
-        assert_eq!(result.hits.len(), 1);
-        let hit = &result.hits[0];
-        assert_eq!(hit.feature_id.as_deref(), Some("edge-1"));
-        assert_eq!(hit.layer_id.as_deref(), Some("pick-layer"));
-        assert_eq!(hit.source_id.as_deref(), Some("source"));
-        assert_eq!(hit.source_layer.as_deref(), Some("source-layer"));
-
-        state.update();
-        assert!(state.vector_meshes().is_empty());
-    }
-}
-
 fn geo_distance_meters(a: &GeoCoord, b: &GeoCoord) -> f64 {
     let dlat = (a.lat - b.lat).to_radians();
     let dlon = (a.lon - b.lon).to_radians();
@@ -1425,4 +1371,59 @@ pub(super) fn vector_elevation_context_for_features(
     }
     let fingerprint = crate::layers::elevation_samples_fingerprint(&samples, fallback_to_flat);
     (samples, fallback_to_flat, fingerprint)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::layers::PickGeometryLayer;
+    use crate::{Feature, FeatureCollection, Geometry, LineString, PropertyValue};
+
+    #[test]
+    fn pick_geometry_layer_is_pickable_without_vector_meshes() {
+        let start = GeoCoord::new_checked(0.0, 0.0, 0.0).expect("valid coordinate");
+        let end = GeoCoord::new_checked(0.0, 0.001, 0.0).expect("valid coordinate");
+        let query = GeoCoord::new_checked(0.0, 0.0005, 0.0).expect("valid coordinate");
+        let layer = PickGeometryLayer::new(
+            "pick-layer",
+            FeatureCollection {
+                features: vec![Feature {
+                    geometry: Geometry::LineString(LineString {
+                        coords: vec![start, end],
+                    }),
+                    properties: HashMap::from([(
+                        "id".to_owned(),
+                        PropertyValue::String("edge-1".to_owned()),
+                    )]),
+                }],
+            },
+        )
+        .with_query_metadata(Some("logical-layer".to_owned()), Some("source".to_owned()))
+        .with_source_layer(Some("source-layer".to_owned()));
+
+        let mut state = MapState::new();
+        state.push_layer(Box::new(layer));
+        let result = state.pick_at_geo(
+            query,
+            PickOptions {
+                layers: vec!["pick-layer".to_owned()],
+                sources: vec!["source".to_owned()],
+                tolerance_meters: 0.25,
+                include_symbols: false,
+                include_models: false,
+                include_terrain_surface: false,
+                limit: 1,
+            },
+        );
+
+        assert_eq!(result.hits.len(), 1);
+        let hit = &result.hits[0];
+        assert_eq!(hit.feature_id.as_deref(), Some("edge-1"));
+        assert_eq!(hit.layer_id.as_deref(), Some("pick-layer"));
+        assert_eq!(hit.source_id.as_deref(), Some("source"));
+        assert_eq!(hit.source_layer.as_deref(), Some("source-layer"));
+
+        state.update();
+        assert!(state.vector_meshes().is_empty());
+    }
 }

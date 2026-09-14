@@ -747,7 +747,7 @@ renderer regressions, or unmeasured performance loss.
 | Production style/source ingestion | `StyleSpecDocument::ingest()` and `ingest_style_json()` preflight runtime source bindings, TileJSON/tile-template metadata, inline GeoJSON data, glyph templates, sprite JSON/image bindings, and host-consumed camera state before returning an executable `StyleDocument`. The focused `style_json::tests::production_ingestion_*` tests cover missing-binding diagnostics and successful resolution. | `DONE` |
 | Tile-pipeline parity certification | Engine telemetry can classify a run as instrumented, failed, or MapLibre/Mapbox parity-candidate using explicit FPS and coverage thresholds. | `DONE` |
 | Support-contract traceability | Every stable support-contract claim links to a test module, example, or public documentation section. | `NEXT` |
-| GPU/headless reliability | WGPU and Bevy headless tests are categorized as required, allowed-to-skip, or flaky-with-owner; no silent pass-through for release gates. | `NEXT` |
+| GPU/headless reliability | WGPU headless render tests are categorized (required / flaky-with-owner / allowed-to-skip) and enforced by a required `GPU Render Gate` CI job that runs them under Mesa lavapipe with `RUSTIAL_REQUIRE_GPU=1`, so a missing adapter is a hard failure rather than a silent skip (see `docs/gpu-test-tiers.md`). Bevy headless-test categorization remains open. | `PARTIAL` |
 | Dependency and security posture | `cargo audit`, MSRV checks, docs.rs all-features build, and wasm compile checks are mandatory release gates. | `NEXT` |
 
 ### Acceptance criteria

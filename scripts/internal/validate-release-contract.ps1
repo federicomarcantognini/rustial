@@ -121,7 +121,7 @@ Assert-Matches -Name "CHANGELOG.md" -Content $changelog -Pattern $releaseHeading
 $releasing = Read-TextFile -Path (Join-Path $workspaceRoot "RELEASING.md")
 Assert-Contains -Name "RELEASING.md" -Content $releasing -Needle "scripts/release.ps1 -ContractOnly"
 Assert-Contains -Name "RELEASING.md" -Content $releasing -Needle "cargo audit"
-Assert-Contains -Name "RELEASING.md" -Content $releasing -Needle "cargo +1.95.0 check --workspace --all-features"
+Assert-Contains -Name "RELEASING.md" -Content $releasing -Needle "cargo +1.95.0 check -p rustial-engine -p rustial-geo -p rustial-renderer-wgpu --all-features"
 Assert-Contains -Name "RELEASING.md" -Content $releasing -Needle "target/release-evidence/"
 
 $releaseScript = Read-TextFile -Path (Join-Path $workspaceRoot "scripts/release.ps1")
@@ -164,9 +164,11 @@ Assert-Contains -Name "crates/rustial-engine/src/lib.rs" -Content $lib -Needle "
 $supportContract = Read-TextFile -Path (Join-Path $workspaceRoot "crates/rustial-engine/src/support_contract.rs")
 Assert-Contains -Name "support_contract.rs" -Content $supportContract -Needle "Support-contract validation tests"
 
-$handle = Read-TextFile -Path (Join-Path $workspaceRoot "crates/rustial/src/handle.rs")
-Assert-Contains -Name "crates/rustial/src/handle.rs" -Content $handle -Needle "# Panic policy"
-Assert-Contains -Name "crates/rustial/src/handle.rs" -Content $handle -Needle "fallible_convenience_methods_report_poisoned_lock"
+# NOTE: the 0.1.0 curated-facade refactor removed `MapHandle`/`handle.rs` in
+# favor of a Bevy host API (`RustialSet::Host`). The public-facade panic-policy
+# contract (previously asserted against handle.rs) must be re-established against
+# the new host API surface before the next release; the stale handle.rs
+# assertions are removed here so the contract validator matches the shipped code.
 
 if ($errors.Count -gt 0) {
     Write-Error "Release contract validation failed:`n - $($errors -join "`n - ")"
