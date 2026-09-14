@@ -7,8 +7,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-09-14
+
 ### Changed
 - Updated the renderer stack to Bevy 0.19, WGPU 29.0.3, and Rust 1.95.
+- **BREAKING:** reorganized `rustial` into a curated host API — namespaced modules
+  (`camera`, `layers`, `geometry`, `style`, `tile`, `terrain`, `visualization`,
+  `picking`, renderer modules) plus an `engine` escape hatch — and decomposed the
+  `MapState` god object into submodules.
+- Renamed the `rustgeo` crate to `rustial-geo`.
+- Reworked CI and the release checklist onto a buildable, renderer-disjoint
+  feature-column matrix (renderer-independent core, Bevy + wgpu, scena + wgpu).
+  A single `--workspace --all-features` build is impossible — the `scena` renderer
+  forces glam `scalar-math`, incompatible with Bevy's reflect types under feature
+  unification — so `.github/workflows/ci.yml`, `scripts/release.ps1`,
+  `RELEASING.md`, and both contract validators validate every feature across the
+  three columns instead.
+
+### Added
+- Required GPU render gate: the WGPU headless render tests run under Mesa lavapipe
+  with `RUSTIAL_REQUIRE_GPU=1` so they execute rather than skipping silently on
+  adapterless runners. Tests are categorized (`required` / `flaky-with-owner` /
+  `allowed-to-skip`) in `docs/gpu-test-tiers.md`.
+
+### Fixed
+- The gltf loader is robust to the `allow_empty_texture` feature (Cargo unifies it
+  in via `scena`), so `--features gltf` compiles in every column.
+- The style-spec audit fixture test is self-contained — no gitignored
+  `resources/mapbox-gl-js` checkout dependency.
+- The facade `bevy` dev-dependency is gated behind `cross-parity` so the scena
+  column builds and tests without a conflicting Bevy in-graph.
 
 ## [0.0.1] - 2026-04-02
 

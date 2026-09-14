@@ -23,7 +23,7 @@ default = ["wgpu-renderer"]
 wgpu-renderer = ["dep:rustial-renderer-wgpu"]
 bevy-renderer = ["dep:rustial-renderer-bevy"]
 scena-renderer = ["dep:rustial-renderer-scena"]
-cross-parity = ["wgpu-renderer", "bevy-renderer"]
+cross-parity = ["wgpu-renderer", "bevy-renderer", "dep:bevy"]
 geojson = ["rustial-engine/geojson"]
 style-json = ["rustial-engine/style-json"]
 disk-cache = ["rustial-engine/disk-cache"]
@@ -44,8 +44,12 @@ log.workspace = true
 thiserror.workspace = true
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls"], optional = true }
 image = { version = "0.25", default-features = false, features = ["png"], optional = true }
+# `bevy` is only needed by the `cross-parity` integration test. It is pulled in
+# via the `cross-parity` feature (not as an unconditional dev-dependency) so the
+# scena renderer column — which forces glam `scalar-math`, incompatible with
+# Bevy's reflect types — can build and test without a conflicting Bevy in-graph.
+bevy = { workspace = true, optional = true }
 
 [dev-dependencies]
 pollster = "0.4"
 wgpu = { workspace = true }
-bevy = { workspace = true }

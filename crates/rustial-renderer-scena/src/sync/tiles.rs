@@ -3,9 +3,7 @@
 use std::collections::{HashMap, HashSet};
 
 use glam::DVec3;
-use rustial_engine::{
-    CameraProjection, DecodedImage, MapState, TileData, TileId, VisibleTile,
-};
+use rustial_engine::{CameraProjection, DecodedImage, MapState, TileData, TileId, VisibleTile};
 use scena::{
     Assets, Color, GeometryDesc, GeometryTopology, GeometryVertex, LookupError, MaterialDesc,
     MaterialHandle, NodeKey, Scene, Transform, Vec3,
@@ -89,12 +87,7 @@ impl TileSyncState {
         }
     }
 
-    fn material_for(
-        &mut self,
-        assets: &Assets,
-        color: Color,
-        color_key: u32,
-    ) -> MaterialHandle {
+    fn material_for(&mut self, assets: &Assets, color: Color, color_key: u32) -> MaterialHandle {
         if let Some(handle) = self.materials.get(&color_key) {
             return *handle;
         }
@@ -180,10 +173,7 @@ pub(crate) fn sync_tiles(
             continue;
         }
 
-        let node = scene
-            .mesh(unit_quad, material)
-            .transform(transform)
-            .add()?;
+        let node = scene.mesh(unit_quad, material).transform(transform).add()?;
         structural_changes += 1;
         tiles.nodes.insert(
             key,
@@ -238,11 +228,7 @@ fn average_color(image: &DecodedImage) -> Color {
     if count == 0 {
         return Color::from_srgb_u8(0x5a, 0x6b, 0x7a);
     }
-    Color::from_srgb_u8(
-        (r / count) as u8,
-        (g / count) as u8,
-        (b / count) as u8,
-    )
+    Color::from_srgb_u8((r / count) as u8, (g / count) as u8, (b / count) as u8)
 }
 
 fn color_key_u32(color: Color) -> u32 {

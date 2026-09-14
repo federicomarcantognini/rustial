@@ -371,6 +371,7 @@ fn memory_dataset(
 }
 
 #[cfg(any(feature = "geojson", feature = "shapefile"))]
+#[allow(clippy::too_many_arguments)]
 fn memory_layer_info(
     name: String,
     format: DatasetFormat,
