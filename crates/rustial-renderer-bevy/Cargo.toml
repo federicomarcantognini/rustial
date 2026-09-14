@@ -21,7 +21,7 @@ http-tiles = ["dep:reqwest", "dep:tokio"]
 
 [dependencies]
 rustial-engine.workspace = true
-bevy.workspace = true
+bevy = { workspace = true, features = ["serialize"] }
 bytemuck.workspace = true
 glam.workspace = true
 log.workspace = true

@@ -1,4 +1,8 @@
 use super::*;
+use crate::tile_manager::ZoomPrefetchDirection;
+use rustial_math::{
+    visible_tiles, visible_tiles_flat_view_distance_capped_with_config, FlatTileSelectionConfig,
+};
 
 fn tile_has_candidate_ancestor(
     tile: rustial_math::TileId,

@@ -434,11 +434,11 @@ fn decode_tile_data(bytes: &[u8]) -> Result<TileData, DiskCacheError> {
                 ]));
             }
 
-            Ok(TileData::Raster(crate::tile_source::DecodedImage {
+            Ok(TileData::Raster(crate::tile_source::DecodedImage::new(
                 width,
                 height,
-                data: std::sync::Arc::new(pixel_data.to_vec()),
-            }))
+                std::sync::Arc::new(pixel_data.to_vec()),
+            )))
         }
         _ => Err(DiskCacheError::Decode(format![
             "unknown tile kind tag: {kind}"
@@ -466,11 +466,11 @@ mod tests {
     }
 
     fn sample_tile() -> TileData {
-        TileData::Raster(DecodedImage {
-            width: 2,
-            height: 2,
-            data: vec![255u8; 16].into(), // 2x2 RGBA
-        })
+        TileData::Raster(DecodedImage::new(
+            2,
+            2,
+            vec![255u8; 16].into(), // 2x2 RGBA
+        ))
     }
 
     // -- roundtrip ---------------------------------------------------------

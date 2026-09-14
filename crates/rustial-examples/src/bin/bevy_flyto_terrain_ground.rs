@@ -62,7 +62,7 @@ const DWELL_SECONDS: f64 = 2.0;
 fn initial_fly_to(mut state: ResMut<MapStateResource>, mut fly: ResMut<FlyToState>) {
     let dest = &CHAMONIX_TERRAIN_DESTINATIONS[fly.current];
     log::info!("Flying to {} ...", dest.name);
-    start_fly_to_destination(&mut state.0, dest);
+    start_fly_to_destination(&mut state, dest);
     fly.cooldown = -1.0; // Sentinel: wait for animation to finish.
 }
 
@@ -78,7 +78,7 @@ fn cycle_destinations(
     let skip = keys.just_pressed(KeyCode::Space);
 
     // While animation is running, just wait (unless Space is pressed).
-    if state.0.is_animating() && !skip {
+    if state.is_animating() && !skip {
         return;
     }
 
@@ -99,7 +99,7 @@ fn cycle_destinations(
     fly.current = (fly.current + 1) % CHAMONIX_TERRAIN_DESTINATIONS.len();
     let dest = &CHAMONIX_TERRAIN_DESTINATIONS[fly.current];
     log::info!("Flying to {} ...", dest.name);
-    start_fly_to_destination(&mut state.0, dest);
+    start_fly_to_destination(&mut state, dest);
 
     fly.cooldown = -1.0;
 }

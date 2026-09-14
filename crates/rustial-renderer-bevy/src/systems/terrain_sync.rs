@@ -62,7 +62,7 @@ use crate::painter::{
     tile_covers_tile, tiles_overlap,
 };
 use crate::plugin::MapStateResource;
-use crate::systems::frame_change_detection::{frame_unchanged, FrameChangeDetection};
+use crate::systems::frame_change_detection::FrameChangeDetection;
 use crate::tile_fog_material::{TerrainUniforms, TileFogMaterial};
 use bevy::asset::RenderAssetUsages;
 use bevy::camera::visibility::NoFrustumCulling;
@@ -549,7 +549,7 @@ pub fn sync_terrain(
     // Whole-frame skip: if nothing in the engine changed, terrain sync
     // has no work to do.
     let terrain_active = terrain_has_renderable_meshes(&state.0);
-    if frame_unchanged(&detection, &state.0) && !(terrain_active && existing.is_empty()) {
+    if !detection.changed() && !(terrain_active && existing.is_empty()) {
         return;
     }
 

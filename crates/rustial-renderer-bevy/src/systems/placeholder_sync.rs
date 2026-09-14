@@ -33,7 +33,7 @@
 
 use crate::components::PlaceholderEntity;
 use crate::plugin::MapStateResource;
-use crate::systems::frame_change_detection::{frame_unchanged, FrameChangeDetection};
+use crate::systems::frame_change_detection::FrameChangeDetection;
 use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
 use glam::DVec3;
@@ -60,7 +60,7 @@ pub fn sync_placeholders(
     let _phase_timer = crate::systems::performance::PhaseTimer::start("sync_placeholders");
     // Whole-frame skip: if nothing in the engine changed, placeholder
     // sync has no work to do.
-    if frame_unchanged(&detection, &state.0) {
+    if !detection.changed() {
         return;
     }
 

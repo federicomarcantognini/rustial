@@ -25,7 +25,7 @@ pub struct FogUniforms {
     pub fog_color: Vec4,
     /// Camera eye world-space position (xyz, w unused).
     pub eye_pos: Vec4,
-    /// Fog parameters: `(start, end, density, 0)`.
+    /// Fog parameters: `(start, end, density, theme_darkness)`.
     pub fog_params: Vec4,
     /// Hillshade highlight colour.
     pub hillshade_highlight: Vec4,
@@ -122,6 +122,24 @@ impl Default for TerrainUniforms {
     }
 }
 
+/// Drape-atlas sampling uniforms (scene-relative world bounds).
+#[derive(Debug, Clone, Copy, ShaderType)]
+pub struct DrapeUniforms {
+    /// `(min_x, min_y, max_x, max_y)` scene-relative meters covered by the atlas.
+    pub world_bounds: Vec4,
+    /// `.x = 1.0` when the drape atlas is active this frame.
+    pub options: Vec4,
+}
+
+impl Default for DrapeUniforms {
+    fn default() -> Self {
+        Self {
+            world_bounds: Vec4::ZERO,
+            options: Vec4::ZERO,
+        }
+    }
+}
+
 /// Per-pixel fog material for map tile quads and shared-grid terrain.
 #[derive(Asset, AsBindGroup, TypePath, Debug, Clone, Default)]
 pub struct TileFogMaterial {
@@ -150,6 +168,15 @@ pub struct TileFogMaterial {
         visibility(vertex, fragment)
     )]
     pub height_texture: Handle<Image>,
+
+    /// Drape atlas (vector fill/line composited onto terrain).
+    #[texture(6, visibility(fragment))]
+    #[sampler(7, visibility(fragment))]
+    pub drape_texture: Handle<Image>,
+
+    /// Drape atlas bounds + active flag.
+    #[uniform(8)]
+    pub drape: DrapeUniforms,
 }
 
 impl Material for TileFogMaterial {

@@ -74,7 +74,7 @@ fn main() {
 }
 
 fn setup_visualization_layers(mut state: ResMut<MapStateResource>) {
-    install_alpine_visualization_layers(&mut state.0);
+    install_alpine_visualization_layers(&mut state);
 
     log::info!(
         "Loaded visualization showcase with GridScalarLayer, GridExtrusionLayer, InstancedColumnLayer, and PointCloudLayer"

@@ -104,8 +104,9 @@
 
 use crate::components::DeferredAssetDrop;
 use crate::components::TileEntity;
+use crate::painter::terrain_has_renderable_meshes;
 use crate::plugin::MapStateResource;
-use crate::systems::frame_change_detection::{frame_unchanged, FrameChangeDetection};
+use crate::systems::frame_change_detection::FrameChangeDetection;
 use crate::systems::terrain_sync::TerrainHeightPlaceholderTexture;
 use crate::tile_fog_material::TileFogMaterial;
 use bevy::camera::visibility::NoFrustumCulling;
@@ -331,12 +332,12 @@ pub fn sync_tiles(
     detection: Res<FrameChangeDetection>,
 ) {
     let _phase_timer = crate::systems::performance::PhaseTimer::start("sync_tiles");
-    let terrain_enabled = state.0.terrain().enabled();
+    let terrain_enabled = terrain_has_renderable_meshes(&state.0);
 
     if terrain_enabled {
         // Whole-frame skip: if terrain is unchanged and there are no flat
         // entities left to remove, tile sync has no work to do.
-        if frame_unchanged(&detection, &state.0) && existing.is_empty() {
+        if !detection.changed() && existing.is_empty() {
             return;
         }
 
@@ -371,7 +372,7 @@ pub fn sync_tiles(
     // work to do only after every desired flat tile has an active entity. The
     // spawn path is time-sliced, so an unchanged frame may still need to drain
     // the remaining desired tiles from the previous frame.
-    if frame_unchanged(&detection, &state.0)
+    if !detection.changed()
         && flat_tile_sync_complete(&scratch.desired_set, projection, &existing, &pool)
     {
         return;

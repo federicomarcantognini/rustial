@@ -21,7 +21,9 @@ pub use tile_layer::TileLayer;
 pub(crate) use vector_layer::elevation_samples_fingerprint;
 pub use vector_layer::{
     CircleInstanceData, FeatureProvenance, LineCap, LineJoin, PatternImage, VectorElevationMode,
-    VectorLayer, VectorMeshData, VectorRenderMode, VectorStyle,
+    VectorEditBatch, VectorEditBatchResult, VectorEditTransactionResult, VectorFeatureEdit,
+    VectorFeatureEditError, VectorFeatureEditSummary, VectorLayer, VectorLayerSnapshot,
+    VectorLayerSnapshotError, VectorMeshData, VectorRenderMode, VectorStyle,
 };
 
 /// An ordered stack of map layers, rendered bottom-to-top.

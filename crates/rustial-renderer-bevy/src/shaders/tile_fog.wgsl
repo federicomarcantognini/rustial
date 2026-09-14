@@ -34,6 +34,11 @@ struct TerrainUniforms {
     options: vec4<f32>,
 };
 
+struct DrapeUniforms {
+    world_bounds: vec4<f32>,
+    options: vec4<f32>,
+};
+
 @group(#{MATERIAL_BIND_GROUP}) @binding(0)
 var<uniform> fog: TileFogUniforms;
 @group(#{MATERIAL_BIND_GROUP}) @binding(1)
@@ -46,6 +51,12 @@ var<uniform> flags: MaterialFlags;
 var<uniform> terrain: TerrainUniforms;
 @group(#{MATERIAL_BIND_GROUP}) @binding(5)
 var height_texture: texture_2d<f32>;
+@group(#{MATERIAL_BIND_GROUP}) @binding(6)
+var drape_texture: texture_2d<f32>;
+@group(#{MATERIAL_BIND_GROUP}) @binding(7)
+var drape_sampler: sampler;
+@group(#{MATERIAL_BIND_GROUP}) @binding(8)
+var<uniform> drape: DrapeUniforms;
 
 fn sample_height_bilinear(uv: vec2<f32>) -> f32 {
     let dims_u = textureDimensions(height_texture);
@@ -206,6 +217,24 @@ fn grade_raster(rgb: vec3<f32>, amount: f32) -> vec3<f32> {
     return clamp(saturated, vec3<f32>(0.0), vec3<f32>(1.0));
 }
 
+fn themed_grade_amount(amount: f32, near_detail: f32, dark_theme: f32) -> f32 {
+    let dark_amount = 0.16 + 0.20 * (1.0 - near_detail);
+    return mix(amount, dark_amount, dark_theme);
+}
+
+fn lift_dark_basemap(rgb: vec3<f32>, fog_rgb: vec3<f32>, dark_theme: f32) -> vec3<f32> {
+    let luma = dot(rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
+    let shadow_lift = clamp((0.26 - luma) / 0.26, 0.0, 1.0);
+    let curved = vec3<f32>(
+        pow(max(rgb.r, 0.0), 0.86),
+        pow(max(rgb.g, 0.0), 0.86),
+        pow(max(rgb.b, 0.0), 0.86),
+    );
+    let floor_rgb = clamp(fog_rgb * 0.38 + vec3<f32>(0.018, 0.020, 0.024), vec3<f32>(0.0), vec3<f32>(1.0));
+    let lifted = max(curved, floor_rgb);
+    return mix(rgb, lifted, dark_theme * (0.06 + 0.34 * shadow_lift));
+}
+
 fn terrain_light_dir(params: vec4<f32>) -> vec3<f32> {
     let dir = params.x;
     let altitude = params.y;
@@ -233,6 +262,9 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     // empty tile slots are visually indistinguishable from sky /
     // background rather than flashing a bright colour.
     var base = fog.fog_color;
+    // Pitch-invariant theme darkness (uploaded in fog_params.w) keeps the
+    // dark-basemap grading stable as the camera pitches.
+    let dark_theme = clamp(fog.fog_params.w, 0.0, 1.0);
     if flags.has_texture > 0.5 {
         let region_valid = all(flags.texture_region.zw > flags.texture_region.xy);
         let texture_uv = select(
@@ -245,6 +277,25 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
             region_valid,
         );
         base = textureSample(tile_texture, tile_sampler, texture_uv);
+        base = vec4<f32>(lift_dark_basemap(base.rgb, fog.fog_color.rgb, dark_theme), base.a);
+    }
+
+    // Composite drape atlas (scene-relative fill/line bake) over imagery.
+    if drape.options.x > 0.5 {
+        let bounds_min = drape.world_bounds.xy;
+        let bounds_max = drape.world_bounds.zw;
+        let extent = max(bounds_max - bounds_min, vec2<f32>(0.001, 0.001));
+        let world_xy = in.world_position.xy;
+        var drape_uv = (world_xy - bounds_min) / extent;
+        // Orthographic atlas is authored with +Y up; flip V for sampling.
+        drape_uv.y = 1.0 - drape_uv.y;
+        if all(drape_uv >= vec2<f32>(0.0)) && all(drape_uv <= vec2<f32>(1.0)) {
+            let drape_color = textureSample(drape_texture, drape_sampler, drape_uv);
+            base = vec4<f32>(
+                mix(base.rgb, drape_color.rgb, drape_color.a),
+                max(base.a, drape_color.a),
+            );
+        }
     }
 
     let dx = in.world_position.x - fog.eye_pos.x;
@@ -261,7 +312,8 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let fog_t = clamp(1.0 - exp2(-1.45 * fog_linear * fog_linear), 0.0, 1.0);
 
     let near_detail = 1.0 - clamp(ground_dist / max(fog_start * 1.1, 1.0), 0.0, 1.0);
-    var lit = grade_raster(base.rgb, 0.35 + 0.65 * near_detail);
+    let grade_amount = themed_grade_amount(0.35 + 0.65 * near_detail, near_detail, dark_theme);
+    var lit = grade_raster(base.rgb, grade_amount);
     var slope = 0.0;
 
     // Skirt flag passed from vertex shader via world_position.w.
@@ -336,6 +388,7 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         }
     }
 
-    let blended_rgb = aerial_perspective(lit, fog.fog_color.rgb, fog_t, slope);
-    return vec4<f32>(blended_rgb, base.a * (1.0 - fog_t * 0.92) * flags.fade_opacity);
+    let effective_fog_t = fog_t * (1.0 - 0.48 * dark_theme);
+    let blended_rgb = aerial_perspective(lit, fog.fog_color.rgb, effective_fog_t, slope);
+    return vec4<f32>(blended_rgb, base.a * (1.0 - effective_fog_t * 0.72) * flags.fade_opacity);
 }

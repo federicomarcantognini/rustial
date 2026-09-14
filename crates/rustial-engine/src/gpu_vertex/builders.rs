@@ -535,26 +535,9 @@ mod tests {
 
     fn empty_mesh() -> VectorMeshData {
         VectorMeshData {
-            positions: Vec::new(),
-            colors: Vec::new(),
-            normals: Vec::new(),
-            indices: Vec::new(),
             render_mode: VectorRenderMode::Fill,
-            line_distances: Vec::new(),
-            line_normals: Vec::new(),
-            line_cap_joins: Vec::new(),
-            line_params: [0.0; 4],
-            circle_instances: Vec::new(),
-            heatmap_points: Vec::new(),
             heatmap_intensity: 1.0,
-            fill_translate: [0.0; 2],
-            fill_opacity: 1.0,
-            fill_antialias: true,
-            fill_outline_color: [0.0; 4],
-            fill_pattern: None,
-            fill_pattern_uvs: Vec::new(),
-            line_pattern: None,
-            line_pattern_uvs: Vec::new(),
+            ..Default::default()
         }
     }
 

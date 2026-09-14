@@ -10,7 +10,10 @@ mod tests {
     };
     use crate::expression::{BoolExpression, Expression};
     use crate::geometry::{Feature, FeatureCollection, Geometry, LineString, Point, PropertyValue};
-    use crate::layers::{ModelLayer, TileLayer, VectorLayer, VectorStyle};
+    use crate::layers::{
+        BackgroundLayer, ModelLayer, TileLayer, VectorEditBatch, VectorFeatureEdit, VectorLayer,
+        VectorStyle,
+    };
     use crate::models::{ModelInstance, ModelMesh, PbrMaterial};
     use crate::style::{
         CircleStyleLayer, FillStyleLayer, GeoJsonSource, MapStyle, StyleDocument, StyleLayer,
@@ -62,6 +65,147 @@ mod tests {
         fn requested_ids(&self) -> Vec<rustial_math::TileId> {
             self.requested.lock().unwrap().clone()
         }
+    }
+
+    #[test]
+    fn map_state_applies_atomic_vector_feature_edits() {
+        let mut state = MapState::new();
+        let mut properties = HashMap::new();
+        properties.insert("id".to_owned(), PropertyValue::String("feature-a".to_owned()));
+        state.push_layer(Box::new(VectorLayer::new(
+            "editable",
+            FeatureCollection {
+                features: vec![Feature {
+                    geometry: Geometry::Point(Point {
+                        coord: rustial_math::GeoCoord::from_lat_lon(0.0, 0.0),
+                    }),
+                    properties,
+                }],
+            },
+            VectorStyle::default(),
+        )));
+
+        let summary = state
+            .apply_vector_feature_edits(
+                "editable",
+                &[VectorFeatureEdit::Remove {
+                    id: "feature-a".to_owned(),
+                }],
+            )
+            .expect("feature edit commits");
+        assert_eq!(summary.removed, 1);
+        assert_eq!(state.layers().get(0).expect("layer").name(), "editable");
+
+        let failed = state.apply_vector_feature_edits(
+            "editable",
+            &[VectorFeatureEdit::Remove {
+                id: "missing".to_owned(),
+            }],
+        );
+        assert!(matches!(
+            failed,
+            Err(crate::layers::VectorFeatureEditError::NotFound { .. })
+        ));
+    }
+
+    #[test]
+    fn map_state_multi_layer_transaction_validates_before_commit() {
+        let make_layer = |name: &str, id: &str| {
+            let mut properties = HashMap::new();
+            properties.insert("id".to_owned(), PropertyValue::String(id.to_owned()));
+            Box::new(VectorLayer::new(
+                name,
+                FeatureCollection {
+                    features: vec![Feature {
+                        geometry: Geometry::Point(Point {
+                            coord: rustial_math::GeoCoord::from_lat_lon(0.0, 0.0),
+                        }),
+                        properties,
+                    }],
+                },
+                VectorStyle::default(),
+            )) as Box<dyn crate::layer::Layer>
+        };
+
+        let mut state = MapState::new();
+        state.push_layer(make_layer("a", "a1"));
+        state.push_layer(make_layer("b", "b1"));
+        let revision_before = state.layers_revision;
+
+        let result = state.apply_vector_edits_transaction(&[
+            VectorEditBatch {
+                layer_name: "a".to_owned(),
+                edits: vec![VectorFeatureEdit::Remove { id: "a1".to_owned() }],
+            },
+            VectorEditBatch {
+                layer_name: "b".to_owned(),
+                edits: vec![VectorFeatureEdit::Remove { id: "missing".to_owned() }],
+            },
+        ]);
+        assert!(result.is_err());
+        assert_eq!(state.layers_revision, revision_before);
+        for index in 0..2 {
+            let layer = state
+                .layers
+                .get(index)
+                .and_then(|layer| layer.as_any().downcast_ref::<VectorLayer>())
+                .expect("vector layer");
+            assert_eq!(layer.feature_count(), 1);
+        }
+
+        let committed = state
+            .apply_vector_edits_transaction(&[
+                VectorEditBatch {
+                    layer_name: "a".to_owned(),
+                    edits: vec![VectorFeatureEdit::Remove { id: "a1".to_owned() }],
+                },
+                VectorEditBatch {
+                    layer_name: "b".to_owned(),
+                    edits: vec![VectorFeatureEdit::Remove { id: "b1".to_owned() }],
+                },
+            ])
+            .expect("transaction commits");
+        assert_eq!(committed.layers.len(), 2);
+        assert_eq!(committed.layers_revision_after, revision_before + 1);
+    }
+
+    #[test]
+    fn map_state_snapshot_restore_round_trip() {
+        let mut properties = HashMap::new();
+        properties.insert("id".to_owned(), PropertyValue::String("a".to_owned()));
+        let mut state = MapState::new();
+        state.push_layer(Box::new(VectorLayer::new(
+            "editable",
+            FeatureCollection {
+                features: vec![Feature {
+                    geometry: Geometry::Point(Point {
+                        coord: rustial_math::GeoCoord::from_lat_lon(0.0, 0.0),
+                    }),
+                    properties,
+                }],
+            },
+            VectorStyle::default(),
+        )));
+
+        let snapshot = state
+            .snapshot_vector_layer("editable")
+            .expect("snapshot layer");
+        state
+            .apply_vector_feature_edits(
+                "editable",
+                &[VectorFeatureEdit::Remove { id: "a".to_owned() }],
+            )
+            .expect("edit layer");
+        state
+            .restore_vector_layer("editable", &snapshot)
+            .expect("restore layer");
+
+        let layer = state
+            .layers
+            .get(0)
+            .and_then(|layer| layer.as_any().downcast_ref::<VectorLayer>())
+            .expect("vector layer");
+        assert_eq!(layer.feature_count(), 1);
     }
 
     impl TileSource for RecordingTileSource {
@@ -153,6 +297,77 @@ mod tests {
 
         assert!(state.frame_budget_diagnostics().engine_update_over_budget);
         assert!(state.last_over_budget_log_instant.is_some());
+    }
+
+    #[test]
+    fn default_engine_update_budget_matches_frame_target() {
+        let config = FrameBudgetConfig::default();
+        approx_eq(config.engine_update_budget_seconds, 0.016);
+        approx_eq(config.target_frame_seconds, 1.0 / 60.0);
+    }
+
+    #[test]
+    fn engine_update_breakdown_unaccounted_is_residual_only() {
+        let breakdown = EngineUpdateBreakdownMs {
+            camera: 1.0,
+            selection: 2.0,
+            request: 0.5,
+            cache: 0.25,
+            terrain: 1.5,
+            vector: 0.75,
+            overlays: 0.1,
+            placeholders: 0.05,
+            style: 0.02,
+            atmosphere: 0.3,
+            finalize: 0.08,
+            ..EngineUpdateBreakdownMs::default()
+        };
+        let total_ms = breakdown.frame_accounted() + 1.25;
+        approx_eq(f64::from(breakdown.unaccounted(total_ms)), 1.25);
+        approx_eq(f64::from(breakdown.pipeline_accounted()), 5.0);
+    }
+
+    #[test]
+    fn idle_stationary_async_update_skips_expensive_stages() {
+        let source = RecordingTileSource::default();
+        let mut state = MapState::new();
+        state.set_task_pool(Arc::new(ThreadDataTaskPool::new()));
+        state.set_viewport(800, 600);
+        state.set_camera_target(GeoCoord::from_lat_lon(51.5, -0.12));
+        state.set_camera_distance(10_000.0);
+        state.push_layer(Box::new(TileLayer::new(
+            "raster",
+            Box::new(source.clone()),
+            256,
+        )));
+
+        for _ in 0..8 {
+            state.update();
+        }
+
+        for _ in 0..12 {
+            state.update();
+            let breakdown = state.frame_budget_diagnostics().engine_update_breakdown_ms;
+            assert!(
+                breakdown.sel_tile < 0.01,
+                "idle frame should skip tile-layer selection (got {:.4}ms)",
+                breakdown.sel_tile
+            );
+            assert!(
+                breakdown.atmosphere < 0.01,
+                "idle frame should skip atmosphere recompute (got {:.4}ms)",
+                breakdown.atmosphere
+            );
+            assert!(
+                breakdown.overlays < 0.01,
+                "idle frame should skip overlay collect (got {:.4}ms)",
+                breakdown.overlays
+            );
+            assert!(
+                !state.frame_budget_diagnostics().engine_update_over_budget,
+                "idle stationary frame should stay within default engine budget"
+            );
+        }
     }
 
     fn inset_bounds(bounds: WorldBounds, inset: f64) -> WorldBounds {
@@ -263,6 +478,56 @@ mod tests {
         assert!(
             hit_count > 0,
             "expected steep camera to intersect the ground plane"
+        );
+    }
+
+    #[test]
+    fn viewport_bounds_cover_dense_hits_for_pitched_orthographic() {
+        let mut state = MapState::new();
+        state.set_viewport(1280, 720);
+        state.set_camera_mode(CameraMode::Orthographic);
+        state.set_camera_target(GeoCoord::from_lat_lon(46.4182, 7.9210));
+        state.set_camera_distance(19_132.0);
+        state.set_camera_yaw(0.0);
+        state.set_camera_pitch(60.0_f64.to_radians());
+        state.update_camera(1.0 / 60.0);
+
+        // Every ground point the pitched parallel view can see must fall inside
+        // the selection bounds. The pre-refactor orthographic branch ignored
+        // pitch and returned a fixed top-down box, so the near/far ground fell
+        // outside the bounds and the basemap rendered as a cropped band.
+        let bounds = *state.viewport_bounds();
+        let cam = state.camera();
+        let mut hit_count = 0usize;
+        for (sx, sy) in viewport_sample_points(1280.0, 720.0) {
+            if let Some(geo) = cam.screen_to_geo(sx, sy) {
+                let world = WebMercator::project_clamped(&geo);
+                assert!(
+                    bounds_contains(&bounds, &world),
+                    "orthographic viewport bounds missed sampled hit at ({sx:.1}, {sy:.1})",
+                );
+                hit_count += 1;
+            }
+        }
+        assert!(
+            hit_count > 0,
+            "expected pitched orthographic camera to intersect the ground plane"
+        );
+
+        // Pitch must enlarge the footprint versus a top-down parallel view.
+        let pitched_area = (bounds.max.position.x - bounds.min.position.x)
+            * (bounds.max.position.y - bounds.min.position.y);
+
+        state.set_camera_pitch(0.0);
+        state.update_camera(1.0 / 60.0);
+        let flat = *state.viewport_bounds();
+        let flat_area =
+            (flat.max.position.x - flat.min.position.x) * (flat.max.position.y - flat.min.position.y);
+
+        assert!(
+            pitched_area > flat_area * 1.3,
+            "pitched orthographic footprint ({pitched_area:.0}) should exceed the \
+             top-down footprint ({flat_area:.0})",
         );
     }
 
@@ -3158,6 +3423,26 @@ mod tests {
             "style document fog should be honoured, got {}",
             fog.fog_density,
         );
+    }
+
+    #[test]
+    fn set_background_layer_color_preserves_existing_layers() {
+        let mut state = MapState::new();
+        state.push_layer(Box::new(BackgroundLayer::new(
+            "sentinel",
+            [0.1, 0.1, 0.1, 1.0],
+        )));
+
+        state.set_background_layer_color("map-background", [0.8, 0.8, 0.8, 1.0]);
+
+        assert_eq!(state.layers().len(), 2);
+        assert_eq!(state.layers().get(1).map(|layer| layer.name()), Some("sentinel"));
+        assert_eq!(state.background_color(), Some([0.1, 0.1, 0.1, 1.0]));
+
+        state.set_background_layer_color("sentinel", [0.2, 0.3, 0.4, 1.0]);
+
+        assert_eq!(state.layers().len(), 2);
+        assert_eq!(state.background_color(), Some([0.2, 0.3, 0.4, 1.0]));
     }
 
     #[test]

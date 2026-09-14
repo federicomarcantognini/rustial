@@ -2,7 +2,7 @@
 //!
 //! Run with: `cargo run -p rustial-examples --bin bevy_flyto_terrain_notile`
 //!
-//! Uses the public AWS Terrain Tiles dataset (Terrarium encoding) — no API
+//! Uses the public AWS Terrain Tiles dataset (Terrarium encoding) â€” no API
 //! key required and no aggressive rate limit.  This is intentional: the
 //! fly-to demo cycles between widely separated regions and would otherwise
 //! exhaust the free MapTiler quota within seconds, leaving the terrain
@@ -65,7 +65,6 @@ const DWELL_SECONDS: f64 = 3.0;
 
 fn remove_builtin_raster_tile_layer(mut state: ResMut<MapStateResource>) {
     if state
-        .0
         .layers_mut()
         .remove_by_name(BUILTIN_RASTER_TILE_LAYER_NAME)
         .is_some()
@@ -78,7 +77,7 @@ fn remove_builtin_raster_tile_layer(mut state: ResMut<MapStateResource>) {
 fn initial_fly_to(mut state: ResMut<MapStateResource>, mut fly: ResMut<FlyToState>) {
     let dest = &TERRAIN_CITY_DESTINATIONS[fly.current];
     log::info!("Flying to {} ...", dest.name);
-    start_fly_to_destination(&mut state.0, dest);
+    start_fly_to_destination(&mut state, dest);
     fly.cooldown = -1.0;
 }
 
@@ -93,7 +92,7 @@ fn cycle_destinations(
     let dt = time.delta_secs_f64();
     let skip = keys.just_pressed(KeyCode::Space);
 
-    if state.0.is_animating() && !skip {
+    if state.is_animating() && !skip {
         return;
     }
 
@@ -111,7 +110,7 @@ fn cycle_destinations(
     fly.current = (fly.current + 1) % TERRAIN_CITY_DESTINATIONS.len();
     let dest = &TERRAIN_CITY_DESTINATIONS[fly.current];
     log::info!("Flying to {} ...", dest.name);
-    start_fly_to_destination(&mut state.0, dest);
+    start_fly_to_destination(&mut state, dest);
 
     fly.cooldown = -1.0;
 }
@@ -140,7 +139,7 @@ fn main() {
                 vertical_exaggeration: 1.0,
                 // AWS Terrain Tiles (Terrarium) publish data up to z15.
                 // Capping at z15 (rather than 13) keeps the overzoom factor
-                // small (≤ 4× per mesh axis at z17) so each child mesh
+                // small (â‰¤ 4Ã— per mesh axis at z17) so each child mesh
                 // samples enough texels of the parent DEM to render as
                 // smooth relief rather than as a stack of flat slabs.
                 source_max_zoom: 15,

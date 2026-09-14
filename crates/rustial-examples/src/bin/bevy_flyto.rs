@@ -67,14 +67,14 @@ fn initial_fly_to(mut state: ResMut<MapStateResource>, mut fly: ResMut<FlyToStat
     // can reach 1000+ tiles per frame.  A full catch-up selection runs the
     // moment the animation ends, so this only affects mid-flight tile
     // issuance latency, not final tile coverage.
-    state.0.set_selection_update_interval(0.05);
+    state.set_selection_update_interval(0.05);
 
     let dest = &WORLD_FLYTO_DESTINATIONS[fly.current];
 
     // `fly_to` automatically installs a great-circle prefetch polyline
     // (default behaviour) so destination tiles start loading mid-flight.
     log::info!("Flying to {} ...", dest.name);
-    start_fly_to_destination(&mut state.0, dest);
+    start_fly_to_destination(&mut state, dest);
     fly.cooldown = -1.0; // Sentinel: wait for animation to finish.
 }
 
@@ -90,7 +90,7 @@ fn cycle_destinations(
     let skip = keys.just_pressed(KeyCode::Space);
 
     // While animation is running, just wait (unless Space is pressed).
-    if state.0.is_animating() && !skip {
+    if state.is_animating() && !skip {
         return;
     }
 
@@ -112,7 +112,7 @@ fn cycle_destinations(
     let dest = &WORLD_FLYTO_DESTINATIONS[fly.current];
 
     log::info!("Flying to {} ...", dest.name);
-    start_fly_to_destination(&mut state.0, dest);
+    start_fly_to_destination(&mut state, dest);
 
     fly.cooldown = -1.0;
 }

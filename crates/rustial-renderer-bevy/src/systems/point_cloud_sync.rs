@@ -2,7 +2,7 @@
 
 use crate::components::PointCloudEntity;
 use crate::plugin::MapStateResource;
-use crate::systems::frame_change_detection::{frame_unchanged, FrameChangeDetection};
+use crate::systems::frame_change_detection::FrameChangeDetection;
 use crate::systems::visualization_sync_stats::VisualizationSyncStats;
 use crate::systems::visualization_visibility::points_intersect_scene_viewport;
 use bevy::math::primitives::Cuboid;
@@ -37,7 +37,7 @@ pub fn sync_point_clouds(
     detection: Res<FrameChangeDetection>,
 ) {
     let _phase_timer = crate::systems::performance::PhaseTimer::start("sync_point_clouds");
-    if frame_unchanged(&detection, &state.0) {
+    if !detection.changed() {
         sync_state.stats.skipped_frames += 1;
         return;
     }

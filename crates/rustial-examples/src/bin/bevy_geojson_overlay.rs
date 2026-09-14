@@ -183,9 +183,7 @@ fn push_geojson_layer(state: &mut MapStateResource, name: &str, geojson: &str, s
         features.total_coords(),
     );
 
-    state
-        .0
-        .push_layer(Box::new(VectorLayer::new(name, features, style)));
+    state.push_layer(Box::new(VectorLayer::new(name, features, style)));
 }
 
 fn setup_scene_lighting(mut commands: Commands) {
@@ -346,7 +344,7 @@ fn pick_on_click(
         return;
     };
 
-    let result = state.0.pick(
+    let result = state.pick(
         PickQuery::screen(cursor_pos.x as f64, cursor_pos.y as f64),
         PickOptions::default(),
     );

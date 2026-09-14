@@ -34,7 +34,7 @@
 
 use crate::components::ImageOverlayEntity;
 use crate::plugin::MapStateResource;
-use crate::systems::frame_change_detection::{frame_unchanged, FrameChangeDetection};
+use crate::systems::frame_change_detection::FrameChangeDetection;
 use bevy::asset::RenderAssetUsages;
 use bevy::image::Image;
 use bevy::mesh::{Indices, PrimitiveTopology};
@@ -81,7 +81,7 @@ pub fn sync_image_overlays(
     detection: Res<FrameChangeDetection>,
 ) {
     let _phase_timer = crate::systems::performance::PhaseTimer::start("sync_image_overlays");
-    if frame_unchanged(&detection, &state.0) {
+    if !detection.changed() {
         return;
     }
 

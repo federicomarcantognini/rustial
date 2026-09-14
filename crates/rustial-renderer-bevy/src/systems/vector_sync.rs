@@ -24,16 +24,14 @@
 //!
 //! ## Entity lifecycle
 //!
-//! Vector entities use a **fingerprint-based rebuild** strategy:
+//! Vector entities use **per-batch generation tokens**:
 //!
-//! 1. **Data gone** -- if the engine's `vector_meshes` is empty, all
-//!    existing [`VectorEntity`] entities are despawned.
-//! 2. **Fingerprint changed** -- if the vector data fingerprint (count
-//!    plus per-layer vertex/index sizes) differs from the cached value,
-//!    all old entities are despawned and new ones are spawned.
-//! 3. **Fingerprint stable** -- only [`Transform`] translations are
-//!    updated (camera-relative repositioning) without re-creating
-//!    meshes or materials.
+//! 1. **Data gone** -- empty `vector_meshes` despawns every entity.
+//! 2. **Batch dirty** -- `(layer_name, batch_index)` with a changed
+//!    `data_generation` / structural fingerprint is despawned and respawned.
+//! 3. **Batch stable** -- only [`Transform`] is updated (camera-relative).
+//! 4. **Drape** -- when the engine reports `drape_enabled`, fill/line/generic
+//!    batches spawn on the drape render layer with [`DrapeMaterial`].
 //!
 //! ## Coordinate pipeline
 //!
@@ -80,21 +78,24 @@
 // ---------------------------------------------------------------------------
 
 use crate::components::VectorEntity;
+use crate::drape::DRAPE_RENDER_LAYER;
 use crate::materials::{
     circle::CircleUniforms, fill::FillUniforms, fill_extrusion::FillExtrusionUniforms,
-    heatmap::HeatmapUniforms, line::LineUniforms, symbol::SymbolUniforms, VectorCircleMaterial,
-    VectorFillExtrusionMaterial, VectorFillMaterial, VectorHeatmapMaterial, VectorLineMaterial,
-    VectorSymbolMaterial,
+    heatmap::HeatmapUniforms, line::LineUniforms, symbol::SymbolUniforms, DrapeMaterial,
+    VectorCircleMaterial, VectorFillExtrusionMaterial, VectorFillMaterial, VectorHeatmapMaterial,
+    VectorLineMaterial, VectorSymbolMaterial,
 };
 use crate::plugin::MapStateResource;
-use crate::systems::frame_change_detection::{frame_unchanged, FrameChangeDetection};
+use crate::systems::frame_change_detection::FrameChangeDetection;
+use bevy::camera::visibility::RenderLayers;
 use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
 use glam::DVec3;
 use rustial_engine::{VectorMeshData, VectorRenderMode};
+use std::collections::{HashMap, HashSet};
 
 // ---------------------------------------------------------------------------
-// Fingerprint cache
+// Per-batch sync state
 // ---------------------------------------------------------------------------
 
 fn quantise_origin(origin: DVec3) -> [i64; 3] {
@@ -105,43 +106,70 @@ fn quantise_origin(origin: DVec3) -> [i64; 3] {
     ]
 }
 
-/// Fingerprint of the current vector mesh data set.
-///
-/// When the fingerprint is unchanged between frames the sync system
-/// takes the cheap reposition-only path instead of rebuilding all
-/// entities.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-struct VectorFingerprint {
-    /// Per-layer `(vertex_count, index_count, render_mode, fill_opacity_bits)`.
-    layers: Vec<(usize, usize, u8, u32)>,
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct VectorBatchKey {
+    layer_name: String,
+    batch_index: u32,
 }
 
-impl VectorFingerprint {
-    fn from_meshes(meshes: &[VectorMeshData]) -> Self {
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct VectorBatchFp {
+    data_generation: u64,
+    vertex_count: usize,
+    index_count: usize,
+    render_mode: u8,
+    fill_opacity_bits: u32,
+    draped: bool,
+}
+
+impl VectorBatchFp {
+    fn from_mesh(mesh: &VectorMeshData, draped: bool) -> Self {
         Self {
-            layers: meshes
-                .iter()
-                .map(|m| {
-                    (
-                        m.positions.len(),
-                        m.indices.len(),
-                        m.render_mode as u8,
-                        m.fill_opacity.to_bits(),
-                    )
-                })
-                .collect(),
+            data_generation: mesh.data_generation,
+            vertex_count: mesh.positions.len().max(mesh.circle_instances.len()),
+            index_count: mesh.indices.len(),
+            render_mode: mesh.render_mode as u8,
+            fill_opacity_bits: mesh.fill_opacity.to_bits(),
+            draped,
         }
     }
 }
 
-/// Tracks the last-spawned vector fingerprint so steady-state frames
-/// can skip the rebuild entirely.
+/// Tracks live vector entities by layer batch key.
 #[derive(Resource, Default)]
 pub struct VectorSyncState {
-    fingerprint: VectorFingerprint,
-    entity_count: usize,
+    entities: HashMap<VectorBatchKey, Entity>,
+    fingerprints: HashMap<VectorBatchKey, VectorBatchFp>,
     /// Quantised camera origin from the previous sync.
     last_origin: [i64; 3],
+}
+
+fn batch_key(mesh: &VectorMeshData) -> VectorBatchKey {
+    let layer_name = if mesh.layer_name.is_empty() {
+        format!("vector_{}", mesh.batch_index)
+    } else {
+        mesh.layer_name.clone()
+    };
+    VectorBatchKey {
+        layer_name,
+        batch_index: mesh.batch_index,
+    }
+}
+
+fn vector_entity(
+    mesh: &VectorMeshData,
+    key: &VectorBatchKey,
+    spawn_origin: DVec3,
+    draped: bool,
+) -> VectorEntity {
+    VectorEntity {
+        layer_name: key.layer_name.clone(),
+        batch_index: key.batch_index,
+        data_generation: mesh.data_generation,
+        spawn_origin,
+        render_mode: mesh.render_mode,
+        draped,
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -164,84 +192,73 @@ pub fn sync_vectors(
     mut heatmap_materials: ResMut<Assets<VectorHeatmapMaterial>>,
     mut fe_materials: ResMut<Assets<VectorFillExtrusionMaterial>>,
     mut symbol_materials: ResMut<Assets<VectorSymbolMaterial>>,
+    mut drape_materials: ResMut<Assets<DrapeMaterial>>,
     mut sync_state: ResMut<VectorSyncState>,
     detection: Res<FrameChangeDetection>,
 ) {
     let _phase_timer = crate::systems::performance::PhaseTimer::start("sync_vectors");
-    // Whole-frame skip: if nothing in the engine changed, vector sync
-    // has no work to do.
-    if frame_unchanged(&detection, &state.0) {
+    if !detection.changed() {
         return;
     }
 
     let camera_origin: DVec3 = state.0.scene_world_origin();
-    let vector_data = &state.0.vector_meshes();
+    let drape_enabled = state.0.frame_output().drape_enabled;
+    let vector_data = state.0.vector_meshes();
 
-    // -----------------------------------------------------------------
-    // Fast path: no vector data -- despawn everything and return.
-    // -----------------------------------------------------------------
     if vector_data.is_empty() {
         for (entity, _, _) in existing.iter() {
             commands.entity(entity).despawn();
-            log::trace!("vector_sync: despawned (vector data empty)");
         }
-        sync_state.fingerprint = VectorFingerprint::default();
-        sync_state.entity_count = 0;
+        sync_state.entities.clear();
+        sync_state.fingerprints.clear();
         sync_state.last_origin = [0; 3];
         return;
     }
 
-    // -----------------------------------------------------------------
-    // Stable path: fingerprint matches -- reposition only.
-    //
-    // The mesh vertices were baked relative to `spawn_origin`.  To
-    // keep the entity at the correct world position when the camera
-    // has since moved to `camera_origin`, we set:
-    //
-    //   Transform.translation = spawn_origin - camera_origin
-    //
-    // so that  vertex_world = vertex_mesh + translation
-    //        = (world - spawn_origin) + (spawn_origin - camera_origin)
-    //        = world - camera_origin
-    // -----------------------------------------------------------------
-    let new_fingerprint = VectorFingerprint::from_meshes(vector_data);
-    if new_fingerprint == sync_state.fingerprint && sync_state.entity_count == vector_data.len() {
-        let origin_key = quantise_origin(camera_origin);
-        if origin_key == sync_state.last_origin {
-            return;
-        }
+    let mut desired: HashMap<VectorBatchKey, VectorBatchFp> = HashMap::new();
+    for vmesh in vector_data.iter() {
+        let draped = drape_enabled && vmesh.render_mode.is_draped();
+        desired.insert(batch_key(vmesh), VectorBatchFp::from_mesh(vmesh, draped));
+    }
 
-        for (_, vec_entity, mut transform) in existing.iter_mut() {
+    // Despawn removed or dirty batches.
+    let stale_keys: Vec<VectorBatchKey> = sync_state
+        .fingerprints
+        .iter()
+        .filter(|(key, fp)| desired.get(*key) != Some(*fp))
+        .map(|(key, _)| key.clone())
+        .collect();
+    for key in &stale_keys {
+        if let Some(entity) = sync_state.entities.remove(key) {
+            commands.entity(entity).despawn();
+        }
+        sync_state.fingerprints.remove(key);
+    }
+
+    // Reposition survivors when the camera origin moved.
+    let origin_key = quantise_origin(camera_origin);
+    if origin_key != sync_state.last_origin {
+        let live: HashSet<Entity> = sync_state.entities.values().copied().collect();
+        for (entity, vec_entity, mut transform) in existing.iter_mut() {
+            if !live.contains(&entity) {
+                continue;
+            }
             let offset = vec_entity.spawn_origin - camera_origin;
-            // Add a small Z offset to ensure vectors render cleanly above tiles.
+            let z_bias = if vec_entity.draped { 0.0 } else { 0.1 };
             transform.translation =
-                Vec3::new(offset.x as f32, offset.y as f32, offset.z as f32 + 0.1);
+                Vec3::new(offset.x as f32, offset.y as f32, offset.z as f32 + z_bias);
         }
-
         sync_state.last_origin = origin_key;
-        return;
     }
 
-    // -----------------------------------------------------------------
-    // Structural change: fingerprint mismatch -- full despawn + respawn.
-    // -----------------------------------------------------------------
-    for (entity, _, _) in existing.iter() {
-        commands.entity(entity).despawn();
-        log::trace!("vector_sync: despawned (structural change)");
-    }
-
-    // -----------------------------------------------------------------
-    // Spawn new vector mesh entities.
-    //
-    // For each kind, the engine `gpu_vertex` builder is the **single
-    // source of truth** for camera-relative vertex packing -- the
-    // exact same code that the WGPU renderer's `build_*_batch`
-    // delegates to.  Bevy then takes the engine vertex output and
-    // hydrates a `Mesh` with the appropriate attributes.
-    // -----------------------------------------------------------------
+    // Spawn only missing batches.
     let mut spawned = 0usize;
     for (idx, vmesh) in vector_data.iter().enumerate() {
-        // Guard: skip degenerate meshes with no renderable geometry.
+        let key = batch_key(vmesh);
+        if sync_state.entities.contains_key(&key) {
+            continue;
+        }
+
         let has_renderable = match vmesh.render_mode {
             VectorRenderMode::Circle => !vmesh.circle_instances.is_empty(),
             VectorRenderMode::Heatmap => !vmesh.heatmap_points.is_empty(),
@@ -256,8 +273,9 @@ pub fn sync_vectors(
             continue;
         }
 
-        // Dispatch per render mode. Every non-generic mode uses a dedicated
-        // `crate::materials::*` material path.
+        let draped = drape_enabled && vmesh.render_mode.is_draped();
+        let fp = VectorBatchFp::from_mesh(vmesh, draped);
+
         match vmesh.render_mode {
             VectorRenderMode::Fill => {
                 let Some(build) =
@@ -279,33 +297,46 @@ pub fn sync_vectors(
                 mesh.insert_indices(Indices::U32(build.indices));
 
                 let mesh_handle = meshes.add(mesh);
-                let material_handle = fill_materials.add(VectorFillMaterial {
-                    uniforms: FillUniforms::from_engine(
-                        build.fill_translate,
-                        build.fill_opacity,
-                        build.fill_antialias,
-                        build.outline_color,
-                    ),
-                });
-
-                commands.spawn((
-                    Mesh3d(mesh_handle),
-                    MeshMaterial3d(material_handle),
-                    Transform::from_xyz(0.0, 0.0, 0.1),
-                    Visibility::default(),
-                    VectorEntity {
-                        layer_name: format!("vector_{idx}"),
-                        spawn_origin: camera_origin,
-                        render_mode: vmesh.render_mode,
-                    },
-                ));
-
+                let entity = if draped {
+                    let material_handle = drape_materials.add(DrapeMaterial::default());
+                    commands
+                        .spawn((
+                            Mesh3d(mesh_handle),
+                            MeshMaterial3d(material_handle),
+                            Transform::IDENTITY,
+                            Visibility::default(),
+                            RenderLayers::layer(DRAPE_RENDER_LAYER),
+                            vector_entity(vmesh, &key, camera_origin, true),
+                        ))
+                        .id()
+                } else {
+                    let material_handle = fill_materials.add(VectorFillMaterial {
+                        uniforms: FillUniforms::from_engine(
+                            build.fill_translate,
+                            build.fill_opacity,
+                            build.fill_antialias,
+                            build.outline_color,
+                        ),
+                    });
+                    commands
+                        .spawn((
+                            Mesh3d(mesh_handle),
+                            MeshMaterial3d(material_handle),
+                            Transform::from_xyz(0.0, 0.0, 0.1),
+                            Visibility::default(),
+                            vector_entity(vmesh, &key, camera_origin, false),
+                        ))
+                        .id()
+                };
+                sync_state.entities.insert(key.clone(), entity);
+                sync_state.fingerprints.insert(key.clone(), fp);
                 spawned += 1;
                 log::trace!(
-                    "vector_sync: spawned Fill mesh idx {} ({} verts, {} tris)",
+                    "vector_sync: spawned Fill mesh idx {} ({} verts, {} tris, draped={})",
                     idx,
                     vertex_count,
                     triangle_count,
+                    draped,
                 );
             }
             VectorRenderMode::Line => {
@@ -328,28 +359,41 @@ pub fn sync_vectors(
                 mesh.insert_indices(Indices::U32(build.indices));
 
                 let mesh_handle = meshes.add(mesh);
-                let material_handle = line_materials.add(VectorLineMaterial {
-                    uniforms: LineUniforms::from_engine(build.line_params),
-                });
-
-                commands.spawn((
-                    Mesh3d(mesh_handle),
-                    MeshMaterial3d(material_handle),
-                    Transform::from_xyz(0.0, 0.0, 0.1),
-                    Visibility::default(),
-                    VectorEntity {
-                        layer_name: format!("vector_{idx}"),
-                        spawn_origin: camera_origin,
-                        render_mode: vmesh.render_mode,
-                    },
-                ));
-
+                let entity = if draped {
+                    let material_handle = drape_materials.add(DrapeMaterial::default());
+                    commands
+                        .spawn((
+                            Mesh3d(mesh_handle),
+                            MeshMaterial3d(material_handle),
+                            Transform::IDENTITY,
+                            Visibility::default(),
+                            RenderLayers::layer(DRAPE_RENDER_LAYER),
+                            vector_entity(vmesh, &key, camera_origin, true),
+                        ))
+                        .id()
+                } else {
+                    let material_handle = line_materials.add(VectorLineMaterial {
+                        uniforms: LineUniforms::from_engine(build.line_params),
+                    });
+                    commands
+                        .spawn((
+                            Mesh3d(mesh_handle),
+                            MeshMaterial3d(material_handle),
+                            Transform::from_xyz(0.0, 0.0, 0.1),
+                            Visibility::default(),
+                            vector_entity(vmesh, &key, camera_origin, false),
+                        ))
+                        .id()
+                };
+                sync_state.entities.insert(key.clone(), entity);
+                sync_state.fingerprints.insert(key.clone(), fp);
                 spawned += 1;
                 log::trace!(
-                    "vector_sync: spawned Line mesh idx {} ({} verts, {} tris)",
+                    "vector_sync: spawned Line mesh idx {} ({} verts, {} tris, draped={})",
                     idx,
                     vertex_count,
                     triangle_count,
+                    draped,
                 );
             }
             VectorRenderMode::Circle => {
@@ -389,18 +433,17 @@ pub fn sync_vectors(
                     uniforms: CircleUniforms::default(),
                 });
 
-                commands.spawn((
-                    Mesh3d(mesh_handle),
+                let entity = commands
+                    .spawn((
+Mesh3d(mesh_handle),
                     MeshMaterial3d(material_handle),
                     Transform::from_xyz(0.0, 0.0, 0.1),
                     Visibility::default(),
-                    VectorEntity {
-                        layer_name: format!("vector_{idx}"),
-                        spawn_origin: camera_origin,
-                        render_mode: vmesh.render_mode,
-                    },
-                ));
-
+                    vector_entity(vmesh, &key, camera_origin, false),
+                    ))
+                    .id();
+                sync_state.entities.insert(key.clone(), entity);
+                sync_state.fingerprints.insert(key.clone(), fp);
                 spawned += 1;
                 log::trace!(
                     "vector_sync: spawned Circle mesh idx {} ({} verts, {} tris)",
@@ -455,18 +498,17 @@ pub fn sync_vectors(
                     },
                 });
 
-                commands.spawn((
-                    Mesh3d(mesh_handle),
+                let entity = commands
+                    .spawn((
+Mesh3d(mesh_handle),
                     MeshMaterial3d(material_handle),
                     Transform::from_xyz(0.0, 0.0, 0.1),
                     Visibility::default(),
-                    VectorEntity {
-                        layer_name: format!("vector_{idx}"),
-                        spawn_origin: camera_origin,
-                        render_mode: vmesh.render_mode,
-                    },
-                ));
-
+                    vector_entity(vmesh, &key, camera_origin, false),
+                    ))
+                    .id();
+                sync_state.entities.insert(key.clone(), entity);
+                sync_state.fingerprints.insert(key.clone(), fp);
                 spawned += 1;
                 log::trace!(
                     "vector_sync: spawned Heatmap mesh idx {} ({} verts, {} tris)",
@@ -502,18 +544,17 @@ pub fn sync_vectors(
                     },
                 });
 
-                commands.spawn((
-                    Mesh3d(mesh_handle),
+                let entity = commands
+                    .spawn((
+Mesh3d(mesh_handle),
                     MeshMaterial3d(material_handle),
                     Transform::from_xyz(0.0, 0.0, 0.1),
                     Visibility::default(),
-                    VectorEntity {
-                        layer_name: format!("vector_{idx}"),
-                        spawn_origin: camera_origin,
-                        render_mode: vmesh.render_mode,
-                    },
-                ));
-
+                    vector_entity(vmesh, &key, camera_origin, false),
+                    ))
+                    .id();
+                sync_state.entities.insert(key.clone(), entity);
+                sync_state.fingerprints.insert(key.clone(), fp);
                 spawned += 1;
                 log::trace!(
                     "vector_sync: spawned FillExtrusion mesh idx {} ({} verts, {} tris)",
@@ -553,18 +594,17 @@ pub fn sync_vectors(
                     uniforms: SymbolUniforms::default(),
                 });
 
-                commands.spawn((
-                    Mesh3d(mesh_handle),
+                let entity = commands
+                    .spawn((
+Mesh3d(mesh_handle),
                     MeshMaterial3d(material_handle),
                     Transform::from_xyz(0.0, 0.0, 0.1),
                     Visibility::default(),
-                    VectorEntity {
-                        layer_name: format!("vector_{idx}"),
-                        spawn_origin: camera_origin,
-                        render_mode: vmesh.render_mode,
-                    },
-                ));
-
+                    vector_entity(vmesh, &key, camera_origin, false),
+                    ))
+                    .id();
+                sync_state.entities.insert(key.clone(), entity);
+                sync_state.fingerprints.insert(key.clone(), fp);
                 spawned += 1;
                 log::trace!(
                     "vector_sync: spawned Symbol mesh idx {} ({} verts, {} tris)",
@@ -574,7 +614,7 @@ pub fn sync_vectors(
                 );
             }
             _ => {
-                // Generic vector meshes use a shared material path.
+                // Generic vector meshes — drape when terrain is active.
                 let positions: Vec<[f32; 3]> = vmesh
                     .positions
                     .iter()
@@ -605,34 +645,48 @@ pub fn sync_vectors(
                 mesh.insert_indices(Indices::U32(vmesh.indices.clone()));
 
                 let mesh_handle = meshes.add(mesh);
-                let material_handle = material_for_mode(vmesh, &mut materials);
-
-                commands.spawn((
-                    Mesh3d(mesh_handle),
-                    MeshMaterial3d(material_handle),
-                    Transform::from_xyz(0.0, 0.0, 0.1),
-                    Visibility::default(),
-                    VectorEntity {
-                        layer_name: format!("vector_{idx}"),
-                        spawn_origin: camera_origin,
-                        render_mode: vmesh.render_mode,
-                    },
-                ));
-
+                let entity = if draped {
+                    let material_handle = drape_materials.add(DrapeMaterial::default());
+                    commands
+                        .spawn((
+                            Mesh3d(mesh_handle),
+                            MeshMaterial3d(material_handle),
+                            Transform::IDENTITY,
+                            Visibility::default(),
+                            RenderLayers::layer(DRAPE_RENDER_LAYER),
+                            vector_entity(vmesh, &key, camera_origin, true),
+                        ))
+                        .id()
+                } else {
+                    let material_handle = material_for_mode(vmesh, &mut materials);
+                    commands
+                        .spawn((
+                            Mesh3d(mesh_handle),
+                            MeshMaterial3d(material_handle),
+                            Transform::from_xyz(0.0, 0.0, 0.1),
+                            Visibility::default(),
+                            vector_entity(vmesh, &key, camera_origin, false),
+                        ))
+                        .id()
+                };
+                sync_state.entities.insert(key.clone(), entity);
+                sync_state.fingerprints.insert(key.clone(), fp);
                 spawned += 1;
                 log::trace!(
-                    "vector_sync: spawned generic ({:?}) mesh idx {} ({} verts, {} tris)",
+                    "vector_sync: spawned generic ({:?}) mesh idx {} ({} verts, {} tris, draped={})",
                     vmesh.render_mode,
                     idx,
                     vertex_count,
                     vmesh.indices.len() / 3,
+                    draped,
                 );
             }
         }
     }
 
-    sync_state.fingerprint = new_fingerprint;
-    sync_state.entity_count = spawned;
+    if spawned > 0 {
+        log::trace!("vector_sync: spawned {spawned} new batch(es)");
+    }
     sync_state.last_origin = quantise_origin(camera_origin);
 }
 

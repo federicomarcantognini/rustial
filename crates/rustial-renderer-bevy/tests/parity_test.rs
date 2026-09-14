@@ -22,7 +22,7 @@ use rustial_engine::{
     DecodedImage, ElevationGrid, HillshadeLayer, MapState, TerrainMeshData, TileData, TileId,
     VisibleTile, WebMercator, WorldCoord,
 };
-use rustial_renderer_bevy::components::MapCamera;
+use rustial_renderer_bevy::MapCamera;
 use rustial_renderer_bevy::{MapStateResource, RustialBevyConfig, RustialBevyPlugin};
 use std::sync::{Arc, Mutex};
 
@@ -217,6 +217,22 @@ fn build_point_cloud_scene(updated: bool, off_origin: bool) -> MapState {
     state
 }
 
+#[derive(Resource, Clone)]
+struct CanonicalSceneTiles {
+    tiles: Vec<VisibleTile>,
+    terrain: Vec<TerrainMeshData>,
+}
+
+fn preserve_canonical_scene_tiles(
+    mut state: ResMut<MapStateResource>,
+    canonical: Option<Res<CanonicalSceneTiles>>,
+) {
+    if let Some(c) = canonical {
+        state.set_visible_tiles(c.tiles.clone());
+        state.set_terrain_meshes(c.terrain.clone());
+    }
+}
+
 /// Resource holding the offscreen render target handle.
 #[derive(Resource, Clone)]
 struct RenderTargetHandle(Handle<Image>);
@@ -234,50 +250,57 @@ struct FrameCounter(u32);
 struct ReadbackSpawned(bool);
 
 /// Frames to let the pipeline settle before requesting GPU readback.
-const SETTLE_FRAMES: u32 = 10;
+const SETTLE_FRAMES: u32 = 25;
 
 /// Maximum frames to run before giving up.
 const MAX_FRAMES: u32 = 50;
 
-/// Startup system: create the offscreen render target and redirect the
-/// map camera to render into it.
+#[derive(Component)]
+struct RenderTargetApplied;
+
+/// Create the offscreen render target and redirect any map camera to render into it.
 fn setup_render_target(
     mut commands: Commands,
     mut images: ResMut<Assets<Image>>,
-    camera_entities: Query<Entity, With<MapCamera>>,
+    target: Option<Res<RenderTargetHandle>>,
+    camera_entities: Query<Entity, (With<MapCamera>, Without<RenderTargetApplied>)>,
 ) {
-    // Create a render-target Image with the correct size and format.
-    let size = Extent3d {
-        width: WIDTH,
-        height: HEIGHT,
-        depth_or_array_layers: 1,
+    let handle = match target {
+        Some(h) => h.0.clone(),
+        None => {
+            let size = Extent3d {
+                width: WIDTH,
+                height: HEIGHT,
+                depth_or_array_layers: 1,
+            };
+            let mut image = Image::new_fill(
+                size,
+                TextureDimension::D2,
+                &[255, 255, 255, 255],
+                TextureFormat::Rgba8UnormSrgb,
+                RenderAssetUsages::default(),
+            );
+            image.texture_descriptor.usage = TextureUsages::TEXTURE_BINDING
+                | TextureUsages::COPY_DST
+                | TextureUsages::COPY_SRC
+                | TextureUsages::RENDER_ATTACHMENT;
+            let h = images.add(image);
+            commands.insert_resource(RenderTargetHandle(h.clone()));
+            h
+        }
     };
-    let mut image = Image::new_fill(
-        size,
-        TextureDimension::D2,
-        &[0, 0, 0, 255],
-        TextureFormat::Rgba8UnormSrgb,
-        RenderAssetUsages::default(),
-    );
-    image.texture_descriptor.usage = TextureUsages::TEXTURE_BINDING
-        | TextureUsages::COPY_DST
-        | TextureUsages::COPY_SRC
-        | TextureUsages::RENDER_ATTACHMENT;
-    let handle = images.add(image);
 
-    // Redirect the map camera to render to our offscreen image.
     for entity in camera_entities.iter() {
         commands
             .entity(entity)
-            .insert(bevy::camera::RenderTarget::Image(
-                bevy::camera::ImageRenderTarget {
+            .insert((
+                bevy::camera::RenderTarget::Image(bevy::camera::ImageRenderTarget {
                     handle: handle.clone(),
                     scale_factor: 1.0,
-                },
+                }),
+                RenderTargetApplied,
             ));
     }
-
-    commands.insert_resource(RenderTargetHandle(handle));
 }
 
 /// Per-frame system: after enough settle frames, spawn a GPU readback
@@ -339,25 +362,26 @@ fn build_headless_app(state: MapState) -> App {
             .set(bevy::image::ImagePlugin::default()),
     );
 
+    let target = *state.camera().target();
     // Rustial plugin with our pre-built state.
     app.insert_resource(RustialBevyConfig {
+        center: (target.lat, target.lon),
         viewport: (WIDTH, HEIGHT),
         ..default()
     });
     app.add_plugins(RustialBevyPlugin);
 
     // Overwrite the MapState with our canonical scene.
-    app.insert_resource(MapStateResource(state));
+    app.insert_resource(MapStateResource::new(state));
 
     // Tracking resources.
     app.insert_resource(FrameCounter(0));
     app.insert_resource(ReadbackSpawned(false));
     app.init_resource::<CapturedPixels>();
 
-    // Setup the offscreen render target after the plugin has spawned
-    // the camera (PostStartup runs after Startup).
-    app.add_systems(PostStartup, setup_render_target);
-    app.add_systems(Update, tick_and_capture);
+    // Setup the offscreen render target and capture frames in Update.
+    app.add_systems(PreUpdate, preserve_canonical_scene_tiles.in_set(rustial_renderer_bevy::RustialSet::Host));
+    app.add_systems(Update, (setup_render_target, tick_and_capture));
 
     // Observe ReadbackComplete events to capture the GPU readback data.
     app.add_observer(
@@ -398,12 +422,28 @@ fn render_headless_pixels(state: MapState) -> Option<Vec<u8>> {
 #[test]
 fn bevy_headless_produces_non_trivial_output() {
     let _guard = GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let Some((state, _visible_tiles)) = build_canonical_scene() else {
+    let Some((state, visible_tiles)) = build_canonical_scene() else {
         eprintln!("Skipping Bevy parity test: could not build canonical scene");
         return;
     };
+    let terrain_meshes = state.terrain_meshes().to_vec();
 
-    let pixels = match render_headless_pixels(state) {
+    let mut app = build_headless_app(state);
+    app.insert_resource(CanonicalSceneTiles {
+        tiles: visible_tiles,
+        terrain: terrain_meshes,
+    });
+    let mut latest: Option<Vec<u8>> = None;
+    for _ in 0..MAX_FRAMES {
+        app.update();
+        if let Some(captured) = app.world().get_resource::<CapturedPixels>() {
+            if let Some(ref data) = captured.0 {
+                latest = Some(data.clone());
+            }
+        }
+    }
+
+    let pixels = match latest {
         Some(p) => p,
         None => {
             eprintln!(
@@ -449,10 +489,14 @@ fn bevy_grid_scalar_headless_produces_non_trivial_output() {
         }
     };
 
+    let first_pixel = &pixels[0..4];
+    println!("GridScalar pixels len: {}, first_pixel: {:?}", pixels.len(), first_pixel);
+    let non_first_count = pixels.chunks_exact(4).filter(|p| *p != first_pixel).count();
+    println!("GridScalar pixels count != first_pixel: {}", non_first_count);
+
     assert!(!pixels.is_empty());
     assert!(pixels.iter().any(|&b| b != 0));
     if pixels.len() >= 8 {
-        let first_pixel = &pixels[0..4];
         assert!(!pixels.chunks_exact(4).all(|p| p == first_pixel));
     }
 }
@@ -522,6 +566,7 @@ fn bevy_point_cloud_headless_produces_non_trivial_output() {
         }
     };
 
+    println!("PointCloud pixels len: {}, sample: {:?}", pixels.len(), &pixels[0..16]);
     assert!(!pixels.is_empty());
     assert!(pixels.iter().any(|&b| b != 0));
     if pixels.len() >= 8 {

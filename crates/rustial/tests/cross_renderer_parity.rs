@@ -225,7 +225,7 @@ use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat, TextureUsages};
 use bevy::render::settings::{RenderCreation, WgpuSettings};
 use bevy::render::RenderPlugin;
-use rustial_renderer_bevy::components::MapCamera;
+use rustial_renderer_bevy::MapCamera;
 use rustial_renderer_bevy::{MapStateResource, RustialBevyConfig, RustialBevyPlugin};
 
 #[derive(Resource)]
@@ -331,7 +331,7 @@ fn render_bevy(state: MapState) -> Option<Vec<u8>> {
     app.add_plugins(RustialBevyPlugin);
 
     // Overwrite the MapState with the canonical scene.
-    app.insert_resource(MapStateResource(state));
+    app.insert_resource(MapStateResource::new(state));
 
     app.insert_resource(BevyFrameCounter(0));
     app.init_resource::<BevyCapturedPixels>();

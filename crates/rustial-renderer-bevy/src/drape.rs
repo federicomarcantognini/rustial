@@ -32,16 +32,11 @@
 //!
 //! ## Status
 //!
-//! Phase 2 foundation: the drape atlas + camera + system-set ordering
-//! are in place. Two follow-up wirings remain before the visible
-//! "floating roads / sunken polygons" artefact disappears:
-//!
-//! 1. Vector sync must spawn drapeable batches on [`DRAPE_RENDER_LAYER`]
-//!    using [`DrapeMaterial`](crate::materials::DrapeMaterial) when
-//!    `drape_enabled`.
-//! 2. [`TileFogMaterial`](crate::tile_fog_material::TileFogMaterial)
-//!    must bind the drape atlas as a texture sampled and composited
-//!    over the raster imagery in `tile_fog.wgsl`.
+//! Drape atlas + camera run in scene-relative space. Vector sync routes
+//! draped fill/line batches onto [`DRAPE_RENDER_LAYER`] with
+//! [`DrapeMaterial`](crate::materials::DrapeMaterial). Terrain
+//! [`TileFogMaterial`](crate::tile_fog_material::TileFogMaterial)
+//! samples the atlas and composites it in `tile_fog.wgsl`.
 
 use bevy::asset::RenderAssetUsages;
 use bevy::camera::visibility::RenderLayers;
@@ -169,6 +164,25 @@ pub fn init_drape_atlas(
 /// of visible terrain meshes.
 ///
 /// Runs in [`PainterSet::DrapeLayers`].
+/// Push the current drape atlas into every [`TileFogMaterial`].
+///
+/// Terrain / tile materials sample this atlas in `tile_fog.wgsl` and
+/// alpha-composite draped vectors over raster imagery.
+pub fn sync_drape_materials(
+    atlas: Res<DrapeAtlas>,
+    mut materials: ResMut<Assets<crate::tile_fog_material::TileFogMaterial>>,
+) {
+    if atlas.texture == Handle::default() {
+        return;
+    }
+    let active = if atlas.active { 1.0 } else { 0.0 };
+    for (_, material) in materials.iter_mut() {
+        material.drape_texture = atlas.texture.clone();
+        material.drape.world_bounds = atlas.world_bounds;
+        material.drape.options = Vec4::new(active, 0.0, 0.0, 0.0);
+    }
+}
+
 pub fn sync_drape_atlas(
     state: Res<MapStateResource>,
     mut atlas: ResMut<DrapeAtlas>,
@@ -200,6 +214,9 @@ pub fn sync_drape_atlas(
         return;
     }
 
+    // Scene-relative AABB so the drape camera shares the same origin as
+    // vector / terrain meshes (camera-relative f32 space).
+    let origin = state.0.scene_world_origin();
     let mut min_x = f64::MAX;
     let mut min_y = f64::MAX;
     let mut max_x = f64::MIN;
@@ -230,10 +247,14 @@ pub fn sync_drape_atlas(
         return;
     }
 
-    let width = (max_x - min_x) as f32;
-    let height = (max_y - min_y) as f32;
-    let center_x = ((min_x + max_x) * 0.5) as f32;
-    let center_y = ((min_y + max_y) * 0.5) as f32;
+    let rel_min_x = (min_x - origin.x) as f32;
+    let rel_min_y = (min_y - origin.y) as f32;
+    let rel_max_x = (max_x - origin.x) as f32;
+    let rel_max_y = (max_y - origin.y) as f32;
+    let width = (rel_max_x - rel_min_x).max(1.0);
+    let height = (rel_max_y - rel_min_y).max(1.0);
+    let center_x = (rel_min_x + rel_max_x) * 0.5;
+    let center_y = (rel_min_y + rel_max_y) * 0.5;
 
     // Position the orthographic camera above the AABB centre, looking down -Z.
     transform.translation = Vec3::new(center_x, center_y, 500.0);
@@ -241,15 +262,12 @@ pub fn sync_drape_atlas(
 
     // Set orthographic extents to exactly cover the AABB.
     if let Projection::Orthographic(ortho) = projection.as_mut() {
-        ortho.scaling_mode = ScalingMode::Fixed {
-            width: width.max(1.0),
-            height: height.max(1.0),
-        };
+        ortho.scaling_mode = ScalingMode::Fixed { width, height };
         ortho.near = -1000.0;
         ortho.far = 1000.0;
     }
 
     camera.is_active = true;
     atlas.active = true;
-    atlas.world_bounds = Vec4::new(min_x as f32, min_y as f32, max_x as f32, max_y as f32);
+    atlas.world_bounds = Vec4::new(rel_min_x, rel_min_y, rel_max_x, rel_max_y);
 }

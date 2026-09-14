@@ -34,7 +34,7 @@ shapefile = ["rustial-engine/shapefile"]
 terrain-rgb = ["dep:reqwest", "dep:image"]
 
 [dependencies]
-rustgeo.workspace = true
+rustial-geo.workspace = true
 rustial-engine.workspace = true
 rustial-renderer-wgpu = { workspace = true, optional = true }
 rustial-renderer-bevy = { workspace = true, optional = true }

@@ -21,7 +21,7 @@ use crate::camera_projection::CameraProjection;
 use crate::expression::{ExprEvalContext, Expression};
 use crate::geometry::{Feature, FeatureCollection, Geometry, PropertyValue};
 use crate::layer::{Layer, LayerId};
-use crate::query::{feature_id_for_feature, FeatureState, FeatureStateId};
+use crate::query::{feature_id_for_feature, intrinsic_feature_id, FeatureState, FeatureStateId};
 use crate::symbols::{
     SymbolAnchor, SymbolCandidate, SymbolIconTextFit, SymbolPlacement, SymbolTextJustify,
     SymbolTextTransform, SymbolWritingMode,
@@ -841,6 +841,12 @@ pub struct CircleInstanceData {
 /// The renderer converts them to camera-relative f32 before uploading.
 #[derive(Debug, Clone)]
 pub struct VectorMeshData {
+    /// Stable host layer name this mesh was tessellated from.
+    pub layer_name: String,
+    /// [`VectorLayer::data_generation`] at tessellation time.
+    pub data_generation: u64,
+    /// Index of this batch within the layer (0 when the layer emits one mesh).
+    pub batch_index: u32,
     /// Vertex positions in world space `[x, y, z]` (f64 for precision).
     pub positions: Vec<[f64; 3]>,
     /// Per-vertex colour `[r, g, b, a]` (0--1 range, linear).
@@ -1003,6 +1009,9 @@ impl VectorMeshData {
 impl Default for VectorMeshData {
     fn default() -> Self {
         Self {
+            layer_name: String::new(),
+            data_generation: 0,
+            batch_index: 0,
             positions: Vec::new(),
             colors: Vec::new(),
             normals: Vec::new(),
@@ -1030,6 +1039,190 @@ impl Default for VectorMeshData {
 // ---------------------------------------------------------------------------
 // VectorLayer
 // ---------------------------------------------------------------------------
+
+/// A single atomic edit to a vector layer's authoritative feature collection.
+#[derive(Debug, Clone)]
+pub enum VectorFeatureEdit {
+    /// Insert a new feature with the supplied stable id.
+    Insert {
+        /// Stable feature id written to the feature's `id` property.
+        id: String,
+        /// Feature geometry and properties.
+        feature: crate::geometry::Feature,
+    },
+    /// Replace an existing feature while preserving its stable id.
+    Update {
+        /// Stable id of the feature to replace.
+        id: String,
+        /// Replacement geometry and properties.
+        feature: crate::geometry::Feature,
+    },
+    /// Remove an existing feature by stable id.
+    Remove {
+        /// Stable id of the feature to remove.
+        id: String,
+    },
+}
+
+/// Failure returned when an atomic vector feature edit cannot be committed.
+#[derive(Debug, Clone, PartialEq, thiserror::Error)]
+pub enum VectorFeatureEditError {
+    /// An edit supplied an empty stable id.
+    #[error("feature id must not be empty")]
+    EmptyId,
+    /// A feature in the existing collection has no intrinsic stable id.
+    #[error("feature at index {index} has no intrinsic `id` or `feature_id` property")]
+    MissingId {
+        /// Index of the feature without an intrinsic id.
+        index: usize,
+    },
+    /// Two features would have the same stable id after the edit.
+    #[error("feature id `{id}` is duplicated")]
+    DuplicateId {
+        /// Duplicated stable id.
+        id: String,
+    },
+    /// An update or remove targeted an unknown feature.
+    #[error("feature id `{id}` was not found")]
+    NotFound {
+        /// Requested stable id.
+        id: String,
+    },
+    /// The inserted or replacement geometry violates the validation contract.
+    #[error("feature geometry is invalid: {source}")]
+    InvalidGeometry {
+        /// Validation failure from the geometry contract.
+        #[source]
+        source: crate::geometry_validation::GeometryValidationError,
+    },
+    /// A requested layer does not exist.
+    #[error("vector layer `{layer_name}` was not found")]
+    LayerNotFound {
+        /// Requested layer name.
+        layer_name: String,
+    },
+    /// A requested layer exists but is not a vector layer.
+    #[error("layer `{layer_name}` is not a vector layer")]
+    LayerTypeMismatch {
+        /// Requested layer name.
+        layer_name: String,
+    },
+    /// A transaction names the same layer more than once.
+    #[error("vector layer `{layer_name}` appears more than once in a transaction")]
+    DuplicateLayer {
+        /// Duplicated layer name.
+        layer_name: String,
+    },
+}
+
+/// Summary returned after an atomic edit batch commits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VectorFeatureEditSummary {
+    /// Number of inserted features.
+    pub inserted: usize,
+    /// Number of updated features.
+    pub updated: usize,
+    /// Number of removed features.
+    pub removed: usize,
+    /// New feature-data generation after the commit.
+    pub data_generation: u64,
+}
+
+/// A batch of edits targeting one named vector layer.
+#[derive(Debug, Clone)]
+pub struct VectorEditBatch {
+    /// Name of the target vector layer.
+    pub layer_name: String,
+    /// Edits applied to the target layer.
+    pub edits: Vec<VectorFeatureEdit>,
+}
+
+/// Result for one layer in a committed multi-layer transaction.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VectorEditBatchResult {
+    /// Target layer name.
+    pub layer_name: String,
+    /// Edit counts and post-commit layer generation.
+    pub summary: VectorFeatureEditSummary,
+}
+
+/// Result of a committed multi-layer vector edit transaction.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VectorEditTransactionResult {
+    /// Per-layer commit summaries in transaction order.
+    pub layers: Vec<VectorEditBatchResult>,
+    /// MapState layer revision after the transaction commit.
+    pub layers_revision_after: u64,
+}
+
+/// Immutable snapshot of a vector layer's authoritative feature payload.
+///
+/// The snapshot is bound to the originating layer id and contains feature
+/// geometry, properties, and tile provenance. Style, query metadata, and
+/// feature-state styling remain owned by the live layer and are not restored.
+#[derive(Debug, Clone)]
+pub struct VectorLayerSnapshot {
+    layer_id: LayerId,
+    features: Arc<FeatureCollection>,
+    feature_provenance: Arc<Vec<Option<FeatureProvenance>>>,
+}
+
+impl VectorLayerSnapshot {
+    /// Stable id of the layer that created this snapshot.
+    pub fn layer_id(&self) -> LayerId {
+        self.layer_id
+    }
+
+    /// Authoritative feature payload in this snapshot.
+    pub fn features(&self) -> &FeatureCollection {
+        &self.features
+    }
+
+    /// Source-tile provenance aligned with [`Self::features`].
+    pub fn feature_provenance(&self) -> &[Option<FeatureProvenance>] {
+        &self.feature_provenance
+    }
+}
+
+/// Failure returned when restoring a vector layer snapshot.
+#[derive(Debug, Clone, PartialEq, thiserror::Error)]
+pub enum VectorLayerSnapshotError {
+    /// The requested vector layer does not exist.
+    #[error("vector layer `{layer_name}` was not found")]
+    LayerNotFound {
+        /// Requested layer name.
+        layer_name: String,
+    },
+    /// The requested layer exists but is not a vector layer.
+    #[error("layer `{layer_name}` is not a vector layer")]
+    LayerTypeMismatch {
+        /// Requested layer name.
+        layer_name: String,
+    },
+    /// The snapshot belongs to another vector layer.
+    #[error("snapshot belongs to layer {snapshot_layer}, not layer {target_layer}")]
+    LayerMismatch {
+        /// Snapshot's originating layer id.
+        snapshot_layer: LayerId,
+        /// Target layer id.
+        target_layer: LayerId,
+    },
+    /// Snapshot geometry violates the geometry validation contract.
+    #[error("snapshot geometry is invalid: {source}")]
+    InvalidGeometry {
+        /// Validation failure.
+        #[source]
+        source: crate::geometry_validation::GeometryValidationError,
+    },
+}
+
+pub(crate) struct PreparedVectorFeatureEdit {
+    features: FeatureCollection,
+    provenance: Vec<Option<FeatureProvenance>>,
+    inserted: usize,
+    updated: usize,
+    removed: usize,
+}
 
 /// A vector layer holding parsed geographic features with a render style.
 ///
@@ -1111,6 +1304,42 @@ impl VectorLayer {
         self
     }
 
+    /// Capture the authoritative feature payload for undo/redo or checkpointing.
+    pub fn snapshot(&self) -> VectorLayerSnapshot {
+        VectorLayerSnapshot {
+            layer_id: self.id,
+            features: Arc::clone(&self.features),
+            feature_provenance: Arc::clone(&self.feature_provenance),
+        }
+    }
+
+    /// Restore a snapshot created by this layer.
+    ///
+    /// Geometry is validated before replacement. A successful restore bumps
+    /// the layer generation exactly once, invalidating renderer caches while
+    /// preserving style, query metadata, and feature-state namespaces.
+    pub fn restore_snapshot(
+        &mut self,
+        snapshot: &VectorLayerSnapshot,
+    ) -> Result<(), VectorLayerSnapshotError> {
+        if snapshot.layer_id != self.id {
+            return Err(VectorLayerSnapshotError::LayerMismatch {
+                snapshot_layer: snapshot.layer_id,
+                target_layer: self.id,
+            });
+        }
+        for feature in &snapshot.features.features {
+            crate::geometry_validation::validate_feature(feature).map_err(|source| {
+                VectorLayerSnapshotError::InvalidGeometry { source }
+            })?;
+        }
+        self.set_shared_features_with_provenance(
+            Arc::clone(&snapshot.features),
+            Arc::clone(&snapshot.feature_provenance),
+        );
+        Ok(())
+    }
+
     /// Replace the feature set together with per-feature provenance.
     pub fn set_features_with_provenance(
         &mut self,
@@ -1125,6 +1354,116 @@ impl VectorLayer {
         self.features = Arc::new(features);
         self.feature_provenance = Arc::new(provenance);
         self.data_generation = self.data_generation.wrapping_add(1);
+    }
+
+    /// Apply feature edits as one atomic collection transaction.
+    ///
+    /// Edits are validated against a cloned collection first. If any edit
+    /// fails, the layer and its generation remain unchanged. A successful
+    /// batch commits once and invalidates renderer tessellation caches once.
+    pub fn apply_feature_edits(
+        &mut self,
+        edits: &[VectorFeatureEdit],
+    ) -> Result<VectorFeatureEditSummary, VectorFeatureEditError> {
+        let prepared = self.prepare_feature_edits(edits)?;
+        Ok(self.commit_prepared_feature_edits(prepared))
+    }
+
+    pub(crate) fn prepare_feature_edits(
+        &self,
+        edits: &[VectorFeatureEdit],
+    ) -> Result<PreparedVectorFeatureEdit, VectorFeatureEditError> {
+        let mut features = (*self.features).clone();
+        let mut provenance = (*self.feature_provenance).clone();
+        let mut inserted = 0;
+        let mut updated = 0;
+        let mut removed = 0;
+
+        if edits.is_empty() {
+            return Ok(PreparedVectorFeatureEdit {
+                features,
+                provenance,
+                inserted,
+                updated,
+                removed,
+            });
+        }
+
+        let mut existing_ids = std::collections::HashSet::with_capacity(features.len());
+        for (index, feature) in features.features.iter().enumerate() {
+            let Some(id) = intrinsic_feature_id(feature) else {
+                return Err(VectorFeatureEditError::MissingId { index });
+            };
+            if !existing_ids.insert(id.clone()) {
+                return Err(VectorFeatureEditError::DuplicateId { id });
+            }
+        }
+
+        for edit in edits {
+            match edit {
+                VectorFeatureEdit::Insert { id, feature } => {
+                    validate_id(id)?;
+                    crate::geometry_validation::validate_feature(feature).map_err(|source| {
+                        VectorFeatureEditError::InvalidGeometry { source }
+                    })?;
+                    if features.features.iter().any(|f| intrinsic_feature_id(f).as_deref() == Some(id)) {
+                        return Err(VectorFeatureEditError::DuplicateId { id: id.clone() });
+                    }
+                    let mut feature = feature.clone();
+                    set_feature_id(&mut feature, id);
+                    features.features.push(feature);
+                    provenance.push(None);
+                    inserted += 1;
+                }
+                VectorFeatureEdit::Update { id, feature } => {
+                    validate_id(id)?;
+                    crate::geometry_validation::validate_feature(feature).map_err(|source| {
+                        VectorFeatureEditError::InvalidGeometry { source }
+                    })?;
+                    let index = feature_index(&features, id)?;
+                    let mut feature = feature.clone();
+                    set_feature_id(&mut feature, id);
+                    features.features[index] = feature;
+                    updated += 1;
+                }
+                VectorFeatureEdit::Remove { id } => {
+                    validate_id(id)?;
+                    let index = feature_index(&features, id)?;
+                    features.features.remove(index);
+                    provenance.remove(index);
+                    removed += 1;
+                }
+            }
+        }
+
+        Ok(PreparedVectorFeatureEdit {
+            features,
+            provenance,
+            inserted,
+            updated,
+            removed,
+        })
+    }
+
+    pub(crate) fn commit_prepared_feature_edits(
+        &mut self,
+        prepared: PreparedVectorFeatureEdit,
+    ) -> VectorFeatureEditSummary {
+        if prepared.inserted == 0 && prepared.updated == 0 && prepared.removed == 0 {
+            return VectorFeatureEditSummary {
+                inserted: 0,
+                updated: 0,
+                removed: 0,
+                data_generation: self.data_generation,
+            };
+        }
+        self.set_features_with_provenance(prepared.features, prepared.provenance);
+        VectorFeatureEditSummary {
+            inserted: prepared.inserted,
+            updated: prepared.updated,
+            removed: prepared.removed,
+            data_generation: self.data_generation,
+        }
     }
 
     /// Replace the feature set with already shared storage.
@@ -1279,6 +1618,9 @@ impl VectorLayer {
         feature_state: Option<&HashMap<FeatureStateId, FeatureState>>,
     ) -> VectorMeshData {
         let mut mesh = VectorMeshData {
+            layer_name: self.name.clone(),
+            data_generation: self.data_generation,
+            batch_index: 0,
             render_mode: self.style.render_mode,
             ..VectorMeshData::default()
         };
@@ -1411,6 +1753,32 @@ impl VectorLayer {
         }
         out
     }
+}
+
+fn validate_id(id: &str) -> Result<(), VectorFeatureEditError> {
+    if id.trim().is_empty() {
+        Err(VectorFeatureEditError::EmptyId)
+    } else {
+        Ok(())
+    }
+}
+
+fn feature_index(
+    features: &crate::geometry::FeatureCollection,
+    id: &str,
+) -> Result<usize, VectorFeatureEditError> {
+    features
+        .features
+        .iter()
+        .position(|feature| intrinsic_feature_id(feature).as_deref() == Some(id))
+        .ok_or_else(|| VectorFeatureEditError::NotFound { id: id.to_owned() })
+}
+
+fn set_feature_id(feature: &mut crate::geometry::Feature, id: &str) {
+    feature.properties.insert(
+        "id".to_owned(),
+        crate::geometry::PropertyValue::String(id.to_owned()),
+    );
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3292,6 +3660,138 @@ mod tests {
             }],
         };
         VectorLayer::new("test", features, VectorStyle::default())
+    }
+
+    fn identified_feature(id: &str, geometry: Geometry) -> Feature {
+        let mut properties = HashMap::new();
+        properties.insert("id".to_owned(), PropertyValue::String(id.to_owned()));
+        Feature { geometry, properties }
+    }
+
+    #[test]
+    fn atomic_feature_edits_commit_once_and_preserve_ids() {
+        let mut layer = VectorLayer::new(
+            "test",
+            FeatureCollection {
+                features: vec![identified_feature("a", Geometry::Point(origin_point()))],
+            },
+            VectorStyle::default(),
+        );
+        let generation = layer.data_generation();
+        let summary = layer
+            .apply_feature_edits(&[
+                VectorFeatureEdit::Update {
+                    id: "a".to_owned(),
+                    feature: identified_feature("ignored", Geometry::Point(Point {
+                        coord: GeoCoord::from_lat_lon(1.0, 1.0),
+                    })),
+                },
+                VectorFeatureEdit::Insert {
+                    id: "b".to_owned(),
+                    feature: identified_feature("b", Geometry::Point(origin_point())),
+                },
+            ])
+            .expect("edit batch commits");
+
+        assert_eq!(summary.updated, 1);
+        assert_eq!(summary.inserted, 1);
+        assert_eq!(summary.removed, 0);
+        assert_eq!(layer.data_generation(), generation + 1);
+        assert_eq!(layer.feature_count(), 2);
+        assert_eq!(feature_id_for_feature(&layer.features.features[0], 0), "a");
+        assert_eq!(feature_id_for_feature(&layer.features.features[1], 1), "b");
+    }
+
+    #[test]
+    fn atomic_feature_edits_remove_and_reject_invalid_batch_without_mutation() {
+        let mut layer = VectorLayer::new(
+            "test",
+            FeatureCollection {
+                features: vec![identified_feature("a", Geometry::Point(origin_point()))],
+            },
+            VectorStyle::default(),
+        );
+        let generation = layer.data_generation();
+        let result = layer.apply_feature_edits(&[
+            VectorFeatureEdit::Remove {
+                id: "a".to_owned(),
+            },
+            VectorFeatureEdit::Update {
+                id: "missing".to_owned(),
+                feature: identified_feature("missing", Geometry::Point(origin_point())),
+            },
+        ]);
+
+        assert_eq!(
+            result,
+            Err(VectorFeatureEditError::NotFound {
+                id: "missing".to_owned()
+            })
+        );
+        assert_eq!(layer.data_generation(), generation);
+        assert_eq!(layer.feature_count(), 1);
+
+        let invalid = layer.apply_feature_edits(&[VectorFeatureEdit::Update {
+            id: "a".to_owned(),
+            feature: identified_feature(
+                "a",
+                Geometry::LineString(LineString { coords: vec![origin_point().coord] }),
+            ),
+        }]);
+        assert!(matches!(
+            invalid,
+            Err(VectorFeatureEditError::InvalidGeometry { .. })
+        ));
+        assert_eq!(layer.data_generation(), generation);
+        assert_eq!(layer.feature_count(), 1);
+
+        let summary = layer
+            .apply_feature_edits(&[VectorFeatureEdit::Remove {
+                id: "a".to_owned(),
+            }])
+            .expect("remove commits");
+        assert_eq!(summary.removed, 1);
+        assert_eq!(layer.feature_count(), 0);
+    }
+
+    #[test]
+    fn snapshot_restore_round_trip_preserves_payload_and_bumps_generation() {
+        let mut layer = VectorLayer::new(
+            "test",
+            FeatureCollection {
+                features: vec![identified_feature("a", Geometry::Point(origin_point()))],
+            },
+            VectorStyle::default(),
+        );
+        let snapshot = layer.snapshot();
+        let initial_generation = layer.data_generation();
+
+        layer
+            .apply_feature_edits(&[VectorFeatureEdit::Remove {
+                id: "a".to_owned(),
+            }])
+            .expect("edit commits");
+        let edited_generation = layer.data_generation();
+        layer
+            .restore_snapshot(&snapshot)
+            .expect("snapshot restores");
+
+        assert_eq!(layer.feature_count(), 1);
+        assert_eq!(feature_id_for_feature(&layer.features.features[0], 0), "a");
+        assert!(layer.data_generation() > edited_generation);
+        assert!(layer.data_generation() > initial_generation);
+    }
+
+    #[test]
+    fn snapshot_restore_rejects_snapshot_from_another_layer() {
+        let source = make_layer(Geometry::Point(origin_point()));
+        let snapshot = source.snapshot();
+        let mut target = make_layer(Geometry::Point(origin_point()));
+
+        assert!(matches!(
+            target.restore_snapshot(&snapshot),
+            Err(VectorLayerSnapshotError::LayerMismatch { .. })
+        ));
     }
 
     fn square_polygon() -> Polygon {

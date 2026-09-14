@@ -3041,7 +3041,7 @@ impl WgpuMapRenderer {
         let mut uniform = ViewProjUniform::from_dmat4(&vp);
         uniform.fog_color = fog.fog_color;
         uniform.eye_pos = [eye.x as f32, eye.y as f32, eye.z as f32, 0.0];
-        uniform.fog_params = [fog.fog_start, fog.fog_end, fog.fog_density, 0.0];
+        uniform.fog_params = [fog.fog_start, fog.fog_end, fog.fog_density, fog.theme_darkness];
         if let Some(hillshade) = params.state.hillshade() {
             uniform.hillshade_highlight = hillshade.highlight_color;
             uniform.hillshade_shadow = hillshade.shadow_color;
@@ -5813,7 +5813,9 @@ impl WgpuMapRenderer {
                 },
             );
         }
-        self.drape_tile_cache.get(&tile).unwrap()
+        self.drape_tile_cache
+            .get(&tile)
+            .expect("drape tile cached above")
     }
 
     /// Render drapeable vector layers into per-tile off-screen textures.

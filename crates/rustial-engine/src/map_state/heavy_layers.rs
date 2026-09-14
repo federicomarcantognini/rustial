@@ -324,20 +324,25 @@ impl MapState {
                 };
                 active_keys.insert(cache_key);
 
-                // Cache hit ? reuse the previously tessellated mesh.
+                // Cache hit — reuse the previously tessellated mesh.
                 if let Some(entry) = self.sync_vector_cache.get(&cache_key) {
                     if !entry.mesh.is_empty() {
                         all_vectors.push(entry.mesh.clone());
                     }
                 } else {
-                    // Cache miss ? apply the layer elevation policy, tessellate, and store.
-                    let mesh = tessellate_vector_layer_for_map(
+                    // Cache miss — apply elevation policy, tessellate, and store.
+                    let mut mesh = tessellate_vector_layer_for_map(
                         vector_layer,
                         &self.terrain,
                         &self.feature_state,
                         camera_projection,
                         camera_meters_per_pixel,
                     );
+                    // Stamp identity after tessellation so temp-layer clones
+                    // still carry the live layer's generation for renderer sync.
+                    mesh.layer_name = vector_layer.name().to_owned();
+                    mesh.data_generation = vector_layer.data_generation();
+                    mesh.batch_index = 0;
                     if !mesh.is_empty() {
                         all_vectors.push(mesh.clone());
                     }
@@ -580,6 +585,10 @@ impl MapState {
         self.streamed_symbol_dependency_payloads.clear();
         self.dirty_streamed_symbol_layers.clear();
         self.dirty_streamed_symbol_tiles.clear();
+        if let Some(ref mut pipeline) = self.async_pipeline {
+            pipeline.clear_vectors();
+        }
+        self.request_tile_reselection();
         Ok(())
     }
 }

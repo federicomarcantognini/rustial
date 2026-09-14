@@ -68,7 +68,7 @@
 //! `TileCache` is `Send + Sync` (all fields are owned, no interior
 //! mutability).  The engine wraps it inside `TileManager` which is
 //! itself owned by `MapState`, guarded by an `RwLock` in the facade
-//! crate's `MapHandle`.
+//! host application.
 // ---------------------------------------------------------------------------
 
 use crate::tile_source::{TileData, TileError, TileFreshness, TileResponse};

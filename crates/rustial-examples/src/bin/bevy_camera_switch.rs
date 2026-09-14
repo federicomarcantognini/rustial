@@ -78,11 +78,11 @@ fn toggle_camera_mode(
 ) {
     for &interaction in &interaction {
         if interaction == Interaction::Pressed {
-            let new_mode = match state.0.camera().mode() {
+            let new_mode = match state.camera().mode() {
                 CameraMode::Perspective => CameraMode::Orthographic,
                 CameraMode::Orthographic => CameraMode::Perspective,
             };
-            state.0.set_camera_mode(new_mode);
+            state.set_camera_mode(new_mode);
             if let Ok(mut text) = label.single_mut() {
                 *text = Text::new(match new_mode {
                     CameraMode::Perspective => "Perspective",
@@ -96,7 +96,7 @@ fn toggle_camera_mode(
 /// Keep the label in sync when Space-bar toggles the mode.
 fn sync_label(state: Res<MapStateResource>, mut label: Query<&mut Text, With<CameraModeLabel>>) {
     if let Ok(mut text) = label.single_mut() {
-        let expected = match state.0.camera().mode() {
+        let expected = match state.camera().mode() {
             CameraMode::Perspective => "Perspective",
             CameraMode::Orthographic => "Orthographic",
         };

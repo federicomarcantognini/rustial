@@ -62,7 +62,7 @@
 
 use crate::components::ModelEntity;
 use crate::plugin::MapStateResource;
-use crate::systems::frame_change_detection::{frame_unchanged, FrameChangeDetection};
+use crate::systems::frame_change_detection::FrameChangeDetection;
 use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
 use rustial_engine::{AlphaMode as EngineAlphaMode, ModelInstance, ModelMesh, PbrMaterial};
@@ -198,7 +198,7 @@ pub fn sync_models(
     let _phase_timer = crate::systems::performance::PhaseTimer::start("sync_models");
     // Whole-frame skip: if nothing in the engine changed, model sync
     // has no work to do.
-    if frame_unchanged(&detection, &state.0) {
+    if !detection.changed() {
         return;
     }
 

@@ -1126,6 +1126,17 @@ impl AsyncDataPipeline {
             .retain(|id, _| active_set.contains(id.as_str()));
     }
 
+    /// Clear all cached vector, tile decode, and bucket tessellation data.
+    pub(crate) fn clear_vectors(&mut self) {
+        self.vector_cache.clear();
+        self.bucket_cache.clear();
+        self.pending_buckets.clear();
+        self.pending_decodes.clear();
+        self.pending_vector.clear();
+        self.layer_generations.clear();
+        self.vector_cache_version = self.vector_cache_version.wrapping_add(1);
+    }
+
     /// Monotonic version counter for retained vector and bucket tessellation
     /// caches. Bumped on every completed-result insertion or cache eviction.
     #[inline]
@@ -1501,7 +1512,6 @@ impl AsyncDataPipeline {
 
     // -- General ----------------------------------------------------------
 
-    #[cfg(test)]
     pub(crate) fn has_pending_tasks(&self) -> bool {
         !self.pending_terrain.is_empty()
             || !self.pending_vector.is_empty()

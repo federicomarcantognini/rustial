@@ -17,7 +17,7 @@ use crate::components::{HillshadeEntity, TerrainEntity, TileEntity};
 use crate::hillshade_material::HillshadeMaterial;
 use crate::plugin::MapStateResource;
 use crate::systems::camera_sync::clamped_eye_z;
-use crate::systems::frame_change_detection::{frame_unchanged, FrameChangeDetection};
+use crate::systems::frame_change_detection::FrameChangeDetection;
 use crate::tile_fog_material::TileFogMaterial;
 
 /// Tracks the last fog parameters written to materials so the system
@@ -87,7 +87,7 @@ pub(crate) fn sync_horizon_fade(
     // may have been spawned by other systems on the same frame.
     let tile_count = materials.len();
     let hillshade_count = hillshade_materials.len();
-    if frame_unchanged(&detection, &state.0)
+    if !detection.changed()
         && tile_count == dirty.last_tile_material_count
         && hillshade_count == dirty.last_hillshade_material_count
     {
@@ -106,7 +106,7 @@ pub(crate) fn sync_horizon_fade(
     let eye_z = clamped_eye_z(&state.0);
 
     let eye_pos = Vec4::new(eye.x as f32, eye.y as f32, eye_z, 0.0);
-    let fog_params = Vec4::new(fog.fog_start, fog.fog_end, fog.fog_density, 0.0);
+    let fog_params = Vec4::new(fog.fog_start, fog.fog_end, fog.fog_density, fog.theme_darkness);
     let fog_color = Vec4::new(
         fog.fog_color[0],
         fog.fog_color[1],

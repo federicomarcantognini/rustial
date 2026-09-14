@@ -3157,8 +3157,12 @@ fn streamed_source_reload_updates_rendered_output() {
     // the style, so instead we verify the reload machinery works by checking
     // that the source replacement itself triggers a re-tessellation (the
     // fingerprint changes because the tile source factory is new).
-    state.update();
-    state.update();
+    for _ in 0..10 {
+        state.update();
+        if !state.vector_meshes().is_empty() {
+            break;
+        }
+    }
 
     // The first render should have produced non-trivial output.
     let first_diff = pixel_diff_from_white(&first_pixels);
@@ -3318,7 +3322,7 @@ fn render_fog_frame(pitch_rad: f64, fog: Option<FogConfig>) -> Option<Vec<u8>> {
 }
 
 /// Validates that a custom fog colour override changes the rendered
-/// clear-colour background (the fog_color is used as the clear colour
+/// clear-colour background (the horizon_color is used as the clear colour
 /// and blended into distant fragments).
 #[test]
 fn fog_color_override_affects_clear_color() {
@@ -3328,11 +3332,12 @@ fn fog_color_override_affects_clear_color() {
         return;
     };
 
-    // Render with bright green fog colour + forced density.
+    // Render with bright green horizon fog colour + forced density.
     let Some(green_fog_pixels) = render_fog_frame(
         0.8,
         Some(FogConfig {
             color: Some([0.0, 1.0, 0.0, 1.0]),
+            horizon_color: Some([0.0, 1.0, 0.0, 1.0]),
             density: Some(0.9),
             ..Default::default()
         }),
@@ -3362,6 +3367,7 @@ fn fog_density_override_changes_output() {
         0.8,
         Some(FogConfig {
             density: Some(0.0),
+            range: Some([0.0, 1.0]),
             ..Default::default()
         }),
     ) else {
@@ -3369,11 +3375,12 @@ fn fog_density_override_changes_output() {
         return;
     };
 
-    // Full density → maximum fog.
+    // Full density → maximum fog starting from camera position.
     let Some(full_fog_pixels) = render_fog_frame(
         0.8,
         Some(FogConfig {
             density: Some(1.0),
+            range: Some([0.0, 1.0]),
             ..Default::default()
         }),
     ) else {

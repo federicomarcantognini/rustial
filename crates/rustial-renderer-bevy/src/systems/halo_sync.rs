@@ -44,7 +44,7 @@ use rustial_engine::{
 
 use crate::components::MapCamera;
 use crate::plugin::MapStateResource;
-use crate::systems::frame_change_detection::{frame_unchanged, FrameChangeDetection};
+use crate::systems::frame_change_detection::FrameChangeDetection;
 use crate::systems::visualization_sync_stats::VisualizationSyncStats;
 use crate::systems::visualization_visibility::halos_intersect_scene_viewport;
 
@@ -218,7 +218,7 @@ pub(crate) fn sync_halos(
     detection: Res<FrameChangeDetection>,
 ) {
     let _phase_timer = crate::systems::performance::PhaseTimer::start("sync_halos");
-    if frame_unchanged(&detection, &state.0) {
+    if !detection.changed() {
         sync_state.stats.skipped_frames += 1;
         return;
     }

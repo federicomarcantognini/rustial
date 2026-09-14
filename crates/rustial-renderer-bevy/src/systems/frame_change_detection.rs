@@ -87,10 +87,8 @@ impl FrameChangeDetection {
 /// Bevy system that recomputes the whole-frame fingerprint from
 /// `MapStateResource` and updates [`FrameChangeDetection`].
 ///
-/// Runs in `PreUpdate` after `update_map_state_timed`.  Computes the
-/// fingerprint exactly once per frame; sync systems then read the
-/// pre-computed [`changed()`](FrameChangeDetection::changed) flag
-/// via [`frame_unchanged()`] without recomputing the hash.
+/// Runs in `PreUpdate` after the engine tick. Sync systems read
+/// [`FrameChangeDetection::changed`] and skip when false.
 pub fn update_frame_change_detection(
     state: Res<MapStateResource>,
     mut detection: ResMut<FrameChangeDetection>,
@@ -98,21 +96,6 @@ pub fn update_frame_change_detection(
     let fp = compute_frame_fingerprint(&state.0);
     detection.frame_changed = fp != detection.prev_fingerprint;
     detection.prev_fingerprint = fp;
-}
-
-/// Check if sync systems can skip work this frame.
-///
-/// Returns `true` when the whole-frame fingerprint is unchanged
-/// (computed once in `PreUpdate`).
-///
-/// Individual sync systems should call this at the top and return
-/// early when `true`.
-#[inline]
-pub fn frame_unchanged(
-    detection: &FrameChangeDetection,
-    _current_state: &rustial_engine::MapState,
-) -> bool {
-    !detection.frame_changed
 }
 
 fn compute_frame_fingerprint(state: &rustial_engine::MapState) -> u64 {
@@ -570,7 +553,7 @@ mod tests {
     }
 
     #[test]
-    fn frame_unchanged_returns_true_for_steady_state() {
+    fn steady_state_reports_unchanged() {
         let state = MapState::new();
         let mut detection = FrameChangeDetection::default();
         // First frame: always changed.
@@ -590,7 +573,6 @@ mod tests {
         detection.prev_fingerprint = fp2;
 
         assert!(!detection.changed());
-        assert!(frame_unchanged(&detection, &state));
     }
 
     #[test]

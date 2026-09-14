@@ -13,7 +13,7 @@
 //!   through [`as_any`](Layer::as_any) / [`as_any_mut`](Layer::as_any_mut).
 //!
 //! * **Thread-safe** -- `Send + Sync` is required so the engine state can
-//!   be shared across threads (e.g. behind an `RwLock` in `MapHandle`).
+//!   be shared across threads (e.g. behind a host-owned lock or Bevy resource).
 //!
 //! * **Identifiable** -- every layer receives a unique [`LayerId`] at
 //!   construction time. Names are human-readable labels and *not*

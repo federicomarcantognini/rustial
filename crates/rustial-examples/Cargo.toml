@@ -40,91 +40,109 @@ path = "src/lib.rs"
 name = "bevy_basic"
 path = "src/bin/bevy_basic.rs"
 required-features = ["bevy-examples"]
+test = false
 
 [[bin]]
 name = "bevy_camera_switch"
 path = "src/bin/bevy_camera_switch.rs"
 required-features = ["bevy-examples"]
+test = false
 
 [[bin]]
 name = "bevy_debug_regression_check"
 path = "src/bin/bevy_debug_regression_check.rs"
 required-features = ["bevy-examples"]
+test = false
 
 [[bin]]
 name = "bevy_flyto"
 path = "src/bin/bevy_flyto.rs"
 required-features = ["bevy-examples"]
+test = false
 
 [[bin]]
 name = "bevy_flyto_terrain"
 path = "src/bin/bevy_flyto_terrain.rs"
 required-features = ["bevy-examples"]
+test = false
 
 [[bin]]
 name = "bevy_flyto_terrain_ground"
 path = "src/bin/bevy_flyto_terrain_ground.rs"
 required-features = ["bevy-examples"]
+test = false
 
 [[bin]]
 name = "bevy_flyto_terrain_notile"
 path = "src/bin/bevy_flyto_terrain_notile.rs"
 required-features = ["bevy-examples"]
+test = false
 
 [[bin]]
 name = "bevy_geojson_overlay"
 path = "src/bin/bevy_geojson_overlay.rs"
 required-features = ["bevy-examples"]
+test = false
 
 [[bin]]
 name = "bevy_model_placement"
 path = "src/bin/bevy_model_placement.rs"
 required-features = ["bevy-examples"]
+test = false
 
 [[bin]]
 name = "bevy_network_gpkg"
 path = "src/bin/bevy_network_gpkg.rs"
 required-features = ["bevy-examples"]
+test = false
 
 [[bin]]
 name = "bevy_terrain"
 path = "src/bin/bevy_terrain.rs"
 required-features = ["bevy-examples"]
+test = false
 
 [[bin]]
 name = "bevy_viz"
 path = "src/bin/bevy_viz.rs"
 required-features = ["bevy-examples"]
+test = false
 
 [[bin]]
 name = "wgpu_basic"
 path = "src/bin/wgpu_basic.rs"
 required-features = ["wgpu-examples"]
+test = false
 
 [[bin]]
 name = "wgpu_offline_tiles"
 path = "src/bin/wgpu_offline_tiles.rs"
 required-features = ["wgpu-examples"]
+test = false
 
 [[bin]]
 name = "wgpu_winit_terrain"
 path = "src/bin/wgpu_winit_terrain.rs"
 required-features = ["wgpu-examples"]
+test = false
 
 [[bin]]
 name = "wgpu_viz"
 path = "src/bin/wgpu_viz.rs"
 required-features = ["wgpu-examples"]
+test = false
 
 [[bin]]
 name = "scena_basic"
 path = "src/bin/scena_basic.rs"
 required-features = ["scena-examples"]
+test = false
 
 [[bin]]
 name = "scena_flyto"
 path = "src/bin/scena_flyto.rs"
 required-features = ["scena-examples"]
+test = false
 
 [dependencies]
 rustial = { workspace = true, features = ["geojson", "geopackage", "terrain-rgb"] }

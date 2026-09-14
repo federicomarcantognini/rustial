@@ -2,7 +2,7 @@
 
 use crate::components::GridExtrusionEntity;
 use crate::plugin::MapStateResource;
-use crate::systems::frame_change_detection::{frame_unchanged, FrameChangeDetection};
+use crate::systems::frame_change_detection::FrameChangeDetection;
 use crate::systems::visualization_sync_stats::VisualizationSyncStats;
 use crate::systems::visualization_visibility::grid_intersects_scene_viewport;
 use bevy::mesh::{Indices, MeshVertexAttribute, PrimitiveTopology};
@@ -53,7 +53,7 @@ pub fn sync_grid_extrusions(
     detection: Res<FrameChangeDetection>,
 ) {
     let _phase_timer = crate::systems::performance::PhaseTimer::start("sync_grid_extrusions");
-    if frame_unchanged(&detection, &state.0) {
+    if !detection.changed() {
         sync_state.stats.skipped_frames += 1;
         return;
     }

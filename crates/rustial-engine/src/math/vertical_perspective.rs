@@ -117,7 +117,11 @@ impl Projection for VerticalPerspective {
         let c = h * (2.0 * r + h);
         let disc = b * b - 4.0 * a * c;
         if disc < 0.0 {
-            return GeoCoord::new(f64::NAN, f64::NAN, alt);
+            return GeoCoord {
+                lat: f64::NAN,
+                lon: f64::NAN,
+                alt,
+            };
         }
 
         let s = (-b - disc.sqrt()) / (2.0 * a);
@@ -125,7 +129,11 @@ impl Projection for VerticalPerspective {
         let ecef = east * local.x + north * local.y + up * local.z;
         let unit = ecef.normalize_or_zero();
         if unit.length_squared() <= 0.0 {
-            return GeoCoord::new(f64::NAN, f64::NAN, alt);
+            return GeoCoord {
+                lat: f64::NAN,
+                lon: f64::NAN,
+                alt,
+            };
         }
 
         let lat = unit.z.asin().to_degrees();

@@ -80,7 +80,7 @@ use glam::DVec3;
 use rustial_engine::{AgentInstance, AgentKind, LayerId, MapState, VisualizationOverlay};
 
 use crate::plugin::MapStateResource;
-use crate::systems::frame_change_detection::{frame_unchanged, FrameChangeDetection};
+use crate::systems::frame_change_detection::FrameChangeDetection;
 use crate::systems::visualization_sync_stats::VisualizationSyncStats;
 
 /// How far (in meters) the floating origin must drift before the agent
@@ -280,7 +280,6 @@ fn ensure_shared_agent_meshes(world: &mut World) {
         [0.0, 0.5, 0.0],
         [-0.2, 0.0, 0.0],
     ]));
-    drop(meshes);
     world.insert_resource(SharedAgentMeshes {
         vehicle,
         pedestrian,
@@ -360,7 +359,7 @@ pub(crate) fn sync_agents(
     detection: Res<FrameChangeDetection>,
 ) {
     let _phase_timer = crate::systems::performance::PhaseTimer::start("sync_agents");
-    if frame_unchanged(&detection, &state.0) {
+    if !detection.changed() {
         sync_state.stats.skipped_frames += 1;
         return;
     }
@@ -663,7 +662,9 @@ impl SpecializedMeshPipeline for AgentsPipeline {
     ) -> Result<RenderPipelineDescriptor, SpecializedMeshPipelineError> {
         let mut descriptor = self.mesh_pipeline.specialize(key, layout)?;
         descriptor.vertex.shader = self.shader.clone();
-        descriptor.fragment.as_mut().unwrap().shader = self.shader.clone();
+        if let Some(fragment) = descriptor.fragment.as_mut() {
+            fragment.shader = self.shader.clone();
+        }
         descriptor.primitive.cull_mode = None;
 
         const VEC4_BYTES: u64 = 16;

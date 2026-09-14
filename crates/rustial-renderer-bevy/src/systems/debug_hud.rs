@@ -1316,9 +1316,13 @@ mod tests {
 
     #[test]
     fn screenshot_rgb_export_rejects_unpacked_data() {
-        let image = screenshot_test_image(2, 1, vec![10, 20, 30, 255], TextureFormat::Rgba8Unorm);
-
-        let err = screenshot_image_to_rgb8(image).expect_err("unpacked screenshot is rejected");
+        let err = packed_four_channel_screenshot_to_rgb8(
+            2,
+            1,
+            TextureFormat::Rgba8Unorm,
+            &[10, 20, 30, 255],
+        )
+        .expect_err("unpacked screenshot is rejected");
 
         assert!(err.contains("expected 8 bytes, got 4"));
     }

@@ -51,6 +51,7 @@
 // ---------------------------------------------------------------------------
 
 use crate::plugin::MapStateResource;
+use crate::systems::texture_upload::{UploadedHillshadeTextures, UploadedTileTextures};
 use bevy::prelude::*;
 use rustial_engine::{
     DecodedImage, FlatTileSelectionConfig, HttpClient, HttpRequest, HttpResponse,
@@ -99,6 +100,23 @@ pub struct TileFetchConfig {
     /// engine keeps the largest-on-screen tiles and drops the tail
     /// (covered by parent fallback).  See `docs/fix.md` §10.
     pub max_visible_per_frame: usize,
+}
+
+#[derive(Resource, Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct BuiltinTileSourceKey {
+    url_template: String,
+    source_min_zoom: u8,
+    source_max_zoom: u8,
+}
+
+impl From<&TileFetchConfig> for BuiltinTileSourceKey {
+    fn from(value: &TileFetchConfig) -> Self {
+        Self {
+            url_template: value.url_template.clone(),
+            source_min_zoom: value.source_min_zoom,
+            source_max_zoom: value.source_max_zoom,
+        }
+    }
 }
 
 const DEFAULT_HTTP_TILE_MAX_CONCURRENT: usize = 24;
@@ -522,6 +540,92 @@ pub(crate) fn setup_engine_http_tile_layer(
             shared.max_cached,
             selection,
         )));
+
+    commands.insert_resource(BuiltinTileSourceKey::from(&*config));
+}
+
+/// Rebuild the built-in HTTP tile layer when transport/source fields change.
+///
+/// Runtime fields like viewport-sized cache budgets are updated in-place by
+/// `auto_resize_builtin_tile_layer`; this path is only for source identity
+/// changes such as URL template or source zoom limits.
+pub(crate) fn reconfigure_engine_http_tile_layer_on_source_change(
+    config: Res<TileFetchConfig>,
+    mut state: ResMut<MapStateResource>,
+    mut last_key: ResMut<BuiltinTileSourceKey>,
+    shared_client: Option<Res<SharedHttpClientResource>>,
+    mut uploaded_tiles: ResMut<UploadedTileTextures>,
+    mut uploaded_hillshade: ResMut<UploadedHillshadeTextures>,
+) {
+    let new_key = BuiltinTileSourceKey::from(&*config);
+    if *last_key == new_key {
+        return;
+    }
+    let Some(shared_client) = shared_client else {
+        return;
+    };
+
+    let Some(existing_index) = state.0.layers().index_of(BUILTIN_TILE_LAYER_NAME) else {
+        *last_key = new_key;
+        return;
+    };
+
+    let _ = state.0.layers_mut().remove(existing_index);
+
+    let shared = PooledRasterTileSourceConfig::from(&*config);
+    let mut source = PooledTileSource::with_decoder(
+        shared.url_template.clone(),
+        Box::new(shared_client.0.clone()),
+        shared.max_concurrent,
+        Box::new(BevyImageTileDecoder),
+    );
+    for (name, value) in &shared.headers {
+        source = source.with_header(name.clone(), value.clone());
+    }
+
+    let visible_tile_budget = config.max_visible_per_frame.max(1);
+    let max_requests_per_frame = config.max_requests_per_frame.max(1);
+    let selection = TileSelectionConfig {
+        visible_tile_budget,
+        max_visible_per_frame: visible_tile_budget,
+        max_requests_per_frame,
+        source_min_zoom: shared.source_min_zoom,
+        source_max_zoom: shared.source_max_zoom,
+        max_parent_fallback_depth: 1,
+        max_child_depth: 2,
+        flat_view: FlatTileSelectionConfig {
+            footprint_tile_padding: 1,
+            target_tile_pixel_size: 0.0,
+            min_tile_pixel_area: FlatTileSelectionConfig::default().min_tile_pixel_area,
+            max_horizon_distance_m: Some(f64::INFINITY),
+            ..FlatTileSelectionConfig::default()
+        },
+        raster_fade_duration: 0.0,
+        ..TileSelectionConfig::default()
+    };
+
+    state.0.layers_mut().insert(
+        existing_index,
+        Box::new(TileLayer::new_with_selection_config(
+            BUILTIN_TILE_LAYER_NAME,
+            Box::new(source),
+            shared.max_cached,
+            selection,
+        )),
+    );
+
+    // Force a clean visual handoff to the new source.  Without this,
+    // exact-texture caches keyed only by TileId can reuse old-source
+    // imagery for matching z/x/y coordinates.
+    uploaded_tiles.clear_all();
+    uploaded_hillshade.clear_all();
+    state.0.set_visible_tiles(Vec::new());
+    // Idle-gating skips tile selection while the camera is stationary, so a
+    // theme swap would otherwise leave the map blank until the next camera
+    // move. Force a one-shot reselection against the new source.
+    state.0.request_tile_reselection();
+
+    *last_key = new_key;
 }
 
 /// No-op hook retained in the Bevy schedule.

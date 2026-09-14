@@ -286,6 +286,10 @@ pub struct HillshadeEntity {
 pub struct VectorEntity {
     /// Name of the vector layer this entity belongs to.
     pub layer_name: String,
+    /// Batch index within the layer (usually 0).
+    pub batch_index: u32,
+    /// Engine data generation stamped when this mesh was built.
+    pub data_generation: u64,
     /// Camera world-space origin at the time the mesh was built.
     ///
     /// Vertex positions in the mesh asset are stored as
@@ -294,11 +298,9 @@ pub struct VectorEntity {
     /// so that the net position equals `world_pos - current_camera_origin`.
     pub spawn_origin: DVec3,
     /// Render mode of the vector layer this entity belongs to.
-    ///
-    /// Used by the sync system to select mode-specific materials
-    /// (e.g. additive blending for heatmaps, lit shading for
-    /// fill-extrusions, unlit flat for 2-D fills / lines).
     pub render_mode: VectorRenderMode,
+    /// Whether this entity lives on the drape render layer.
+    pub draped: bool,
 }
 
 /// Marker component for image overlay entities.

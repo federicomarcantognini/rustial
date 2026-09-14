@@ -123,6 +123,7 @@ pub(crate) mod geo_wrap;
 #[cfg(feature = "geojson")]
 pub mod geojson;
 mod geometry;
+pub mod geometry_validation;
 pub mod geometry_ops;
 #[cfg(feature = "geopackage")]
 mod geopackage;
@@ -244,7 +245,9 @@ pub use layers::{
     FrameData, FrameProvider, FrameProviderFactory, HillshadeLayer, HillshadeParams,
     ImageOverlayData, ImageOverlayLayer, LayerStack, LineCap, LineJoin, ModelLayer, PatternImage,
     PickGeometryLayer, TileLayer, VectorElevationMode, VectorLayer, VectorMeshData,
-    VectorRenderMode, VectorStyle,
+    VectorEditBatch, VectorEditBatchResult, VectorEditTransactionResult, VectorFeatureEdit,
+    VectorFeatureEditError, VectorFeatureEditSummary, VectorLayerSnapshot,
+    VectorLayerSnapshotError, VectorRenderMode, VectorStyle,
 };
 pub use style::{
     atmospheric_clear_color,
@@ -365,6 +368,9 @@ pub use regression::{
 pub use geometry::{
     Feature, FeatureCollection, Geometry, LineString, MultiLineString, MultiPoint, MultiPolygon,
     Point, Polygon, PropertyValue,
+};
+pub use geometry_validation::{
+    validate_feature, validate_geometry, validate_polygon, GeometryValidationError, RingWinding,
 };
 
 pub use cluster::{ClusterOptions, PointCluster};

@@ -26,7 +26,7 @@ pub struct ViewProjUniform {
     pub fog_color: [f32; 4],
     /// Camera eye position in camera-relative world coordinates (w = 0).
     pub eye_pos: [f32; 4],
-    /// `[fog_start, fog_end, fog_density, 0.0]`
+    /// `[fog_start, fog_end, fog_density, theme_darkness]`
     pub fog_params: [f32; 4],
     /// Hillshade highlight colour.
     pub hillshade_highlight: [f32; 4],

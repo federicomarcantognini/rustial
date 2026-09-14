@@ -47,7 +47,7 @@ fn add_gpkg_layer(mut state: ResMut<MapStateResource>, mut layer: ResMut<GpkgLay
         return;
     };
 
-    state.0.push_layer(Box::new(VectorLayer::new(
+    state.push_layer(Box::new(VectorLayer::new(
         name,
         features,
         VectorStyle::line([0.05, 0.78, 0.92, 0.95], 3.0).with_elevation_offset(4.0),
