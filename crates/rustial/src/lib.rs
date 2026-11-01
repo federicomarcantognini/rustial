@@ -132,9 +132,9 @@ pub mod geometry {
         bearing, geometry_bbox, geometry_centroid, initial_bearing, interpolate_great_circle,
         linestring_length, polygon_area, ring_area, simplify_douglas_peucker,
         simplify_polygon_ring, stroke_line, triangulate_polygon, triangulate_polygon_with_holes,
-        Feature, FeatureCollection, Geometry, LineString, MultiLineString, MultiPoint,
-        MultiPolygon, Point, Polygon, PropertyValue, validate_feature, validate_geometry,
-        validate_polygon, GeometryValidationError, RingWinding,
+        validate_feature, validate_geometry, validate_polygon, Feature, FeatureCollection,
+        Geometry, GeometryValidationError, LineString, MultiLineString, MultiPoint, MultiPolygon,
+        Point, Polygon, PropertyValue, RingWinding,
     };
 
     #[cfg(feature = "geojson")]
@@ -233,8 +233,9 @@ pub mod wgpu {
 #[cfg(feature = "scena-renderer")]
 pub mod scena {
     pub use rustial_renderer_scena::{
-        geo_to_vec3, PainterPass, PainterPlan, PlatformSurface, PlatformSurface as ScenaPlatformSurface,
-        ScenaMapRenderer, ScenaRendererError, SurfaceEvent, SurfaceEvent as ScenaSurfaceEvent,
+        geo_to_vec3, PainterPass, PainterPlan, PlatformSurface,
+        PlatformSurface as ScenaPlatformSurface, ScenaMapRenderer, ScenaRendererError,
+        SurfaceEvent, SurfaceEvent as ScenaSurfaceEvent,
     };
 }
 
@@ -290,16 +291,16 @@ pub use geometry::{
 };
 pub use layers::{
     BackgroundLayer, HillshadeLayer, HillshadeParams, ImageOverlayLayer, Layer, LayerId,
-    LayerStack, ModelLayer, TileLayer, VectorElevationMode, VectorLayer, VectorMeshData,
-    VectorEditBatch, VectorEditBatchResult, VectorEditTransactionResult, VectorFeatureEdit,
-    VectorFeatureEditError, VectorFeatureEditSummary, VectorLayerSnapshot,
-    VectorLayerSnapshotError, VectorRenderMode, VectorStyle,
+    LayerStack, ModelLayer, TileLayer, VectorEditBatch, VectorEditBatchResult,
+    VectorEditTransactionResult, VectorElevationMode, VectorFeatureEdit, VectorFeatureEditError,
+    VectorFeatureEditSummary, VectorLayer, VectorLayerSnapshot, VectorLayerSnapshotError,
+    VectorMeshData, VectorRenderMode, VectorStyle,
 };
 pub use map::{FrameOutput, MapState};
 pub use math::{
-    geodesic_destination, geodesic_distance, tile_bounds_world, ElevationGrid, Ellipsoid,
-    Frustum, GeoBounds, GeoCoord, Projection, TileCoord, TileId, WebMercator, WorldBounds,
-    WorldCoord, EARTH_RADIUS_M, MAX_ZOOM,
+    geodesic_destination, geodesic_distance, tile_bounds_world, ElevationGrid, Ellipsoid, Frustum,
+    GeoBounds, GeoCoord, Projection, TileCoord, TileId, WebMercator, WorldBounds, WorldCoord,
+    EARTH_RADIUS_M, MAX_ZOOM,
 };
 pub use picking::{
     EventEmitter, FeatureState, FeatureStateId, HitCategory, InteractionConfig, InteractionEvent,

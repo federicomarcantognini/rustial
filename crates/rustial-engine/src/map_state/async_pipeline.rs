@@ -16,8 +16,8 @@ struct StreamedVectorBucketDispatchInput {
     feature_state: Option<Arc<HashMap<FeatureStateId, FeatureState>>>,
 }
 
-/// One streamed-bucket collection spec: `(layer_id, layer_generation,
-/// source_generation, per-tile generations, per-tile revision list)`.
+/// Layer id, elevation fingerprint, feature-state generation, per-tile
+/// feature-state generations and visible tiles for one streamed bucket layer.
 type StreamedBucketCollectSpec = (String, u64, u64, HashMap<TileId, u64>, Vec<(TileId, u64)>);
 
 fn compute_vector_collect_signature(

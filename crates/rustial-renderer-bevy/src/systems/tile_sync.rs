@@ -106,6 +106,7 @@ use crate::components::DeferredAssetDrop;
 use crate::components::TileEntity;
 use crate::painter::terrain_has_renderable_meshes;
 use crate::plugin::MapStateResource;
+use crate::systems::distance_fog::apply_current_fog_to_tile_material;
 use crate::systems::frame_change_detection::FrameChangeDetection;
 use crate::systems::terrain_sync::TerrainHeightPlaceholderTexture;
 use crate::tile_fog_material::TileFogMaterial;
@@ -310,7 +311,7 @@ impl TileEntityPool {
 ///
 /// See the [module-level documentation](self) for the full entity
 /// lifecycle, coordinate pipeline, and mesh geometry.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn sync_tiles(
     mut commands: Commands,
     state: Res<MapStateResource>,
@@ -467,7 +468,7 @@ pub fn sync_tiles(
         // fresh spawn if the pool is empty.
         let mut revived = false;
         while let Some(entity) = pool.pop() {
-            let Ok((_, mut tile, mut transform, mut visibility, _, mut mesh3d)) =
+            let Ok((_, mut tile, mut transform, mut visibility, mat_handle, mut mesh3d)) =
                 existing.get_mut(entity)
             else {
                 continue;
@@ -482,10 +483,13 @@ pub fn sync_tiles(
             transform.translation = tile_translation(render_key.tile_id, projection, camera_origin);
             *visibility = Visibility::Inherited;
             mesh3d.0 = mesh_handle.clone();
-            // The material was reset to the placeholder state at
-            // retire time, so the upload_textures system will write
-            // the new tile's imagery into the existing handle the
-            // next time it runs -- no fresh `materials.add` needed.
+            if let Some(mut material) = materials.get_mut(&mat_handle.0) {
+                material.tile_texture = None;
+                material.flags.has_texture = 0.0;
+                material.flags.fade_opacity = 1.0;
+                material.flags.texture_region = Vec4::new(0.0, 0.0, 1.0, 1.0);
+                apply_current_fog_to_tile_material(&mut material, &state.0);
+            }
             revived = true;
             TILE_POOL_REVIVALS.fetch_add(1, Ordering::Relaxed);
             log::trace!("tile_sync: revived tile {:?}", render_key);
@@ -495,10 +499,12 @@ pub fn sync_tiles(
             continue;
         }
 
-        let material_handle = materials.add(TileFogMaterial {
+        let mut material = TileFogMaterial {
             height_texture: height_placeholder.0.clone(),
             ..TileFogMaterial::default()
-        });
+        };
+        apply_current_fog_to_tile_material(&mut material, &state.0);
+        let material_handle = materials.add(material);
 
         commands.spawn((
             Mesh3d(mesh_handle),
@@ -508,12 +514,9 @@ pub fn sync_tiles(
                 projection,
                 camera_origin,
             )),
-            // Spawn the tile entity already visible so its `has_texture=0`
-            // shader branch paints a neutral basemap colour until the
-            // texture-upload system uploads the real (or parent-fallback)
-            // imagery. Previously the entity was `Hidden` until upload,
-            // which let the camera clear-color (white by default) flash
-            // through during the 1-5 frame upload window after a fly_to.
+            // Keep progressive coverage visible while imagery is queued. The
+            // material is initialized from the current atmosphere above, so
+            // every textureless tile uses the same background colour.
             Visibility::Inherited,
             NoFrustumCulling,
             TileEntity {
@@ -530,6 +533,7 @@ pub fn sync_tiles(
     }
 }
 
+#[allow(clippy::type_complexity)]
 fn flat_tile_sync_complete(
     desired_set: &HashSet<FlatTileRenderKey>,
     projection: CameraProjection,
@@ -558,6 +562,74 @@ fn flat_tile_sync_complete(
     }
 
     active_desired.len() == desired_set.len()
+}
+
+fn get_or_create_tile_mesh_handle(
+    meshes: &mut Assets<Mesh>,
+    cache: &mut CachedTileAssets,
+    tile_id: TileId,
+    projection: CameraProjection,
+    cached_projection: CachedProjectionKey,
+) -> Handle<Mesh> {
+    let key = CachedTileKey {
+        tile_id,
+        projection: cached_projection,
+    };
+
+    if let Some(handle) = cache.meshes.get(&key) {
+        return handle.clone();
+    }
+
+    let (positions, uvs) = centered_projected_tile_quad(tile_id, projection);
+
+    let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, Default::default());
+    mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0, 0.0, 1.0]; 4]);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
+    mesh.insert_indices(Indices::U32(vec![0, 1, 2, 0, 2, 3]));
+
+    let handle = meshes.add(mesh);
+    cache.meshes.insert(key, handle.clone());
+    cache.insertion_order.push_back(key);
+    // Evict oldest entries when the cache exceeds its bound so the
+    // render world's per-asset extract cost stays bounded.
+    while cache.insertion_order.len() > MAX_RETAINED_TILE_MESHES {
+        if let Some(old_key) = cache.insertion_order.pop_front() {
+            cache.meshes.remove(&old_key);
+        }
+    }
+    handle
+}
+
+fn centered_projected_tile_quad(
+    tile_id: TileId,
+    projection: CameraProjection,
+) -> (Vec<[f32; 3]>, Vec<[f32; 2]>) {
+    let southwest = DVec3::from_array(projection.project_tile_corner(&tile_id, 0.0, 1.0));
+    let southeast = DVec3::from_array(projection.project_tile_corner(&tile_id, 1.0, 1.0));
+    let northeast = DVec3::from_array(projection.project_tile_corner(&tile_id, 1.0, 0.0));
+    let northwest = DVec3::from_array(projection.project_tile_corner(&tile_id, 0.0, 0.0));
+    let center = DVec3::from_array(projection.project_tile_center(&tile_id));
+
+    (
+        vec![
+            relative_vertex(southwest, center),
+            relative_vertex(southeast, center),
+            relative_vertex(northeast, center),
+            relative_vertex(northwest, center),
+        ],
+        vec![[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]],
+    )
+}
+
+fn relative_vertex(position: DVec3, center: DVec3) -> [f32; 3] {
+    let relative = position - center;
+    [relative.x as f32, relative.y as f32, relative.z as f32]
+}
+
+fn tile_translation(tile_id: TileId, projection: CameraProjection, origin: DVec3) -> Vec3 {
+    let center = DVec3::from_array(projection.project_tile_center(&tile_id)) - origin;
+    Vec3::new(center.x as f32, center.y as f32, center.z as f32)
 }
 
 #[cfg(test)]
@@ -949,72 +1021,4 @@ mod tests {
 
         assert_eq!(visible_keys, vec![(child, parent), (child, child)]);
     }
-}
-
-fn get_or_create_tile_mesh_handle(
-    meshes: &mut Assets<Mesh>,
-    cache: &mut CachedTileAssets,
-    tile_id: TileId,
-    projection: CameraProjection,
-    cached_projection: CachedProjectionKey,
-) -> Handle<Mesh> {
-    let key = CachedTileKey {
-        tile_id,
-        projection: cached_projection,
-    };
-
-    if let Some(handle) = cache.meshes.get(&key) {
-        return handle.clone();
-    }
-
-    let (positions, uvs) = centered_projected_tile_quad(tile_id, projection);
-
-    let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, Default::default());
-    mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
-    mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0, 0.0, 1.0]; 4]);
-    mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
-    mesh.insert_indices(Indices::U32(vec![0, 1, 2, 0, 2, 3]));
-
-    let handle = meshes.add(mesh);
-    cache.meshes.insert(key, handle.clone());
-    cache.insertion_order.push_back(key);
-    // Evict oldest entries when the cache exceeds its bound so the
-    // render world's per-asset extract cost stays bounded.
-    while cache.insertion_order.len() > MAX_RETAINED_TILE_MESHES {
-        if let Some(old_key) = cache.insertion_order.pop_front() {
-            cache.meshes.remove(&old_key);
-        }
-    }
-    handle
-}
-
-fn centered_projected_tile_quad(
-    tile_id: TileId,
-    projection: CameraProjection,
-) -> (Vec<[f32; 3]>, Vec<[f32; 2]>) {
-    let southwest = DVec3::from_array(projection.project_tile_corner(&tile_id, 0.0, 1.0));
-    let southeast = DVec3::from_array(projection.project_tile_corner(&tile_id, 1.0, 1.0));
-    let northeast = DVec3::from_array(projection.project_tile_corner(&tile_id, 1.0, 0.0));
-    let northwest = DVec3::from_array(projection.project_tile_corner(&tile_id, 0.0, 0.0));
-    let center = DVec3::from_array(projection.project_tile_center(&tile_id));
-
-    (
-        vec![
-            relative_vertex(southwest, center),
-            relative_vertex(southeast, center),
-            relative_vertex(northeast, center),
-            relative_vertex(northwest, center),
-        ],
-        vec![[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]],
-    )
-}
-
-fn relative_vertex(position: DVec3, center: DVec3) -> [f32; 3] {
-    let relative = position - center;
-    [relative.x as f32, relative.y as f32, relative.z as f32]
-}
-
-fn tile_translation(tile_id: TileId, projection: CameraProjection, origin: DVec3) -> Vec3 {
-    let center = DVec3::from_array(projection.project_tile_center(&tile_id)) - origin;
-    Vec3::new(center.x as f32, center.y as f32, center.z as f32)
 }

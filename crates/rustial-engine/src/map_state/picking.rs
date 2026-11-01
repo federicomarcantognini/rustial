@@ -26,8 +26,8 @@ impl MapState {
             self.pick_features_at_geo(coord, &options, tolerance_meters, &mut result.hits);
         }
         result.hits.sort_by(|a, b| {
-            a.layer_priority
-                .cmp(&b.layer_priority)
+            b.layer_priority
+                .cmp(&a.layer_priority)
                 .then_with(|| a.distance_meters.total_cmp(&b.distance_meters))
         });
         if options.limit > 0 && result.hits.len() > options.limit {

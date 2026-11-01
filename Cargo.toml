@@ -31,7 +31,7 @@ rustial-renderer-scena = { path = "crates/rustial-renderer-scena", version = "0.
 rustial = { path = "crates/rustial", version = "0.1.0" }
 
 # Math and linear algebra
-glam = { version = "0.32", features = ["serde", "scalar-math"] }
+glam = { version = "0.32", features = ["serde"] }
 
 # Rendering
 wgpu = "29.0.3"

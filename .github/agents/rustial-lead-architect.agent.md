@@ -1,7 +1,7 @@
 ---
 description: "Use when: architecting, reviewing, or implementing Rustial 2.5D geospatial map engine features, including tile selection, projections, terrain, camera systems, renderer boundaries, MapLibre/Mapbox parity, WGPU/Bevy integration, spatial indexing, and performance-sensitive Rust API design."
 name: "Rustial Lead Architect"
-tools: [vscode, execute, read, agent, ms-python.python/getPythonEnvironmentInfo, ms-python.python/getPythonExecutableCommand, ms-python.python/installPythonPackage, ms-python.python/configurePythonEnvironment, edit, search, web, browser, 'pylance-mcp-server/*', todo]
+tools: [vscode, execute, read, agent, edit, search, web, browser, 'pylance-mcp-server/*', todo]
 agents: [rust-geospatial-architect, Explore]
 argument-hint: "Design question, implementation target, code path, or architecture review scope"
 user-invocable: true

@@ -71,7 +71,10 @@ mod tests {
     fn map_state_applies_atomic_vector_feature_edits() {
         let mut state = MapState::new();
         let mut properties = HashMap::new();
-        properties.insert("id".to_owned(), PropertyValue::String("feature-a".to_owned()));
+        properties.insert(
+            "id".to_owned(),
+            PropertyValue::String("feature-a".to_owned()),
+        );
         state.push_layer(Box::new(VectorLayer::new(
             "editable",
             FeatureCollection {
@@ -135,11 +138,15 @@ mod tests {
         let result = state.apply_vector_edits_transaction(&[
             VectorEditBatch {
                 layer_name: "a".to_owned(),
-                edits: vec![VectorFeatureEdit::Remove { id: "a1".to_owned() }],
+                edits: vec![VectorFeatureEdit::Remove {
+                    id: "a1".to_owned(),
+                }],
             },
             VectorEditBatch {
                 layer_name: "b".to_owned(),
-                edits: vec![VectorFeatureEdit::Remove { id: "missing".to_owned() }],
+                edits: vec![VectorFeatureEdit::Remove {
+                    id: "missing".to_owned(),
+                }],
             },
         ]);
         assert!(result.is_err());
@@ -157,11 +164,15 @@ mod tests {
             .apply_vector_edits_transaction(&[
                 VectorEditBatch {
                     layer_name: "a".to_owned(),
-                    edits: vec![VectorFeatureEdit::Remove { id: "a1".to_owned() }],
+                    edits: vec![VectorFeatureEdit::Remove {
+                        id: "a1".to_owned(),
+                    }],
                 },
                 VectorEditBatch {
                     layer_name: "b".to_owned(),
-                    edits: vec![VectorFeatureEdit::Remove { id: "b1".to_owned() }],
+                    edits: vec![VectorFeatureEdit::Remove {
+                        id: "b1".to_owned(),
+                    }],
                 },
             ])
             .expect("transaction commits");
@@ -521,8 +532,8 @@ mod tests {
         state.set_camera_pitch(0.0);
         state.update_camera(1.0 / 60.0);
         let flat = *state.viewport_bounds();
-        let flat_area =
-            (flat.max.position.x - flat.min.position.x) * (flat.max.position.y - flat.min.position.y);
+        let flat_area = (flat.max.position.x - flat.min.position.x)
+            * (flat.max.position.y - flat.min.position.y);
 
         assert!(
             pitched_area > flat_area * 1.3,
@@ -2046,6 +2057,34 @@ mod tests {
     }
 
     #[test]
+    fn overlapping_features_pick_the_topmost_layer_first() {
+        let mut state = MapState::new();
+        let target = GeoCoord::from_lat_lon(0.0, 0.0);
+        state.set_viewport(800, 600);
+        state.set_camera_target(target);
+        state.set_camera_distance(500.0);
+        for name in ["floor", "barrier"] {
+            state.push_layer(Box::new(VectorLayer::new(
+                name,
+                point_feature_collection(target),
+                VectorStyle::default(),
+            )));
+        }
+        state.update();
+
+        let hits = state.pick(PickQuery::screen(400.0, 300.0), PickOptions::new());
+        assert_eq!(hits.hits.len(), 2);
+        assert_eq!(hits.hits[0].layer_id.as_deref(), Some("barrier"));
+        assert_eq!(hits.hits[1].layer_id.as_deref(), Some("floor"));
+        let first_only = state.pick(
+            PickQuery::screen(400.0, 300.0),
+            PickOptions::new().with_limit(1),
+        );
+        assert_eq!(first_only.hits.len(), 1);
+        assert_eq!(first_only.hits[0].layer_id.as_deref(), Some("barrier"));
+    }
+
+    #[test]
     fn pick_at_screen_matches_pick_query_screen() {
         let mut state = MapState::new();
         state.set_viewport(800, 600);
@@ -3234,6 +3273,39 @@ mod tests {
         assert!(zoom <= 10.5, "expected zoom <= 10.5, got {zoom}");
     }
 
+    #[test]
+    fn fit_bounds_cover_fills_the_viewport_more_tightly_than_contain() {
+        let bounds = GeoBounds::from_coords(-180.0, -85.0, 180.0, 85.0);
+
+        let mut contain = MapState::new();
+        contain.set_viewport(1_600, 600);
+        contain.fit_bounds(
+            &bounds,
+            &super::FitBoundsOptions {
+                animate: false,
+                ..Default::default()
+            },
+        );
+
+        let mut cover = MapState::new();
+        cover.set_viewport(1_600, 600);
+        cover.fit_bounds(
+            &bounds,
+            &super::FitBoundsOptions {
+                mode: super::FitBoundsMode::Cover,
+                animate: false,
+                ..Default::default()
+            },
+        );
+
+        assert!(
+            cover.fractional_zoom() > contain.fractional_zoom(),
+            "cover zoom {} should exceed contain zoom {}",
+            cover.fractional_zoom(),
+            contain.fractional_zoom()
+        );
+    }
+
     // -------------------------------------------------------------------
     // geo_to_screen round-trip
     // -------------------------------------------------------------------
@@ -3436,7 +3508,10 @@ mod tests {
         state.set_background_layer_color("map-background", [0.8, 0.8, 0.8, 1.0]);
 
         assert_eq!(state.layers().len(), 2);
-        assert_eq!(state.layers().get(1).map(|layer| layer.name()), Some("sentinel"));
+        assert_eq!(
+            state.layers().get(1).map(|layer| layer.name()),
+            Some("sentinel")
+        );
         assert_eq!(state.background_color(), Some([0.1, 0.1, 0.1, 1.0]));
 
         state.set_background_layer_color("sentinel", [0.2, 0.3, 0.4, 1.0]);

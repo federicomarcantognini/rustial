@@ -113,9 +113,8 @@ pub fn atmospheric_clear_color(base: [f32; 4], pitch: f64) -> [f32; 4] {
 /// pitch-invariant background luminance so basemap grading in the tile
 /// shaders stays stable regardless of camera pitch.
 pub fn theme_darkness(background_color: [f32; 4]) -> f32 {
-    let luma = 0.2126 * background_color[0]
-        + 0.7152 * background_color[1]
-        + 0.0722 * background_color[2];
+    let luma =
+        0.2126 * background_color[0] + 0.7152 * background_color[1] + 0.0722 * background_color[2];
     ((0.30 - luma) / 0.18).clamp(0.0, 1.0)
 }
 

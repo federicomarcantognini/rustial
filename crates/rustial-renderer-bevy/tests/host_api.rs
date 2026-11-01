@@ -7,8 +7,8 @@ use bevy::prelude::*;
 use rustial_engine::{
     Feature, FeatureCollection, GeoCoord, Geometry, MapState, Point, VectorLayer, VectorStyle,
 };
-use rustial_renderer_bevy::{MapStateResource, RustialBevyConfig, RustialBevyPlugin, RustialSet};
 use rustial_renderer_bevy::{GeoTransform, MapEntity};
+use rustial_renderer_bevy::{MapStateResource, RustialBevyConfig, RustialBevyPlugin, RustialSet};
 
 /// Minimal headless app: plugin + asset stores, no render graph.
 fn headless_app() -> App {
@@ -155,8 +155,8 @@ fn host_set_runs_before_engine_and_after_upload_sees_vectors() {
                 VectorStyle::default(),
             )));
         })
-            .in_set(RustialSet::Host)
-            .before(RustialSet::Engine),
+        .in_set(RustialSet::Host)
+        .before(RustialSet::Engine),
     );
     app.add_systems(
         PostUpdate,
@@ -207,11 +207,8 @@ fn editor_feature_edit_reaches_bevy_render_sync() {
 
     {
         let mut map = app.world_mut().resource_mut::<MapStateResource>();
-        map.apply_vector_feature_edits(
-            "editor-test-vec",
-            &[],
-        )
-        .expect_err("missing layer must be reported");
+        map.apply_vector_feature_edits("editor-test-vec", &[])
+            .expect_err("missing layer must be reported");
         map.push_layer(Box::new(VectorLayer::new(
             "editor-test-vec",
             FeatureCollection {
@@ -272,12 +269,20 @@ fn editor_geo_entity_sync_preserves_rotation_and_scale_after_camera_move() {
         .id();
 
     app.update();
-    let before = *app.world().entity(entity).get::<Transform>().expect("transform");
+    let before = *app
+        .world()
+        .entity(entity)
+        .get::<Transform>()
+        .expect("transform");
     app.world_mut()
         .resource_mut::<MapStateResource>()
         .set_camera_target(GeoCoord::from_lat_lon(46.6, 7.7));
     app.update();
-    let after = *app.world().entity(entity).get::<Transform>().expect("transform");
+    let after = *app
+        .world()
+        .entity(entity)
+        .get::<Transform>()
+        .expect("transform");
 
     assert_eq!(before.rotation, after.rotation);
     assert_eq!(before.scale, after.scale);

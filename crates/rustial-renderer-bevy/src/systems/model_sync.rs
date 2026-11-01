@@ -265,17 +265,6 @@ pub fn sync_models(
         commands.entity(entity).despawn();
     }
 
-    // Build per-mesh material handles; reuse cache for identical meshes.
-    // (Pre-populate all unique materials before the spawn loop to avoid
-    // borrowing issues.)
-    for instance in model_data.iter() {
-        let key = ModelMeshKey::from_mesh(&instance.mesh);
-        cache
-            .materials
-            .entry(key)
-            .or_insert_with(|| materials.add(pbr_to_standard_material(&instance.mesh.material)));
-    }
-
     for (idx, instance) in model_data.iter().enumerate() {
         // Skip degenerate instances with no geometry.
         if instance.mesh.positions.is_empty() || instance.mesh.indices.is_empty() {
@@ -295,7 +284,11 @@ pub fn sync_models(
         let transform = build_model_transform(instance, rel_x, rel_y, rel_z);
         let mesh_handle = cached_model_mesh_handle(&mut meshes, &mut cache, &instance.mesh);
         let mat_key = ModelMeshKey::from_mesh(&instance.mesh);
-        let mat_handle = cache.materials.get(&mat_key).cloned().unwrap();
+        let mat_handle = cache
+            .materials
+            .entry(mat_key)
+            .or_insert_with(|| materials.add(pbr_to_standard_material(&instance.mesh.material)))
+            .clone();
 
         // -- Spawn --------------------------------------------------------
         commands.spawn((

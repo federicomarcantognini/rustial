@@ -1,6 +1,5 @@
 //! Precipitation and raster-particle flow-field style configuration.
 
-
 // ---------------------------------------------------------------------------
 // Precipitation / weather configuration
 // ---------------------------------------------------------------------------

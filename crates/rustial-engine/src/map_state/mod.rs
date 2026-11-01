@@ -294,6 +294,16 @@ impl FitBoundsPadding {
     }
 }
 
+/// How bounds should be scaled into the viewport.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum FitBoundsMode {
+    /// Keep every bound edge visible, potentially leaving unused viewport space.
+    #[default]
+    Contain,
+    /// Fill the viewport, allowing the non-binding axis to extend beyond it.
+    Cover,
+}
+
 /// Options for [`MapState::fit_bounds`].
 ///
 /// Mirrors MapLibre's `fitBounds` options.
@@ -301,6 +311,8 @@ impl FitBoundsPadding {
 pub struct FitBoundsOptions {
     /// Padding in logical pixels.
     pub padding: FitBoundsPadding,
+    /// Whether the bounds should be contained by or cover the viewport.
+    pub mode: FitBoundsMode,
     /// Maximum zoom level to use. `None` = no cap.
     pub max_zoom: Option<f64>,
     /// Whether to animate the transition (fly-to). Default: `true`.
@@ -317,6 +329,7 @@ impl Default for FitBoundsOptions {
     fn default() -> Self {
         Self {
             padding: FitBoundsPadding::default(),
+            mode: FitBoundsMode::Contain,
             max_zoom: None,
             animate: true,
             duration: None,
@@ -1426,7 +1439,6 @@ pub(crate) fn vector_elevation_context_owned(
 // Construction
 // ---------------------------------------------------------------------------
 
-
 impl MapState {
     // =====================================================================
     // Update cycle
@@ -1907,7 +1919,10 @@ impl MapState {
         // Meters-per-pixel required to fit the bounds.
         let mpp_x = dx / vw;
         let mpp_y = dy / vh;
-        let mpp = mpp_x.max(mpp_y);
+        let mpp = match options.mode {
+            FitBoundsMode::Contain => mpp_x.max(mpp_y),
+            FitBoundsMode::Cover => mpp_x.min(mpp_y),
+        };
 
         // Convert mpp to zoom.
         let zoom = if mpp <= 0.0 || !mpp.is_finite() {
@@ -2230,9 +2245,8 @@ impl MapState {
     /// drive raster tile selection.
     fn compute_viewport_bounds(&self) -> WorldBounds {
         use rustial_math::WebMercator;
-        self.ground_viewport_bounds(|geo| WebMercator::project_clamped(geo))
+        self.ground_viewport_bounds(WebMercator::project_clamped)
     }
-
 
     /// Compute the viewport bounding box in the active scene projection.
     fn compute_scene_viewport_bounds(&self) -> WorldBounds {

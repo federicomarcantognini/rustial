@@ -197,7 +197,7 @@ pub fn upload_textures(
                         tile.tile_id,
                         render_key,
                         &mut tile,
-                        &material_handle,
+                        material_handle,
                         &mut visibility,
                         &mut materials,
                         &texture_cache,
@@ -440,7 +440,7 @@ pub fn upload_textures(
             .filter(|(k, _)| !needed_keys.contains(*k))
             .map(|(k, v)| (*k, *v))
             .collect();
-        candidates.sort_unstable_by(|a, b| b.1.cmp(&a.1));
+        candidates.sort_unstable_by_key(|&(_, unused_frames)| std::cmp::Reverse(unused_frames));
         for (key, _) in candidates.into_iter().take(excess) {
             handles.remove(&key);
             fallback_unused_frames.remove(&key);
@@ -465,4 +465,3 @@ pub fn upload_textures(
         }
     }
 }
-
