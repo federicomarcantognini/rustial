@@ -33,8 +33,12 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 /// Default shared raster tile URL used by built-in examples and integrations.
+///
+/// OpenFreeMap's Natural Earth raster layer: no API key required. Its
+/// `maxzoom` is 6; requests above that are served as overzoomed display
+/// tiles backed by the clamped source tile (see `source_max_zoom` below).
 pub const DEFAULT_RASTER_TILE_URL: &str =
-    "https://a.basemaps.cartocdn.com/light_all/{z}/{x}/{y}.png";
+    "https://tiles.openfreemap.org/natural_earth/ne2sr/{z}/{x}/{y}.png";
 
 /// Default shared `User-Agent` header for built-in HTTP tile requests.
 pub const DEFAULT_RASTER_TILE_USER_AGENT: &str =
@@ -63,7 +67,7 @@ impl Default for PooledRasterTileSourceConfig {
             url_template: DEFAULT_RASTER_TILE_URL.into(),
             headers: vec![("User-Agent".into(), DEFAULT_RASTER_TILE_USER_AGENT.into())],
             source_min_zoom: 0,
-            source_max_zoom: 19,
+            source_max_zoom: 6,
             // Conservative concurrency to limit GPU upload pressure and
             // network-stack contention on desktops.  See docs/fix.md §3.
             max_concurrent: 12,
@@ -575,7 +579,7 @@ mod tests {
         let config = PooledRasterTileSourceConfig::default();
         assert_eq!(config.url_template, DEFAULT_RASTER_TILE_URL);
         assert_eq!(config.source_min_zoom, 0);
-        assert_eq!(config.source_max_zoom, 19);
+        assert_eq!(config.source_max_zoom, 6);
         assert_eq!(config.max_concurrent, 12);
         assert_eq!(config.max_cached, 512);
         assert_eq!(config.headers.len(), 1);

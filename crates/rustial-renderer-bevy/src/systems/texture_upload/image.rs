@@ -90,7 +90,11 @@ pub(crate) fn get_or_create_uploaded_image(
 /// This is the hot path during fly-to tile bursts: the expensive per-pixel
 /// sRGB->linear downsample already ran on the background decode worker, so
 /// here we only flatten the chain into the image's byte buffer.
-pub(crate) fn build_bevy_image_from_mip_chain(width: u32, height: u32, chain: &RasterMipChain) -> Image {
+pub(crate) fn build_bevy_image_from_mip_chain(
+    width: u32,
+    height: u32,
+    chain: &RasterMipChain,
+) -> Image {
     let mut image = Image::new_uninit(
         Extent3d {
             width,
@@ -171,8 +175,6 @@ pub(crate) fn build_single_level_bevy_image(width: u32, height: u32, data: Vec<u
     image
 }
 
-/// Upload prepared DEM-derived hillshade textures to hillshade overlay materials.
-
 /// Crop a parent tile's RGBA8 texture to the sub-region that corresponds
 /// to the child tile.
 ///
@@ -215,4 +217,3 @@ pub(crate) fn crop_parent_texture(
 
     Some((out, crop.width, crop.height))
 }
-

@@ -13,6 +13,7 @@ struct TileFogUniforms {
     fog_color:            vec4<f32>,
     eye_pos:              vec4<f32>,
     fog_params:           vec4<f32>,
+    loading_color:        vec4<f32>,
     hillshade_highlight:  vec4<f32>,
     hillshade_shadow:     vec4<f32>,
     hillshade_accent:     vec4<f32>,
@@ -246,10 +247,14 @@ fn terrain_light_dir(params: vec4<f32>) -> vec3<f32> {
     ));
 }
 
-fn aerial_perspective(base: vec3<f32>, fog_rgb: vec3<f32>, fog_t: f32, slope: f32) -> vec3<f32> {
+fn aerial_perspective(base: vec3<f32>, fog_rgb: vec3<f32>, fog_t: f32, slope: f32, dark_theme: f32) -> vec3<f32> {
     let haze = clamp(1.0 - exp2(-2.2 * fog_t * fog_t), 0.0, 1.0);
-    let lifted_fog = clamp(fog_rgb * 1.03 + vec3<f32>(0.015, 0.02, 0.03), vec3<f32>(0.0), vec3<f32>(1.0));
-    return mix(base, lifted_fog, haze * (0.82 + 0.18 * (1.0 - slope)));
+    let lifted_fog = clamp(
+        mix(fog_rgb * 1.03 + vec3<f32>(0.015, 0.02, 0.03), fog_rgb * 0.58, dark_theme),
+        vec3<f32>(0.0),
+        vec3<f32>(1.0),
+    );
+    return mix(base, lifted_fog, haze * (0.82 + 0.18 * (1.0 - slope)) * (1.0 - 0.35 * dark_theme));
 }
 
 @fragment
@@ -261,7 +266,7 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     // placeholders -- matching the Mapbox / MapLibre behaviour where
     // empty tile slots are visually indistinguishable from sky /
     // background rather than flashing a bright colour.
-    var base = fog.fog_color;
+    var base = fog.loading_color;
     // Pitch-invariant theme darkness (uploaded in fog_params.w) keeps the
     // dark-basemap grading stable as the camera pitches.
     let dark_theme = clamp(fog.fog_params.w, 0.0, 1.0);
@@ -388,7 +393,8 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         }
     }
 
-    let effective_fog_t = fog_t * (1.0 - 0.48 * dark_theme);
-    let blended_rgb = aerial_perspective(lit, fog.fog_color.rgb, effective_fog_t, slope);
-    return vec4<f32>(blended_rgb, base.a * (1.0 - effective_fog_t * 0.72) * flags.fade_opacity);
+    let effective_fog_t = fog_t * (1.0 - 0.62 * dark_theme);
+    let blended_rgb = aerial_perspective(lit, fog.fog_color.rgb, effective_fog_t, slope, dark_theme);
+    let alpha_fade = effective_fog_t * 0.72 * (1.0 - dark_theme);
+    return vec4<f32>(blended_rgb, base.a * (1.0 - alpha_fade) * flags.fade_opacity);
 }

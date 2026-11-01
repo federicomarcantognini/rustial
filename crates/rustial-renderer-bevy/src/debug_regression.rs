@@ -662,7 +662,7 @@ mod tests {
     #[test]
     fn parse_debug_csv_handles_quoted_fields() {
         let csv = "sample_index,sample_image,fps,selected_tiles,loaded_tiles,pending_tiles,visible_tiles,exact_visible_tiles,fallback_visible_tiles,missing_visible_tiles,cache_renderable_entries,queued_requests,in_flight_requests,max_concurrent_requests,counter_cancelled_stale_pending\n1,\"docs/debug/sample_0001.jpg\",9.143,82,82,0,82,42,0,0,207,0,8,32,0\n";
-        let samples = parse_debug_regression_csv(&csv).unwrap();
+        let samples = parse_debug_regression_csv(csv).unwrap();
         assert_eq!(samples.len(), 1);
         assert_eq!(samples[0].sample_index, 1);
         assert_eq!(samples[0].fps, 9.143);
@@ -673,7 +673,7 @@ mod tests {
     #[test]
     fn compute_metrics_tracks_streaks_and_thresholds() {
         let csv = "sample_index,sample_image,fps,selected_tiles,loaded_tiles,pending_tiles,visible_tiles,exact_visible_tiles,fallback_visible_tiles,missing_visible_tiles,cache_renderable_entries,queued_requests,in_flight_requests,max_concurrent_requests,counter_cancelled_stale_pending\n1,\"a\",10.0,10,0,10,10,0,10,0,0,5,4,4,0\n2,\"b\",9.0,10,0,10,10,0,10,2,0,7,4,4,2\n3,\"c\",8.0,10,8,2,10,6,2,0,8,2,2,4,3\n4,\"d\",7.0,10,10,0,10,8,2,0,8,1,1,4,4\n";
-        let samples = parse_debug_regression_csv(&csv).unwrap();
+        let samples = parse_debug_regression_csv(csv).unwrap();
         let metrics = compute_debug_regression_metrics(&samples);
         assert_eq!(metrics.total_samples, 4);
         assert_eq!(metrics.first_loaded_sample_index, Some(3));

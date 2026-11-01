@@ -344,10 +344,8 @@ impl Camera {
             (CameraMode::Perspective, CameraMode::Orthographic) => {
                 self.distance *= half_tan;
             }
-            (CameraMode::Orthographic, CameraMode::Perspective) => {
-                if half_tan.abs() > 1e-12 {
-                    self.distance /= half_tan;
-                }
+            (CameraMode::Orthographic, CameraMode::Perspective) if half_tan.abs() > 1e-12 => {
+                self.distance /= half_tan;
             }
             _ => {}
         }

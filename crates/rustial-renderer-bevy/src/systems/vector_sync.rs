@@ -180,6 +180,7 @@ fn vector_entity(
 ///
 /// See the [module-level documentation](self) for the full entity
 /// lifecycle, coordinate pipeline, and rebuild strategy.
+#[allow(clippy::too_many_arguments)]
 pub fn sync_vectors(
     mut commands: Commands,
     state: Res<MapStateResource>,
@@ -435,11 +436,11 @@ pub fn sync_vectors(
 
                 let entity = commands
                     .spawn((
-Mesh3d(mesh_handle),
-                    MeshMaterial3d(material_handle),
-                    Transform::from_xyz(0.0, 0.0, 0.1),
-                    Visibility::default(),
-                    vector_entity(vmesh, &key, camera_origin, false),
+                        Mesh3d(mesh_handle),
+                        MeshMaterial3d(material_handle),
+                        Transform::from_xyz(0.0, 0.0, 0.1),
+                        Visibility::default(),
+                        vector_entity(vmesh, &key, camera_origin, false),
                     ))
                     .id();
                 sync_state.entities.insert(key.clone(), entity);
@@ -500,11 +501,11 @@ Mesh3d(mesh_handle),
 
                 let entity = commands
                     .spawn((
-Mesh3d(mesh_handle),
-                    MeshMaterial3d(material_handle),
-                    Transform::from_xyz(0.0, 0.0, 0.1),
-                    Visibility::default(),
-                    vector_entity(vmesh, &key, camera_origin, false),
+                        Mesh3d(mesh_handle),
+                        MeshMaterial3d(material_handle),
+                        Transform::from_xyz(0.0, 0.0, 0.1),
+                        Visibility::default(),
+                        vector_entity(vmesh, &key, camera_origin, false),
                     ))
                     .id();
                 sync_state.entities.insert(key.clone(), entity);
@@ -546,11 +547,11 @@ Mesh3d(mesh_handle),
 
                 let entity = commands
                     .spawn((
-Mesh3d(mesh_handle),
-                    MeshMaterial3d(material_handle),
-                    Transform::from_xyz(0.0, 0.0, 0.1),
-                    Visibility::default(),
-                    vector_entity(vmesh, &key, camera_origin, false),
+                        Mesh3d(mesh_handle),
+                        MeshMaterial3d(material_handle),
+                        Transform::from_xyz(0.0, 0.0, 0.1),
+                        Visibility::default(),
+                        vector_entity(vmesh, &key, camera_origin, false),
                     ))
                     .id();
                 sync_state.entities.insert(key.clone(), entity);
@@ -596,11 +597,11 @@ Mesh3d(mesh_handle),
 
                 let entity = commands
                     .spawn((
-Mesh3d(mesh_handle),
-                    MeshMaterial3d(material_handle),
-                    Transform::from_xyz(0.0, 0.0, 0.1),
-                    Visibility::default(),
-                    vector_entity(vmesh, &key, camera_origin, false),
+                        Mesh3d(mesh_handle),
+                        MeshMaterial3d(material_handle),
+                        Transform::from_xyz(0.0, 0.0, 0.1),
+                        Visibility::default(),
+                        vector_entity(vmesh, &key, camera_origin, false),
                     ))
                     .id();
                 sync_state.entities.insert(key.clone(), entity);

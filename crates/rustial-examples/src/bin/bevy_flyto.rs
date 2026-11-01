@@ -154,11 +154,13 @@ fn main() {
     let mut app = App::new();
     app.add_plugins(default_plugins("rustial - Bevy fly_to", (1280, 720)))
         .insert_resource(TileFetchConfig {
-            url_template: "https://a.basemaps.cartocdn.com/light_all/{z}/{x}/{y}.png".into(),
+            url_template: "https://tiles.openfreemap.org/natural_earth/ne2sr/{z}/{x}/{y}.png"
+                .into(),
             user_agent: "rustial-example/0.1 (+https://github.com/user/rustial25d)".into(),
             max_concurrent,
             max_cached: 2_048,
             max_visible_per_frame: 128,
+            source_max_zoom: 6,
             ..default()
         })
         .insert_resource(RustialBevyConfig {

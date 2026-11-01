@@ -112,6 +112,7 @@ pub(crate) fn find_cached_tile_fallback(
     None
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn assign_cached_tile_fallback(
     tile_id: TileId,
     render_key: FlatTileRenderKey,
@@ -154,4 +155,3 @@ pub(crate) fn assign_tile_material(
     material.flags.fade_opacity = fade_opacity;
     material.flags.texture_region = texture_region;
 }
-

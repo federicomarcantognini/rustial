@@ -126,7 +126,7 @@ pub fn init_placeholder_texture(mut commands: Commands, mut images: ResMut<Asset
             depth_or_array_layers: 1,
         },
         TextureDimension::D2,
-        vec![255, 255, 255, 255], // 1x1 white pixel
+        vec![13, 14, 17, 255],
         TextureFormat::Rgba8UnormSrgb,
         RenderAssetUsages::default(),
     );
@@ -522,7 +522,7 @@ impl LastSceneOrigin {
 ///
 /// See the [module-level documentation](self) for the full entity
 /// lifecycle, coordinate pipeline, and repositioning strategy.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn sync_terrain(
     mut commands: Commands,
     state: Res<MapStateResource>,
@@ -549,7 +549,7 @@ pub fn sync_terrain(
     // Whole-frame skip: if nothing in the engine changed, terrain sync
     // has no work to do.
     let terrain_active = terrain_has_renderable_meshes(&state.0);
-    if !detection.changed() && !(terrain_active && existing.is_empty()) {
+    if !(detection.changed() || materials.is_changed() || terrain_active && existing.is_empty()) {
         return;
     }
 
@@ -665,8 +665,11 @@ pub fn sync_terrain(
     // (in `ready_tile_ids`).
     let ready_tile_ids: HashSet<TileId> = existing
         .iter()
-        .filter_map(|(_, terrain, _, vis, _, _)| {
-            if terrain.has_exact_texture && *vis != Visibility::Hidden {
+        .filter_map(|(_, terrain, _, _, _, material)| {
+            if materials
+                .get(&material.0)
+                .is_some_and(|material| material.flags.has_texture > 0.5)
+            {
                 Some(terrain.tile_id)
             } else {
                 None
@@ -978,6 +981,38 @@ pub fn sync_terrain(
     last_origin.update(camera_origin);
 }
 
+pub(crate) fn sync_terrain_visibility(
+    materials: Res<Assets<TileFogMaterial>>,
+    mut terrain: Query<(
+        &TerrainEntity,
+        &MeshMaterial3d<TileFogMaterial>,
+        &mut Visibility,
+    )>,
+) {
+    let ready: HashSet<_> = terrain
+        .iter()
+        .filter(|(_, handle, _)| {
+            materials
+                .get(&handle.0)
+                .is_some_and(|material| material.flags.has_texture > 0.5)
+        })
+        .map(|(entity, _, _)| entity.tile_id)
+        .collect();
+    for (entity, _, mut visibility) in &mut terrain {
+        let covered_by_parent = ready
+            .iter()
+            .any(|&tile| tile.zoom < entity.tile_id.zoom && tile_covers_tile(tile, entity.tile_id));
+        let next = if ready.contains(&entity.tile_id) && !covered_by_parent {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        };
+        if *visibility != next {
+            *visibility = next;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -996,7 +1031,7 @@ mod tests {
         app.init_resource::<LastSceneOrigin>();
         app.init_resource::<FrameChangeDetection>();
         app.add_systems(Startup, init_placeholder_texture);
-        app.add_systems(Update, sync_terrain);
+        app.add_systems(Update, (sync_terrain, sync_terrain_visibility).chain());
         app.insert_resource(MapStateResource(MapState::with_terrain(
             TerrainConfig {
                 enabled: true,
@@ -1006,6 +1041,91 @@ mod tests {
             16,
         )));
         app
+    }
+
+    #[test]
+    fn terrain_lod_handoff_never_overlaps_parent_and_children() {
+        let mut app = test_app();
+        let parent = TileId::new(3, 4, 2);
+        let descriptor = |tile| {
+            rustial_engine::build_terrain_descriptor(
+                &tile,
+                &ElevationGrid::flat(tile, 4, 4),
+                4,
+                1.0,
+                1,
+            )
+        };
+        app.world_mut()
+            .resource_mut::<MapStateResource>()
+            .set_terrain_meshes(vec![descriptor(parent)]);
+        app.update();
+        let mark_uploaded = |app: &mut App, tile: TileId| {
+            let world = app.world_mut();
+            let mut query = world.query::<(&TerrainEntity, &MeshMaterial3d<TileFogMaterial>)>();
+            let handle = query
+                .iter(world)
+                .find(|(entity, _)| entity.tile_id == tile)
+                .expect("terrain entity")
+                .1
+                 .0
+                .clone();
+            world
+                .resource_mut::<Assets<TileFogMaterial>>()
+                .get_mut(&handle)
+                .expect("terrain material")
+                .flags
+                .has_texture = 1.0;
+        };
+        mark_uploaded(&mut app, parent);
+        let children = parent.children();
+        app.world_mut()
+            .resource_mut::<MapStateResource>()
+            .set_terrain_meshes(children.iter().copied().map(descriptor).collect());
+        app.update();
+
+        for (index, child) in children.iter().enumerate() {
+            mark_uploaded(&mut app, *child);
+            app.update();
+            let world = app.world_mut();
+            let mut query = world.query::<(&TerrainEntity, &Visibility)>();
+            let shown: HashSet<_> = query
+                .iter(world)
+                .filter(|(_, visibility)| **visibility != Visibility::Hidden)
+                .map(|(terrain, _)| terrain.tile_id)
+                .collect();
+            let expected = if index + 1 < children.len() {
+                HashSet::from([parent])
+            } else {
+                children.iter().copied().collect()
+            };
+            assert_eq!(shown, expected, "partial child upload {index}");
+        }
+
+        app.world_mut()
+            .resource_mut::<MapStateResource>()
+            .set_terrain_meshes(vec![descriptor(parent)]);
+        app.update();
+        {
+            let world = app.world_mut();
+            let mut query = world.query::<(&TerrainEntity, &Visibility)>();
+            let shown: HashSet<_> = query
+                .iter(world)
+                .filter(|(_, visibility)| **visibility != Visibility::Hidden)
+                .map(|(terrain, _)| terrain.tile_id)
+                .collect();
+            assert_eq!(shown, children.iter().copied().collect());
+        }
+        mark_uploaded(&mut app, parent);
+        app.update();
+        let world = app.world_mut();
+        let mut query = world.query::<(&TerrainEntity, &Visibility)>();
+        let shown: HashSet<_> = query
+            .iter(world)
+            .filter(|(_, visibility)| **visibility != Visibility::Hidden)
+            .map(|(terrain, _)| terrain.tile_id)
+            .collect();
+        assert_eq!(shown, HashSet::from([parent]));
     }
 
     #[test]

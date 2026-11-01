@@ -16,15 +16,13 @@ struct StreamedVectorBucketDispatchInput {
     feature_state: Option<Arc<HashMap<FeatureStateId, FeatureState>>>,
 }
 
+/// Layer id, elevation fingerprint, feature-state generation, per-tile
+/// feature-state generations and visible tiles for one streamed bucket layer.
+type StreamedBucketCollectSpec = (String, u64, u64, HashMap<TileId, u64>, Vec<(TileId, u64)>);
+
 fn compute_vector_collect_signature(
     vector_cache_keys: &[VectorCacheKey],
-    streamed_bucket_collect_specs: &[(
-        String,
-        u64,
-        u64,
-        HashMap<TileId, u64>,
-        Vec<(TileId, u64)>,
-    )],
+    streamed_bucket_collect_specs: &[StreamedBucketCollectSpec],
     camera_projection: CameraProjection,
 ) -> u64 {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
@@ -763,13 +761,7 @@ impl MapState {
         let vector_collect_start = std::time::Instant::now();
         let camera_projection = self.camera.projection();
         let mut vector_cache_keys = Vec::new();
-        let mut streamed_bucket_collect_specs: Vec<(
-            String,
-            u64,
-            u64,
-            HashMap<TileId, u64>,
-            Vec<(TileId, u64)>,
-        )> = Vec::new();
+        let mut streamed_bucket_collect_specs: Vec<StreamedBucketCollectSpec> = Vec::new();
         let mut had_symbol_layer = false;
         let mut layer_ids: Vec<(String, u64, u64)> = Vec::new();
 

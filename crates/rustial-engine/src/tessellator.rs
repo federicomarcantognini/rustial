@@ -137,8 +137,14 @@ fn earcut_flat(flat: &[f64], hole_starts: &[usize]) -> Vec<u32> {
     }
 
     // Build the initial doubly-linked list of vertex indices.
+    //
+    // Nodes and vertices are *not* one-to-one: bridging a hole duplicates the
+    // two vertices the bridge runs between, so `vertex_of` maps a list node
+    // back to the coordinate pair it stands for and is what the emitted
+    // indices are read through.
     let mut prev = vec![0usize; total_verts];
     let mut next = vec![0usize; total_verts];
+    let mut vertex_of: Vec<usize> = (0..total_verts).collect();
 
     // Link the exterior ring (vertices 0..hole_starts[0] or 0..total_verts).
     let outer_end = if hole_starts.is_empty() {
@@ -176,25 +182,33 @@ fn earcut_flat(flat: &[f64], hole_starts: &[usize]) -> Vec<u32> {
         let bridge_hole = rightmost_vertex(flat, h_start, h_end);
         outer_start = bridge_hole_to_outer(
             flat,
+            &mut vertex_of,
             &mut prev,
             &mut next,
             outer_start,
-            outer_end,
             bridge_hole,
         );
     }
 
     // Run ear-clipping on the linked list.
-    let mut indices = Vec::with_capacity((total_verts - 2) * 3);
+    let node_count = vertex_of.len();
+    let mut indices = Vec::with_capacity((node_count - 2) * 3);
     ear_clip(
         flat,
+        &vertex_of,
         &prev,
         &mut next.clone(),
         outer_start,
         &mut indices,
-        total_verts,
     );
     indices
+}
+
+/// The coordinates a linked-list node stands for.
+#[inline]
+fn node_xy(flat: &[f64], vertex_of: &[usize], node: usize) -> (f64, f64) {
+    let v = vertex_of[node];
+    (flat[v * 2], flat[v * 2 + 1])
 }
 
 /// Signed area of a ring in a flat `[lon, lat, ...]` array.
@@ -245,24 +259,31 @@ fn rightmost_vertex(flat: &[f64], start: usize, end: usize) -> usize {
     best
 }
 
-/// Bridge a hole vertex into the outer polygon by inserting mutual links.
+/// Bridge a hole into the outer polygon, cutting a zero-width channel to it.
+///
+/// The bridge has to be walked **twice** — in to the hole and back out —
+/// which means the two vertices it runs between each appear twice in the
+/// merged ring. Splicing the rings together with one node apiece instead, as
+/// this did, produces a single loop that enters the hole and never returns
+/// along the same edge: the region between the bridge and the outer boundary
+/// stops being enclosed, and ear clipping tears a wedge out of the face. So
+/// the two bridge vertices are duplicated as fresh nodes, both mapping back
+/// to the original coordinates through `vertex_of`.
 fn bridge_hole_to_outer(
     flat: &[f64],
-    prev: &mut [usize],
-    next: &mut [usize],
+    vertex_of: &mut Vec<usize>,
+    prev: &mut Vec<usize>,
+    next: &mut Vec<usize>,
     outer_start: usize,
-    _outer_end: usize,
     hole_vertex: usize,
 ) -> usize {
-    // Find the outer vertex closest to `hole_vertex` that is visible.
-    let hx = flat[hole_vertex * 2];
-    let hy = flat[hole_vertex * 2 + 1];
+    // Find the outer node closest to `hole_vertex`.
+    let (hx, hy) = node_xy(flat, vertex_of, hole_vertex);
     let mut best = outer_start;
     let mut best_dist = f64::INFINITY;
     let mut i = outer_start;
     loop {
-        let ix = flat[i * 2];
-        let iy = flat[i * 2 + 1];
+        let (ix, iy) = node_xy(flat, vertex_of, i);
         let d = (ix - hx) * (ix - hx) + (iy - hy) * (iy - hy);
         if d < best_dist {
             best_dist = d;
@@ -274,30 +295,51 @@ fn bridge_hole_to_outer(
         }
     }
 
-    // Splice the hole into the outer ring at `best`.
-    // After bridging: ... -> best -> hole_vertex -> ... hole ring ... -> hole_vertex -> best -> ...
-    // We create two copies conceptually but reuse the same indices by
-    // re-linking:  best.next = hole_vertex, and at the end of the hole
-    // ring we link back to best.
-    let best_next = next[best];
+    // Duplicate both ends of the bridge, then relink so the merged ring reads
+    //   ... -> best -> hole -> (hole ring) -> hole' -> best' -> (outer rest) ...
+    let outer_dup = push_node(vertex_of, prev, next, vertex_of[best]);
+    let hole_dup = push_node(vertex_of, prev, next, vertex_of[hole_vertex]);
+
+    let outer_next = next[best];
     let hole_prev = prev[hole_vertex];
 
     next[best] = hole_vertex;
     prev[hole_vertex] = best;
-    next[hole_prev] = best_next;
-    prev[best_next] = hole_prev;
+
+    next[outer_dup] = outer_next;
+    prev[outer_next] = outer_dup;
+
+    next[hole_dup] = outer_dup;
+    prev[outer_dup] = hole_dup;
+
+    next[hole_prev] = hole_dup;
+    prev[hole_dup] = hole_prev;
 
     best
+}
+
+/// Append a new linked-list node standing for an existing vertex.
+fn push_node(
+    vertex_of: &mut Vec<usize>,
+    prev: &mut Vec<usize>,
+    next: &mut Vec<usize>,
+    vertex: usize,
+) -> usize {
+    let node = vertex_of.len();
+    vertex_of.push(vertex);
+    prev.push(node);
+    next.push(node);
+    node
 }
 
 /// Core ear-clipping loop.
 fn ear_clip(
     flat: &[f64],
+    vertex_of: &[usize],
     orig_prev: &[usize],
     next: &mut [usize],
     start: usize,
     indices: &mut Vec<u32>,
-    _total_verts: usize,
 ) {
     // We need a mutable prev as well.
     let mut prev = orig_prev.to_vec();
@@ -321,10 +363,10 @@ fn ear_clip(
         let b = ear;
         let c = next[ear];
 
-        if is_ear(flat, &prev, next, a, b, c) {
-            indices.push(a as u32);
-            indices.push(b as u32);
-            indices.push(c as u32);
+        if is_ear(flat, vertex_of, &prev, next, a, b, c) {
+            indices.push(vertex_of[a] as u32);
+            indices.push(vertex_of[b] as u32);
+            indices.push(vertex_of[c] as u32);
 
             // Remove vertex b.
             next[a] = c;
@@ -340,7 +382,7 @@ fn ear_clip(
             if pass >= remaining {
                 // No ear found in a full pass -- degenerate polygon.
                 // Fall back to fan triangulation of remaining vertices.
-                fan_remaining(next, start, ear, remaining, indices);
+                fan_remaining(vertex_of, next, ear, remaining, indices);
                 break;
             }
         }
@@ -348,13 +390,19 @@ fn ear_clip(
 }
 
 /// Check if vertex `b` is an ear (the triangle a-b-c contains no other vertices).
-fn is_ear(flat: &[f64], prev: &[usize], next: &[usize], a: usize, b: usize, c: usize) -> bool {
-    let ax = flat[a * 2];
-    let ay = flat[a * 2 + 1];
-    let bx = flat[b * 2];
-    let by = flat[b * 2 + 1];
-    let cx = flat[c * 2];
-    let cy = flat[c * 2 + 1];
+#[allow(clippy::too_many_arguments)]
+fn is_ear(
+    flat: &[f64],
+    vertex_of: &[usize],
+    prev: &[usize],
+    next: &[usize],
+    a: usize,
+    b: usize,
+    c: usize,
+) -> bool {
+    let (ax, ay) = node_xy(flat, vertex_of, a);
+    let (bx, by) = node_xy(flat, vertex_of, b);
+    let (cx, cy) = node_xy(flat, vertex_of, c);
 
     // The ear triangle must be convex (positive cross product for CCW).
     if cross_z(ax, ay, bx, by, cx, cy) <= 0.0 {
@@ -366,17 +414,11 @@ fn is_ear(flat: &[f64], prev: &[usize], next: &[usize], a: usize, b: usize, c: u
     // valid ear of a simple polygon.  Convex vertices are skipped.
     let mut p = next[c];
     while p != a {
-        let px = flat[p * 2];
-        let py = flat[p * 2 + 1];
+        let (px, py) = node_xy(flat, vertex_of, p);
+        let (prev_x, prev_y) = node_xy(flat, vertex_of, prev[p]);
+        let (next_x, next_y) = node_xy(flat, vertex_of, next[p]);
         if point_in_triangle(px, py, ax, ay, bx, by, cx, cy)
-            && cross_z(
-                flat[prev[p] * 2],
-                flat[prev[p] * 2 + 1],
-                px,
-                py,
-                flat[next[p] * 2],
-                flat[next[p] * 2 + 1],
-            ) <= 0.0
+            && cross_z(prev_x, prev_y, px, py, next_x, next_y) <= 0.0
         {
             return false;
         }
@@ -387,8 +429,8 @@ fn is_ear(flat: &[f64], prev: &[usize], next: &[usize], a: usize, b: usize, c: u
 
 /// Fan-triangulate the remaining linked-list vertices as a last resort.
 fn fan_remaining(
+    vertex_of: &[usize],
     next: &[usize],
-    _start: usize,
     first: usize,
     remaining: usize,
     indices: &mut Vec<u32>,
@@ -400,9 +442,9 @@ fn fan_remaining(
     let mut b = next[anchor];
     for _ in 0..remaining - 2 {
         let c = next[b];
-        indices.push(anchor as u32);
-        indices.push(b as u32);
-        indices.push(c as u32);
+        indices.push(vertex_of[anchor] as u32);
+        indices.push(vertex_of[b] as u32);
+        indices.push(vertex_of[c] as u32);
         b = c;
     }
 }
@@ -1955,5 +1997,87 @@ mod tests {
                 assert_eq!(r.positions.len(), r.distances.len());
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod hole_bridging_tests {
+    use super::{triangulate_polygon_with_holes, GeoCoord};
+
+    fn ring(points: &[[f64; 2]]) -> Vec<GeoCoord> {
+        points
+            .iter()
+            .map(|p| GeoCoord::new(p[1], p[0], 0.0))
+            .collect()
+    }
+
+    /// Total area of the emitted triangles.
+    fn triangulated_area(verts: &[GeoCoord], indices: &[u32]) -> f64 {
+        indices
+            .chunks(3)
+            .filter(|t| t.len() == 3)
+            .map(|t| {
+                let a = &verts[t[0] as usize];
+                let b = &verts[t[1] as usize];
+                let c = &verts[t[2] as usize];
+                ((b.lon - a.lon) * (c.lat - a.lat) - (b.lat - a.lat) * (c.lon - a.lon)).abs() * 0.5
+            })
+            .sum()
+    }
+
+    /// The RiMEA TC14 hall: a 30x15 floor with a 4x5 column standing in it.
+    ///
+    /// Bridging a hole cuts a zero-width channel to it, and that channel has
+    /// to be walked both ways. Splicing the rings with one node per vertex
+    /// left the ring entering the hole and never coming back along the same
+    /// edge, so the triangles covered far less than the floor and a wedge was
+    /// missing from the rendered face.
+    #[test]
+    fn a_floor_with_a_column_is_fully_covered() {
+        let exterior = ring(&[[0.0, 0.0], [30.0, 0.0], [30.0, 15.0], [0.0, 15.0]]);
+        let hole = ring(&[[13.0, 5.0], [17.0, 5.0], [17.0, 10.0], [13.0, 10.0]]);
+
+        let indices = triangulate_polygon_with_holes(&exterior, &[&hole]);
+        assert!(!indices.is_empty(), "nothing was triangulated");
+
+        let mut verts = exterior.clone();
+        verts.extend(hole.iter().copied());
+
+        let expected = 30.0 * 15.0 - 4.0 * 5.0;
+        let actual = triangulated_area(&verts, &indices);
+        assert!(
+            (actual - expected).abs() < 1e-9,
+            "triangles cover {actual} of an expected {expected}: the floor is {} short",
+            expected - actual
+        );
+    }
+
+    /// Two columns, to prove each bridge is independent.
+    #[test]
+    fn a_floor_with_two_columns_is_fully_covered() {
+        let exterior = ring(&[[0.0, 0.0], [40.0, 0.0], [40.0, 20.0], [0.0, 20.0]]);
+        let a = ring(&[[5.0, 5.0], [10.0, 5.0], [10.0, 10.0], [5.0, 10.0]]);
+        let b = ring(&[[25.0, 8.0], [31.0, 8.0], [31.0, 14.0], [25.0, 14.0]]);
+
+        let indices = triangulate_polygon_with_holes(&exterior, &[&a, &b]);
+        let mut verts = exterior.clone();
+        verts.extend(a.iter().copied());
+        verts.extend(b.iter().copied());
+
+        let expected = 40.0 * 20.0 - 5.0 * 5.0 - 6.0 * 6.0;
+        let actual = triangulated_area(&verts, &indices);
+        assert!(
+            (actual - expected).abs() < 1e-9,
+            "triangles cover {actual} of an expected {expected}"
+        );
+    }
+
+    /// No hole, no bridge: the plain path must stay exact.
+    #[test]
+    fn a_plain_rectangle_is_still_exact() {
+        let exterior = ring(&[[0.0, 0.0], [8.0, 0.0], [8.0, 3.0], [0.0, 3.0]]);
+        let indices = triangulate_polygon_with_holes(&exterior, &[]);
+        let actual = triangulated_area(&exterior, &indices);
+        assert!((actual - 24.0).abs() < 1e-9, "covered {actual} of 24");
     }
 }

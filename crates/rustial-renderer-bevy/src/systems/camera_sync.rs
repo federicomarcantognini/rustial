@@ -221,14 +221,33 @@ pub fn sync_camera(
                 let near = ((cam.distance() * 0.001) as f32).max(MIN_NEAR_PLANE);
 
                 // Far plane: extended when pitched toward the horizon so
-                // the visible ground area (which grows as 1/cos(pitch))
-                // is not clipped.
-                let pitch_far_scale = if cam.pitch() > 0.01 {
-                    (1.0 / cam.pitch().cos().abs().max(0.05)).min(100.0)
-                } else {
-                    1.0
-                };
-                let far = (cam.distance() * 10.0 * pitch_far_scale) as f32;
+                // the visible ground area is not clipped, but capped to
+                // the engine's own pitch-adaptive horizon distance
+                // (mirrors `compute_fog`'s `horizon_factor` in
+                // rustial-engine's `style::fog`) rather than a blanket
+                // `10 * 1/cos(pitch)` multiplier.  The old formula could
+                // reach ~1000x `distance` at steep pitch, blowing the
+                // near/far depth-buffer ratio out to ~10,000,000:1 and
+                // causing visible z-fighting/flicker at the horizon.
+                //
+                // `horizon_factor * distance` is a *ground-plane* radius
+                // measured from the orbit target, not an eye-to-point
+                // distance. The eye sits above and behind the target, so
+                // the eye-to-horizon-point distance is
+                // `sqrt((eye_horizontal_offset + horizon_radius)^2 + eye_height^2)`.
+                // Using the ground radius directly as the far-clip
+                // distance under-shoots this and frustum-culls tiles
+                // still within the selected horizon radius. With
+                // `eye_horizontal_offset = distance * sin(pitch)` and
+                // `eye_height = distance * cos(pitch)`, this simplifies
+                // to `distance * sqrt(1 + 2*sin(pitch)*horizon_factor + horizon_factor^2)`.
+                let normalized_pitch = (cam.pitch() / std::f64::consts::FRAC_PI_2).clamp(0.0, 1.0);
+                let horizon_factor = 1.6 + 12.5 * normalized_pitch * normalized_pitch;
+                let eye_to_horizon_factor = (1.0
+                    + 2.0 * cam.pitch().sin() * horizon_factor
+                    + horizon_factor * horizon_factor)
+                    .sqrt();
+                let far = (cam.distance() * eye_to_horizon_factor * 1.15) as f32;
 
                 // near_clip_plane must be consistent with `near` so that
                 // Bevy's oblique-clip-plane adjustment is **not** applied.

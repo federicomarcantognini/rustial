@@ -291,15 +291,13 @@ fn setup_render_target(
     };
 
     for entity in camera_entities.iter() {
-        commands
-            .entity(entity)
-            .insert((
-                bevy::camera::RenderTarget::Image(bevy::camera::ImageRenderTarget {
-                    handle: handle.clone(),
-                    scale_factor: 1.0,
-                }),
-                RenderTargetApplied,
-            ));
+        commands.entity(entity).insert((
+            bevy::camera::RenderTarget::Image(bevy::camera::ImageRenderTarget {
+                handle: handle.clone(),
+                scale_factor: 1.0,
+            }),
+            RenderTargetApplied,
+        ));
     }
 }
 
@@ -380,7 +378,10 @@ fn build_headless_app(state: MapState) -> App {
     app.init_resource::<CapturedPixels>();
 
     // Setup the offscreen render target and capture frames in Update.
-    app.add_systems(PreUpdate, preserve_canonical_scene_tiles.in_set(rustial_renderer_bevy::RustialSet::Host));
+    app.add_systems(
+        PreUpdate,
+        preserve_canonical_scene_tiles.in_set(rustial_renderer_bevy::RustialSet::Host),
+    );
     app.add_systems(Update, (setup_render_target, tick_and_capture));
 
     // Observe ReadbackComplete events to capture the GPU readback data.
@@ -417,6 +418,66 @@ fn render_headless_pixels(state: MapState) -> Option<Vec<u8>> {
         }
     }
     latest
+}
+
+#[test]
+fn stationary_terrain_frames_are_stable() {
+    let _guard = GPU_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+    let (mut state, tiles) = build_canonical_scene().expect("canonical terrain scene");
+    state.terrain_mut().set_enabled(true);
+    let terrain = state.terrain_meshes().to_vec();
+    let mut app = build_headless_app(state);
+    app.configure_sets(
+        PreUpdate,
+        rustial_renderer_bevy::RustialSet::Engine.run_if(|| false),
+    );
+    app.insert_resource(CanonicalSceneTiles { tiles, terrain });
+    app.add_systems(
+        PreUpdate,
+        preserve_canonical_scene_tiles
+            .after(rustial_renderer_bevy::RustialSet::Engine)
+            .before(rustial_renderer_bevy::RustialSet::PostEngine),
+    );
+    const WARMUP_FRAMES: usize = 70;
+    // GPU readbacks complete asynchronously; under load they can lag the
+    // frame loop by many frames.
+    const MAX_FRAMES: usize = 600;
+    const REQUIRED_STABLE_FRAMES: usize = 2;
+    let mut previous = None;
+    let mut stable_frames = 0;
+    for frame in 0..MAX_FRAMES {
+        app.update();
+        if frame < WARMUP_FRAMES {
+            continue;
+        }
+        if stable_frames >= REQUIRED_STABLE_FRAMES {
+            break;
+        }
+        let Some(pixels) = app.world_mut().resource_mut::<CapturedPixels>().0.take() else {
+            continue;
+        };
+        assert!(
+            pixels.chunks_exact(4).any(|pixel| pixel != &pixels[..4]),
+            "terrain readback must not be only clear color"
+        );
+        if let Some(previous) = &previous {
+            assert!(&pixels == previous, "stationary terrain frame changed");
+            stable_frames += 1;
+        }
+        previous = Some(pixels);
+    }
+    assert!(
+        stable_frames >= REQUIRED_STABLE_FRAMES,
+        "need multiple GPU terrain readbacks"
+    );
+    let world = app.world_mut();
+    let mut query = world.query::<(&rustial_renderer_bevy::TerrainEntity, &Visibility)>();
+    assert!(
+        query
+            .iter(world)
+            .any(|(_, visibility)| *visibility != Visibility::Hidden),
+        "test must render terrain, not only flat raster"
+    );
 }
 
 #[test]
@@ -490,9 +551,16 @@ fn bevy_grid_scalar_headless_produces_non_trivial_output() {
     };
 
     let first_pixel = &pixels[0..4];
-    println!("GridScalar pixels len: {}, first_pixel: {:?}", pixels.len(), first_pixel);
+    println!(
+        "GridScalar pixels len: {}, first_pixel: {:?}",
+        pixels.len(),
+        first_pixel
+    );
     let non_first_count = pixels.chunks_exact(4).filter(|p| *p != first_pixel).count();
-    println!("GridScalar pixels count != first_pixel: {}", non_first_count);
+    println!(
+        "GridScalar pixels count != first_pixel: {}",
+        non_first_count
+    );
 
     assert!(!pixels.is_empty());
     assert!(pixels.iter().any(|&b| b != 0));
@@ -566,7 +634,11 @@ fn bevy_point_cloud_headless_produces_non_trivial_output() {
         }
     };
 
-    println!("PointCloud pixels len: {}, sample: {:?}", pixels.len(), &pixels[0..16]);
+    println!(
+        "PointCloud pixels len: {}, sample: {:?}",
+        pixels.len(),
+        &pixels[0..16]
+    );
     assert!(!pixels.is_empty());
     assert!(pixels.iter().any(|&b| b != 0));
     if pixels.len() >= 8 {

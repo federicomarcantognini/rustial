@@ -28,6 +28,7 @@ pub struct FogDirtyState {
     last_eye_pos: [i32; 3],
     last_fog_params: [i32; 4],
     last_fog_color: [i32; 4],
+    last_loading_color: [i32; 4],
     last_hillshade_highlight: [i32; 4],
     last_hillshade_shadow: [i32; 4],
     last_hillshade_accent: [i32; 4],
@@ -58,6 +59,41 @@ impl FogDirtyState {
     }
 }
 
+/// Write the current engine atmosphere state into one tile material.
+///
+/// Spawn and pool-revival paths call this immediately so a material can never
+/// become renderable with default or stale fog uniforms before the scheduled
+/// bulk synchronization pass runs.
+pub(crate) fn apply_current_fog_to_tile_material(
+    material: &mut TileFogMaterial,
+    state: &rustial_engine::MapState,
+) {
+    let cam = state.camera();
+    let fog = state.computed_fog();
+    let hillshade = state.hillshade().unwrap_or_default();
+    let eye = cam.eye_offset();
+    let eye_z = clamped_eye_z(state);
+
+    material.fog.eye_pos = Vec4::new(eye.x as f32, eye.y as f32, eye_z, 0.0);
+    material.fog.fog_params = Vec4::new(
+        fog.fog_start,
+        fog.fog_end,
+        fog.fog_density,
+        fog.theme_darkness,
+    );
+    material.fog.fog_color = Vec4::from_array(fog.fog_color);
+    material.fog.loading_color = Vec4::from_array(state.placeholder_style().background_color);
+    material.fog.hillshade_highlight = Vec4::from_array(hillshade.highlight_color);
+    material.fog.hillshade_shadow = Vec4::from_array(hillshade.shadow_color);
+    material.fog.hillshade_accent = Vec4::from_array(hillshade.accent_color);
+    material.fog.hillshade_light = Vec4::new(
+        hillshade.illumination_direction,
+        hillshade.illumination_altitude,
+        hillshade.exaggeration,
+        hillshade.opacity,
+    );
+}
+
 /// Update fog parameters on all tile materials when camera or
 /// hillshade state has changed.
 ///
@@ -70,6 +106,7 @@ impl FogDirtyState {
 /// Skips the write pass entirely when fog parameters are unchanged from
 /// the previous frame AND no new materials have been added (avoiding
 /// O(n_materials) iteration on steady-state frames).
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn sync_horizon_fade(
     state: Res<MapStateResource>,
     mut materials: ResMut<Assets<TileFogMaterial>>,
@@ -106,13 +143,19 @@ pub(crate) fn sync_horizon_fade(
     let eye_z = clamped_eye_z(&state.0);
 
     let eye_pos = Vec4::new(eye.x as f32, eye.y as f32, eye_z, 0.0);
-    let fog_params = Vec4::new(fog.fog_start, fog.fog_end, fog.fog_density, fog.theme_darkness);
+    let fog_params = Vec4::new(
+        fog.fog_start,
+        fog.fog_end,
+        fog.fog_density,
+        fog.theme_darkness,
+    );
     let fog_color = Vec4::new(
         fog.fog_color[0],
         fog.fog_color[1],
         fog.fog_color[2],
         fog.fog_color[3],
     );
+    let loading_color = Vec4::from_array(state.0.placeholder_style().background_color);
     let hs_highlight = Vec4::from_array(hillshade.highlight_color);
     let hs_shadow = Vec4::from_array(hillshade.shadow_color);
     let hs_accent = Vec4::from_array(hillshade.accent_color);
@@ -124,9 +167,10 @@ pub(crate) fn sync_horizon_fade(
     );
 
     // Check whether any parameter has changed since the last write.
-    let q_eye = FogDirtyState::quantise_vec3(eye.x as f32, eye.y as f32, eye.z as f32);
+    let q_eye = FogDirtyState::quantise_vec3(eye.x as f32, eye.y as f32, eye_z);
     let q_fog = FogDirtyState::quantise_vec4(fog_params);
     let q_color = FogDirtyState::quantise_vec4(fog_color);
+    let q_loading = FogDirtyState::quantise_vec4(loading_color);
     let q_highlight = FogDirtyState::quantise_vec4(hs_highlight);
     let q_shadow = FogDirtyState::quantise_vec4(hs_shadow);
     let q_accent = FogDirtyState::quantise_vec4(hs_accent);
@@ -135,6 +179,7 @@ pub(crate) fn sync_horizon_fade(
     let params_changed = q_eye != dirty.last_eye_pos
         || q_fog != dirty.last_fog_params
         || q_color != dirty.last_fog_color
+        || q_loading != dirty.last_loading_color
         || q_highlight != dirty.last_hillshade_highlight
         || q_shadow != dirty.last_hillshade_shadow
         || q_accent != dirty.last_hillshade_accent
@@ -166,6 +211,7 @@ pub(crate) fn sync_horizon_fade(
                 mat.fog.eye_pos = eye_pos;
                 mat.fog.fog_params = fog_params;
                 mat.fog.fog_color = fog_color;
+                mat.fog.loading_color = loading_color;
                 mat.fog.hillshade_highlight = hs_highlight;
                 mat.fog.hillshade_shadow = hs_shadow;
                 mat.fog.hillshade_accent = hs_accent;
@@ -196,6 +242,7 @@ pub(crate) fn sync_horizon_fade(
     dirty.last_eye_pos = q_eye;
     dirty.last_fog_params = q_fog;
     dirty.last_fog_color = q_color;
+    dirty.last_loading_color = q_loading;
     dirty.last_hillshade_highlight = q_highlight;
     dirty.last_hillshade_shadow = q_shadow;
     dirty.last_hillshade_accent = q_accent;

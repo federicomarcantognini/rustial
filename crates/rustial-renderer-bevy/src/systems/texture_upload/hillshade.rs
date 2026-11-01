@@ -101,4 +101,3 @@ pub fn upload_hillshade_textures(
         .handles
         .retain(|key, _| by_source.contains_key(key));
 }
-

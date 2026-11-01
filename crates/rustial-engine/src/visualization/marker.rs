@@ -125,20 +125,15 @@ impl Default for MarkerSizeMode {
 }
 
 /// Optional glyph payload for a marker.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub enum MarkerGlyph {
     /// A built-in filled circle glyph.
+    #[default]
     Circle,
     /// A built-in filled square glyph.
     Square,
     /// A built-in diamond glyph.
     Diamond,
-}
-
-impl Default for MarkerGlyph {
-    fn default() -> Self {
-        Self::Circle
-    }
 }
 
 /// One marker anchored to a geographic coordinate.

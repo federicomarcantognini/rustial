@@ -1,7 +1,7 @@
-use rustial::geometry::{linestring_length, Feature, FeatureCollection, Geometry, Point, PropertyValue};
-use rustial::layers::{
-    VectorEditBatch, VectorFeatureEdit, VectorLayer, VectorStyle,
+use rustial::geometry::{
+    linestring_length, Feature, FeatureCollection, Geometry, Point, PropertyValue,
 };
+use rustial::layers::{VectorEditBatch, VectorFeatureEdit, VectorLayer, VectorStyle};
 use rustial::picking::{PickOptions, PickQuery};
 use rustial::{geodesic_distance, GeoCoord, MapState};
 use std::collections::HashMap;
@@ -56,7 +56,9 @@ fn editor_edit_then_pick_sees_authoritative_feature() {
         PickOptions::default(),
     );
     assert!(
-        hits.hits.iter().any(|hit| hit.feature_id.as_deref() == Some("a")),
+        hits.hits
+            .iter()
+            .any(|hit| hit.feature_id.as_deref() == Some("a")),
         "edited feature must be queryable by its stable id"
     );
 
@@ -157,7 +159,10 @@ fn editor_basemap_reselection_preserves_edited_features() {
         PickQuery::geo(GeoCoord::from_lat_lon(0.02, 0.02)),
         PickOptions::default(),
     );
-    assert!(hits.hits.iter().any(|hit| hit.feature_id.as_deref() == Some("a")));
+    assert!(hits
+        .hits
+        .iter()
+        .any(|hit| hit.feature_id.as_deref() == Some("a")));
 }
 
 #[test]
@@ -182,5 +187,4 @@ fn editor_measurements_handle_antimeridian_and_high_latitude() {
         GeoCoord::from_lat_lon(0.0, -179.9),
     ]);
     assert!(line_length < 25_000.0);
-
 }

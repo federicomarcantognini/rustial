@@ -56,10 +56,12 @@ const MAX_VISIBLE_TILES: usize = 24;
 /// Do not start more than this many HTTP fetches from a single frame.
 const MAX_NEW_REQUESTS_PER_FRAME: usize = 6;
 
+type ReadyTiles = Arc<Mutex<Vec<(TileId, Result<TileData, TileError>)>>>;
+
 struct AsyncTileSource {
     url_template: String,
     client: reqwest::blocking::Client,
-    ready: Arc<Mutex<Vec<(TileId, Result<TileData, TileError>)>>>,
+    ready: ReadyTiles,
     in_flight: Arc<Mutex<HashSet<TileId>>>,
     max_concurrent: usize,
 }
@@ -85,10 +87,7 @@ impl AsyncTileSource {
     }
 
     fn in_flight_count(&self) -> usize {
-        self.in_flight
-            .lock()
-            .map(|set| set.len())
-            .unwrap_or(0)
+        self.in_flight.lock().map(|set| set.len()).unwrap_or(0)
     }
 }
 
@@ -214,8 +213,10 @@ impl App {
         // Short settle so the first tile sync lands before fly_to. Scena/wgpu
         // still spends a few seconds compiling pipelines (~1 FPS); after that
         // the demo should hold interactive rates.
-        let mut fly = FlyToState::default();
-        fly.cooldown = 0.75;
+        let fly = FlyToState {
+            cooldown: 0.75,
+            ..FlyToState::default()
+        };
         log::info!(
             "Settling over London, then flying to {} ...",
             WORLD_FLYTO_DESTINATIONS[fly.current].name
@@ -451,7 +452,8 @@ impl ApplicationHandler for App {
             renderer.scena_renderer().capabilities().backend
         );
 
-        self.state.handle_input(InputEvent::Resize { width, height });
+        self.state
+            .handle_input(InputEvent::Resize { width, height });
         // Prime placeholders before the first present.
         self.fetch_and_build_tiles();
         self.window = Some(window);
@@ -483,7 +485,8 @@ impl ApplicationHandler for App {
             WindowEvent::Resized(size) => {
                 let width = size.width.max(1);
                 let height = size.height.max(1);
-                self.state.handle_input(InputEvent::Resize { width, height });
+                self.state
+                    .handle_input(InputEvent::Resize { width, height });
                 if let Some(renderer) = self.renderer.as_mut() {
                     if let Err(error) =
                         renderer.handle_surface_event(ScenaSurfaceEvent::Resize { width, height })

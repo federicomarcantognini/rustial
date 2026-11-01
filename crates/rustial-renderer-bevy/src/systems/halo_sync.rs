@@ -537,10 +537,8 @@ impl SpecializedMeshPipeline for HalosPipeline {
         descriptor.vertex.shader = self.shader.clone();
         if let Some(fragment) = descriptor.fragment.as_mut() {
             fragment.shader = self.shader.clone();
-            for target in &mut fragment.targets {
-                if let Some(target) = target {
-                    target.blend = Some(BlendState::ALPHA_BLENDING);
-                }
+            for target in fragment.targets.iter_mut().flatten() {
+                target.blend = Some(BlendState::ALPHA_BLENDING);
             }
         }
         descriptor.primitive.cull_mode = None;

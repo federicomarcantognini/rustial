@@ -583,4 +583,3 @@ impl ModelSource {
         Self { instances }
     }
 }
-

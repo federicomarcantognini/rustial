@@ -66,7 +66,7 @@ use rustial_math::{
     WebMercator, WorldBounds,
 };
 use std::cmp::Ordering;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::time::SystemTime;
 
 /// Default visible-tile budget used by [`TileSelectionConfig`].
@@ -707,27 +707,35 @@ fn tiles_along_route(route: &[GeoCoord], zoom: u8, camera_world: (f64, f64)) -> 
 // Overzoom helpers
 // ---------------------------------------------------------------------------
 
-/// Given a source tile at a clamped zoom and a higher display zoom, compute
-/// the set of display-zoom tile IDs that fall within the source tile's
-/// geographic extent.
-///
-/// For example, if `source_tile` is at zoom 14 and `display_zoom` is 16,
-/// this returns the 4 (= 2^(16-14) x 2^(16-14)) children at zoom 16.
-fn overzoomed_display_targets(source_tile: &TileId, display_zoom: u8) -> Vec<TileId> {
-    if display_zoom <= source_tile.zoom {
-        return vec![*source_tile];
+/// The ancestor of `tile` at `source_zoom`, or `tile` itself when it is not
+/// deeper than the source.
+fn source_tile_for(tile: TileId, source_zoom: u8) -> TileId {
+    if tile.zoom <= source_zoom {
+        return tile;
     }
-    let dz = display_zoom - source_tile.zoom;
-    let scale = 1u32 << dz;
-    let base_x = source_tile.x * scale;
-    let base_y = source_tile.y * scale;
-    let mut targets = Vec::with_capacity((scale * scale) as usize);
-    for dy in 0..scale {
-        for dx in 0..scale {
-            targets.push(TileId::new(display_zoom, base_x + dx, base_y + dy));
+    let shift = tile.zoom - source_zoom;
+    TileId::new(source_zoom, tile.x >> shift, tile.y >> shift)
+}
+
+/// Group selected display tiles by the source tile that serves them,
+/// preserving the order in which each source tile is first selected.
+fn group_display_tiles_by_source(
+    display_tiles: &[TileId],
+    source_zoom: u8,
+) -> Vec<(TileId, Vec<TileId>)> {
+    let mut groups: Vec<(TileId, Vec<TileId>)> = Vec::new();
+    let mut index_of: HashMap<TileId, usize> = HashMap::with_capacity(display_tiles.len());
+    for &display in display_tiles {
+        let source = source_tile_for(display, source_zoom);
+        match index_of.get(&source) {
+            Some(&index) => groups[index].1.push(display),
+            None => {
+                index_of.insert(source, groups.len());
+                groups.push((source, vec![display]));
+            }
         }
     }
-    targets
+    groups
 }
 
 // ---------------------------------------------------------------------------
@@ -1582,11 +1590,13 @@ impl TileManager {
             .effective_visible_tile_budget(self.cache.capacity());
         let draw_budget = self.selection_config.effective_draw_budget().min(max_tiles);
 
-        // Select tiles at the source zoom (clamped), not the display zoom.
-        let mut source_tiles = if let Some(view) = flat_view {
+        // Select at the display zoom so the work stays bounded by what is on
+        // screen; overzoomed display tiles are then served by their ancestor
+        // at the source zoom.
+        let mut display_tiles = if let Some(view) = flat_view {
             let (tiles, flat_stats) = rustial_math::visible_tiles_flat_view_capped_with_config(
                 viewport_bounds,
-                source_zoom,
+                zoom,
                 view,
                 &self.selection_config.flat_view,
                 max_tiles,
@@ -1597,37 +1607,39 @@ impl TileManager {
             stats.avg_tile_pixel_area = flat_stats.avg_tile_pixel_area;
             tiles
         } else {
-            rustial_math::visible_tiles(viewport_bounds, source_zoom)
+            rustial_math::visible_tiles(viewport_bounds, zoom)
         };
 
-        stats.raw_candidate_tiles = source_tiles.len();
-        if source_tiles.len() > max_tiles {
+        stats.raw_candidate_tiles = display_tiles.len();
+        if display_tiles.len() > max_tiles {
             stats.budget_hit = true;
             stats.dropped_by_budget = stats.raw_candidate_tiles - max_tiles;
-            source_tiles.truncate(max_tiles);
+            display_tiles.truncate(max_tiles);
         }
 
         // Apply the per-frame draw budget after cache budgeting.  When
         // the candidate set still exceeds `draw_budget`, drop the
         // smallest-on-screen tiles first; their footprint will be
         // covered by parent fallback (see docs/fix.md §10).
-        if source_tiles.len() > draw_budget {
-            let dropped = source_tiles.len() - draw_budget;
+        if display_tiles.len() > draw_budget {
+            let dropped = display_tiles.len() - draw_budget;
             stats.dropped_by_draw_budget = dropped;
             if let Some(view) = flat_view {
                 // Decorate with the precomputed screen area so the camera
                 // basis is evaluated once per tile instead of on every sort
                 // comparison.
                 let metrics = view.screen_metrics();
-                let mut keyed: Vec<(f32, rustial_math::TileId)> = source_tiles
+                let mut keyed: Vec<(f32, rustial_math::TileId)> = display_tiles
                     .iter()
                     .map(|t| (metrics.pixel_area(t), *t))
                     .collect();
                 keyed.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
-                source_tiles = keyed.into_iter().map(|(_, t)| t).collect();
+                display_tiles = keyed.into_iter().map(|(_, t)| t).collect();
             }
-            source_tiles.truncate(draw_budget);
+            display_tiles.truncate(draw_budget);
         }
+        let selection = group_display_tiles_by_source(&display_tiles, source_zoom);
+        let source_tiles: Vec<TileId> = selection.iter().map(|(source, _)| *source).collect();
         let previous_desired = self.last_desired_tiles.clone();
 
         // Build the desired set at source zoom for cache/pending tracking.
@@ -1659,17 +1671,10 @@ impl TileManager {
         let max_ancestor_fade = self.selection_config.max_fading_ancestor_levels;
         let max_child_depth = self.selection_config.max_child_depth;
 
-        for &source_tile in &source_tiles {
+        // `VisibleTile::target` records the display position and
+        // `VisibleTile::actual` records the fetched tile.
+        for (source_tile, display_targets) in selection {
             self.lifecycle.record_selected(source_tile);
-            // When overzoomed, derive display-zoom target tiles from the
-            // source tile so `VisibleTile::target` records the display
-            // position and `VisibleTile::actual` records the fetched tile.
-            let display_targets = if is_overzoomed {
-                overzoomed_display_targets(&source_tile, zoom)
-            } else {
-                vec![source_tile]
-            };
-
             let cached = self.cache.get(&source_tile).map(|entry| {
                 (
                     entry.data().cloned(),
@@ -3384,21 +3389,52 @@ mod tests {
     }
 
     #[test]
-    fn overzoomed_display_targets_computes_children() {
-        let parent = TileId::new(1, 0, 0);
-        let children = overzoomed_display_targets(&parent, 2);
-        assert_eq!(children.len(), 4);
-        assert!(children.contains(&TileId::new(2, 0, 0)));
-        assert!(children.contains(&TileId::new(2, 1, 0)));
-        assert!(children.contains(&TileId::new(2, 0, 1)));
-        assert!(children.contains(&TileId::new(2, 1, 1)));
+    fn display_tiles_group_under_their_source_ancestor() {
+        let display = [
+            TileId::new(2, 0, 0),
+            TileId::new(2, 3, 3),
+            TileId::new(2, 1, 1),
+            TileId::new(1, 1, 0),
+        ];
+        let groups = group_display_tiles_by_source(&display, 1);
+        assert_eq!(
+            groups,
+            vec![
+                (
+                    TileId::new(1, 0, 0),
+                    vec![TileId::new(2, 0, 0), TileId::new(2, 1, 1)]
+                ),
+                (TileId::new(1, 1, 1), vec![TileId::new(2, 3, 3)]),
+                (TileId::new(1, 1, 0), vec![TileId::new(1, 1, 0)]),
+            ]
+        );
     }
 
     #[test]
-    fn overzoomed_display_targets_same_zoom_returns_self() {
-        let tile = TileId::new(3, 2, 1);
-        let targets = overzoomed_display_targets(&tile, 3);
-        assert_eq!(targets, vec![tile]);
+    fn deep_overzoom_selects_only_on_screen_display_tiles() {
+        let source = MockSource::new();
+        let config = TileSelectionConfig {
+            source_min_zoom: 0,
+            source_max_zoom: 6,
+            ..TileSelectionConfig::default()
+        };
+        let mut mgr = TileManager::new_with_config(Box::new(source), 100, config);
+        let half = 2_000.0;
+        let viewport = WorldBounds::new(
+            rustial_math::WorldCoord::new(-half, -half, 0.0),
+            rustial_math::WorldCoord::new(half, half, 0.0),
+        );
+
+        let _ = mgr.update(&viewport, 19, (0.0, 0.0), 0.0);
+        let result = mgr.update(&viewport, 19, (0.0, 0.0), 0.0);
+
+        let on_screen = rustial_math::visible_tiles(&viewport, 19).len();
+        assert!(!result.is_empty());
+        assert!(result.len() <= on_screen, "{} > {on_screen}", result.len());
+        for tile in result.iter() {
+            assert_eq!(tile.target.zoom, 19);
+            assert_eq!(tile.actual.zoom, 6);
+        }
     }
 
     #[test]
