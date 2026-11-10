@@ -68,11 +68,24 @@ let handle = MapHandle::new(state);
 ## Building
 
 ```bash
-cargo build                         # Default (WGPU renderer)
-cargo build --all-features          # Everything
-cargo test --workspace --all-features
-cargo clippy --workspace --all-targets --all-features
+cargo build -p rustial             # WGPU facade
+cargo test -p rustial-engine -p rustial-geo -p rustial-renderer-wgpu --all-features -j 1
+cargo test -p rustial --no-default-features --features bevy-renderer,wgpu-renderer -j 1
+cargo test -p rustial --no-default-features --features scena-renderer,wgpu-renderer -j 1
+cargo fmt --all -- --check
 ```
+
+Bevy and Scena must be built in separate Cargo invocations: Scena enables
+glam's `scalar-math`, which is incompatible with Bevy's SIMD reflect types.
+Do not use `--workspace --all-features`. The [CI workflow](.github/workflows/ci.yml)
+covers all optional engine features, examples, renderer tests, and Clippy
+in renderer-disjoint columns.
+
+CI sets `CARGO_PROFILE_DEV_DEBUG=0`, `CARGO_PROFILE_TEST_DEBUG=0`, and
+`CARGO_INCREMENTAL=0` so the full example matrix fits hosted-runner disks.
+This removes debug symbols and incremental state, not assertions or tests.
+Build caches use a separate `no-debug-` namespace to avoid restoring the old
+large artifacts. Local development profiles remain unchanged.
 
 ## License
 

@@ -9,6 +9,11 @@ on:
 env:
   CARGO_TERM_COLOR: always
   RUST_BACKTRACE: 1
+  # Full renderer/example graphs must fit hosted-runner disks. Keep assertions,
+  # but omit debug symbols and incremental state; cache them separately below.
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+  CARGO_INCREMENTAL: "0"
 
 jobs:
   # -------------------------------------------------------------------
@@ -76,8 +81,8 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.toml') }}
-          restore-keys: ${{ runner.os }}-cargo-
+          key: no-debug-${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.toml') }}
+          restore-keys: no-debug-${{ runner.os }}-cargo-
 
       - name: Build & test renderer-independent crates (all features)
         run: cargo test -p rustial-engine -p rustial-geo -p rustial-renderer-wgpu --all-features -j 1 -- --test-threads=1
@@ -97,6 +102,13 @@ jobs:
         run: |
           cargo test -p rustial --no-default-features --features scena-renderer,wgpu-renderer,geojson,geopackage,shapefile,style-json,disk-cache,terrain-rgb,gltf,obj -j 1 -- --test-threads=1
           cargo test -p rustial-examples --no-default-features --features scena-examples,wgpu-examples -j 1 -- --test-threads=1
+
+      - name: Report Linux build storage
+        if: always() && runner.os == 'Linux'
+        shell: bash
+        run: |
+          df -h .
+          if [[ -d target ]]; then du -sh target; fi
 
   # -------------------------------------------------------------------
   # GPU render gate (REQUIRED) — headless WGPU and Bevy under lavapipe
@@ -136,8 +148,8 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: gpu-render-${{ hashFiles('**/Cargo.toml') }}
-          restore-keys: gpu-render-
+          key: no-debug-gpu-render-${{ hashFiles('**/Cargo.toml') }}
+          restore-keys: no-debug-gpu-render-
 
       # Required tier: `#[ignore]`d (flaky-with-owner) tests are skipped;
       # every other headless render test must obtain the lavapipe adapter
@@ -180,8 +192,8 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: gpu-parity-${{ hashFiles('**/Cargo.toml') }}
-          restore-keys: gpu-parity-
+          key: no-debug-gpu-parity-${{ hashFiles('**/Cargo.toml') }}
+          restore-keys: no-debug-gpu-parity-
 
       - name: Run cross-parity tests (Vulkan / lavapipe)
         run: cargo test --package rustial --features cross-parity -- --nocapture
@@ -208,7 +220,7 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: clippy-${{ hashFiles('**/Cargo.toml') }}
+          key: no-debug-clippy-${{ hashFiles('**/Cargo.toml') }}
       # Renderer-disjoint columns (see the Test job note on scena/Bevy glam).
       - name: Clippy — renderer-independent core (all features)
         run: cargo clippy -p rustial-engine -p rustial-geo -p rustial-renderer-wgpu --all-features --all-targets -- -D warnings
@@ -251,7 +263,7 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: doc-${{ hashFiles('**/Cargo.toml') }}
+          key: no-debug-doc-${{ hashFiles('**/Cargo.toml') }}
       # Renderer-disjoint columns (see the Test job note on scena/Bevy glam).
       - name: Doc — renderer-independent core (all features)
         run: cargo doc -p rustial-engine -p rustial-geo -p rustial-renderer-wgpu --no-deps --all-features
@@ -281,7 +293,7 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: msrv-${{ hashFiles('**/Cargo.toml') }}
+          key: no-debug-msrv-${{ hashFiles('**/Cargo.toml') }}
       # Renderer-disjoint columns (see the Test job note on scena/Bevy glam).
       - name: MSRV check — renderer-independent core (all features)
         run: cargo +1.95.0 check -p rustial-engine -p rustial-geo -p rustial-renderer-wgpu --all-features
@@ -321,7 +333,7 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: wasm-${{ hashFiles('**/Cargo.toml') }}
+          key: no-debug-wasm-${{ hashFiles('**/Cargo.toml') }}
       - name: Build WGPU renderer for WASM
         run: cargo build --target wasm32-unknown-unknown -p rustial-renderer-wgpu
       - name: Build facade crate for WASM (wgpu-renderer, no disk-cache)
