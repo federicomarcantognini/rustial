@@ -3224,6 +3224,275 @@ mod tests {
     // -------------------------------------------------------------------
 
     #[test]
+    fn fit_bounds_contains_rotated_pitched_bounds_with_asymmetric_padding() {
+        let bounds = GeoBounds::from_coords(10.0, 40.0, 10.08, 40.02);
+        for projection in [
+            CameraProjection::WebMercator,
+            CameraProjection::Equirectangular,
+        ] {
+            for mode in [CameraMode::Perspective, CameraMode::Orthographic] {
+                for bearing in [
+                    0.0,
+                    std::f64::consts::FRAC_PI_4,
+                    std::f64::consts::FRAC_PI_2,
+                ] {
+                    for pitch in [0.0, 0.65, 1.4] {
+                        let mut state = MapState::new();
+                        state.set_viewport(950, 550);
+                        state.set_camera_projection(projection);
+                        state.set_camera_mode(mode);
+                        let options = super::FitBoundsOptions {
+                            animate: false,
+                            bearing: Some(bearing),
+                            pitch: Some(pitch),
+                            padding: super::FitBoundsPadding {
+                                left: 130.0,
+                                right: 35.0,
+                                top: 20.0,
+                                bottom: 90.0,
+                            },
+                            ..Default::default()
+                        };
+                        state.try_fit_bounds(&bounds, &options).unwrap();
+                        for corner in [bounds.sw(), bounds.nw(), bounds.ne(), bounds.se()] {
+                            let (x, y) = state.geo_to_screen(&corner).expect("visible corner");
+                            assert!(
+                                (130.0 - 1e-5..=915.0 + 1e-5).contains(&x)
+                                    && (20.0 - 1e-5..=460.0 + 1e-5).contains(&y),
+                                "{projection:?} {mode:?} bearing={bearing} pitch={pitch}: ({x}, {y})"
+                            );
+                            let clip = state.camera().view_projection_matrix()
+                                * projection.project(&corner).position.extend(1.0);
+                            assert!((-1e-9..=1.0 + 1e-9).contains(&(clip.z / clip.w)));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn fit_bounds_cover_contains_the_padded_viewport_on_the_ground() {
+        let bounds = GeoBounds::from_coords(10.0, 40.0, 10.08, 40.02);
+        for projection in [
+            CameraProjection::WebMercator,
+            CameraProjection::Equirectangular,
+        ] {
+            for mode in [CameraMode::Perspective, CameraMode::Orthographic] {
+                let mut state = MapState::new();
+                state.set_viewport(950, 550);
+                state.set_camera_projection(projection);
+                state.set_camera_mode(mode);
+                state
+                    .try_fit_bounds(
+                        &bounds,
+                        &super::FitBoundsOptions {
+                            animate: false,
+                            mode: super::FitBoundsMode::Cover,
+                            bearing: Some(0.7),
+                            pitch: Some(0.45),
+                            padding: super::FitBoundsPadding {
+                                left: 130.0,
+                                right: 35.0,
+                                top: 20.0,
+                                bottom: 90.0,
+                            },
+                            ..Default::default()
+                        },
+                    )
+                    .unwrap();
+                for (x, y) in [(130.0, 20.0), (915.0, 20.0), (915.0, 460.0), (130.0, 460.0)] {
+                    let point = state.camera().screen_to_geo(x, y).expect("ground point");
+                    assert!(
+                        (bounds.west() - 1e-9..=bounds.east() + 1e-9).contains(&point.lon)
+                            && (bounds.south() - 1e-9..=bounds.north() + 1e-9).contains(&point.lat),
+                        "{projection:?} {mode:?}: {point:?}"
+                    );
+                    let clip = state.camera().view_projection_matrix()
+                        * projection.project(&point).position.extend(1.0);
+                    assert!((-1e-9..=1.0 + 1e-9).contains(&(clip.z / clip.w)));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn fit_bounds_animation_matches_jump_and_retains_current_angles() {
+        let bounds = GeoBounds::from_coords(10.0, 40.0, 10.08, 40.02);
+        for projection in [
+            CameraProjection::WebMercator,
+            CameraProjection::Equirectangular,
+        ] {
+            for mode in [CameraMode::Perspective, CameraMode::Orthographic] {
+                for fit_mode in [super::FitBoundsMode::Contain, super::FitBoundsMode::Cover] {
+                    let make_state = || {
+                        let mut state = MapState::new();
+                        state.set_viewport(950, 550);
+                        state.set_camera_projection(projection);
+                        state.set_camera_mode(mode);
+                        state.set_camera_yaw(-0.4);
+                        state.set_camera_pitch(0.5);
+                        state
+                    };
+                    let mut jump = make_state();
+                    let mut animated = make_state();
+                    let mut options = super::FitBoundsOptions {
+                        mode: fit_mode,
+                        animate: false,
+                        duration: Some(0.1),
+                        padding: super::FitBoundsPadding {
+                            left: 130.0,
+                            right: 35.0,
+                            top: 20.0,
+                            bottom: 90.0,
+                        },
+                        ..Default::default()
+                    };
+                    jump.try_fit_bounds(&bounds, &options).unwrap();
+                    options.animate = true;
+                    animated.try_fit_bounds(&bounds, &options).unwrap();
+                    animated.update_camera(1.0);
+                    assert_eq!(jump.camera().target(), animated.camera().target());
+                    assert!(
+                        (jump.camera().distance() / animated.camera().distance() - 1.0).abs()
+                            < 1e-12
+                    );
+                    assert_eq!(animated.camera().yaw(), -0.4);
+                    assert_eq!(animated.camera().pitch(), 0.5);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn fit_bounds_world_animation_preserves_the_unclamped_distance() {
+        let bounds = GeoBounds::from_coords(-180.0, -80.0, 180.0, 80.0);
+        for animate in [false, true] {
+            let mut state = MapState::new();
+            state.set_viewport(100, 80);
+            state
+                .try_fit_bounds(
+                    &bounds,
+                    &super::FitBoundsOptions {
+                        animate,
+                        duration: Some(0.1),
+                        padding: super::FitBoundsPadding::uniform(10.0),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            state.update_camera(1.0);
+            for corner in [bounds.sw(), bounds.nw(), bounds.ne(), bounds.se()] {
+                let (x, y) = state.geo_to_screen(&corner).unwrap();
+                assert!((10.0 - 1e-6..=90.0 + 1e-6).contains(&x), "{x}");
+                assert!((10.0 - 1e-6..=70.0 + 1e-6).contains(&y), "{y}");
+            }
+        }
+    }
+
+    #[test]
+    fn fit_bounds_max_zoom_takes_precedence_over_cover() {
+        let bounds = GeoBounds::from_coords(10.0, 40.0, 10.0001, 40.0001);
+        let mut state = MapState::new();
+        state.set_viewport(800, 600);
+        state
+            .try_fit_bounds(
+                &bounds,
+                &super::FitBoundsOptions {
+                    mode: super::FitBoundsMode::Cover,
+                    animate: false,
+                    max_zoom: Some(5.0),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert!((state.fractional_zoom() - 5.0).abs() < 1e-10);
+        assert!(state.screen_to_geo(0.0, 0.0).unwrap().lon < bounds.west());
+    }
+
+    #[test]
+    fn fit_bounds_rejects_impossible_requests_without_mutating_the_camera() {
+        let bounds = GeoBounds::from_coords(10.0, 40.0, 10.08, 40.02);
+        let mut state = MapState::new();
+        state.set_viewport(800, 600);
+        let before = state.camera().clone();
+        for options in [
+            super::FitBoundsOptions {
+                padding: super::FitBoundsPadding::uniform(-1.0),
+                ..Default::default()
+            },
+            super::FitBoundsOptions {
+                padding: super::FitBoundsPadding::uniform(300.0),
+                ..Default::default()
+            },
+            super::FitBoundsOptions {
+                mode: super::FitBoundsMode::Cover,
+                pitch: Some(1.5),
+                ..Default::default()
+            },
+            super::FitBoundsOptions {
+                mode: super::FitBoundsMode::Cover,
+                // The top ray reaches the ground beyond the far clipping plane.
+                pitch: Some(1.17),
+                ..Default::default()
+            },
+        ] {
+            assert!(state.try_fit_bounds(&bounds, &options).is_err());
+            assert_eq!(state.camera().target(), before.target());
+            assert_eq!(state.camera().distance(), before.distance());
+            assert_eq!(state.camera().pitch(), before.pitch());
+        }
+        let point = GeoBounds::from_coords(10.0, 40.0, 10.0, 40.0);
+        assert!(state
+            .try_fit_bounds(
+                &point,
+                &super::FitBoundsOptions {
+                    mode: super::FitBoundsMode::Cover,
+                    ..Default::default()
+                },
+            )
+            .is_err());
+        state.set_camera_projection(CameraProjection::Globe);
+        assert!(state.try_fit_bounds(&bounds, &Default::default()).is_err());
+        state.set_camera_projection(CameraProjection::WebMercator);
+        state.camera.set_viewport(0, 0);
+        assert!(matches!(
+            state.try_fit_bounds(&bounds, &Default::default()),
+            Err(crate::RobustnessError::EmptyViewport)
+        ));
+    }
+
+    #[test]
+    fn fit_bounds_contains_degenerate_and_antimeridian_bounds() {
+        for bounds in [
+            GeoBounds::from_coords(10.0, 40.0, 10.0, 40.0),
+            GeoBounds::from_coords(10.0, 40.0, 10.0, 40.1),
+            GeoBounds::from_coords(179.9, 40.0, -179.9, 40.1),
+        ] {
+            let mut state = MapState::new();
+            state.set_viewport(800, 600);
+            state
+                .try_fit_bounds(
+                    &bounds,
+                    &super::FitBoundsOptions {
+                        animate: false,
+                        padding: super::FitBoundsPadding::uniform(30.0),
+                        bearing: Some(0.4),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            for mut corner in [bounds.sw(), bounds.nw(), bounds.ne(), bounds.se()] {
+                // Project the same world copy selected by the fitted camera.
+                corner.lon += 360.0 * ((state.camera().target().lon - corner.lon) / 360.0).round();
+                let (x, y) = state.geo_to_screen(&corner).unwrap();
+                assert!((30.0 - 1e-5..=770.0 + 1e-5).contains(&x), "{x}");
+                assert!((30.0 - 1e-5..=570.0 + 1e-5).contains(&y), "{y}");
+            }
+        }
+    }
+
+    #[test]
     fn fit_bounds_centers_on_bounds() {
         let mut state = MapState::new();
         state.set_viewport(800, 600);
@@ -3270,7 +3539,7 @@ mod tests {
         state.update();
 
         let zoom = state.fractional_zoom();
-        assert!(zoom <= 10.5, "expected zoom <= 10.5, got {zoom}");
+        assert!(zoom <= 10.0 + 1e-10, "expected zoom <= 10, got {zoom}");
     }
 
     #[test]

@@ -71,7 +71,7 @@ impl ModelMesh {
             .unwrap_or_else(|| (0..positions.len() as u32).collect());
 
         // -- Extract PBR material ----------------------------------------
-        let material = extract_gltf_material(&primitive, &images);
+        let material = extract_gltf_material(&document, &primitive, &images);
 
         Ok(ModelMesh {
             positions,
@@ -124,6 +124,7 @@ fn gltf_image_to_texture(image: &gltf::image::Data) -> Option<TextureImage> {
 /// Extract [`PbrMaterial`] from a glTF primitive's material.
 #[cfg(feature = "gltf")]
 fn extract_gltf_material(
+    document: &gltf::Document,
     primitive: &gltf::Primitive<'_>,
     images: &[gltf::image::Data],
 ) -> PbrMaterial {
@@ -143,19 +144,12 @@ fn extract_gltf_material(
     let alpha_cutoff = mat.alpha_cutoff().unwrap_or(0.5);
     let double_sided = mat.double_sided();
 
-    // `Texture::source()` returns `Option` under the gltf `allow_empty_texture`
-    // feature (enabled unconditionally in Cargo.toml); an empty texture maps to
-    // no texture index.
-    let tex_idx = |info: Option<gltf::texture::Info<'_>>| -> Option<usize> {
-        Some(info?.texture().source()?.index())
+    // Read the validated document's image IDs directly: Texture::source() changes
+    // its return type when another renderer enables gltf's allow_empty_texture.
+    let texture_image = |texture: gltf::Texture<'_>| {
+        let source = document.as_json().textures[texture.index()].source.value();
+        images.get(source).and_then(gltf_image_to_texture)
     };
-
-    let normal_tex_idx = mat
-        .normal_texture()
-        .and_then(|nt| nt.texture().source().map(|s| s.index()));
-    let occlusion_tex_idx = mat
-        .occlusion_texture()
-        .and_then(|ot| ot.texture().source().map(|s| s.index()));
 
     PbrMaterial {
         base_color_factor,
@@ -166,21 +160,21 @@ fn extract_gltf_material(
         alpha_mode,
         alpha_cutoff,
         double_sided,
-        base_color_texture: tex_idx(pbr.base_color_texture())
-            .and_then(|i| images.get(i))
-            .and_then(gltf_image_to_texture),
-        normal_texture: normal_tex_idx
-            .and_then(|i| images.get(i))
-            .and_then(gltf_image_to_texture),
-        metallic_roughness_texture: tex_idx(pbr.metallic_roughness_texture())
-            .and_then(|i| images.get(i))
-            .and_then(gltf_image_to_texture),
-        occlusion_texture: occlusion_tex_idx
-            .and_then(|i| images.get(i))
-            .and_then(gltf_image_to_texture),
-        emissive_texture: tex_idx(mat.emissive_texture())
-            .and_then(|i| images.get(i))
-            .and_then(gltf_image_to_texture),
+        base_color_texture: pbr
+            .base_color_texture()
+            .and_then(|info| texture_image(info.texture())),
+        normal_texture: mat
+            .normal_texture()
+            .and_then(|info| texture_image(info.texture())),
+        metallic_roughness_texture: pbr
+            .metallic_roughness_texture()
+            .and_then(|info| texture_image(info.texture())),
+        occlusion_texture: mat
+            .occlusion_texture()
+            .and_then(|info| texture_image(info.texture())),
+        emissive_texture: mat
+            .emissive_texture()
+            .and_then(|info| texture_image(info.texture())),
     }
 }
 
@@ -279,6 +273,88 @@ mod tests {
     fn from_gltf_invalid_bytes() {
         let result = ModelMesh::from_gltf(b"not a gltf file");
         assert!(result.is_err());
+    }
+
+    #[cfg(feature = "gltf")]
+    fn textured_gltf_document() -> gltf::Document {
+        gltf::Gltf::from_slice(
+            br#"{
+                "asset": {"version": "2.0"},
+                "buffers": [{"byteLength": 36}],
+                "bufferViews": [{"buffer": 0, "byteLength": 36}],
+                "accessors": [{"bufferView": 0, "componentType": 5126, "count": 3,
+                    "type": "VEC3", "min": [0,0,0], "max": [1,1,0]}],
+                "images": [{"uri": "first.png"}, {"uri": "second.png"}],
+                "textures": [{"source": 1}, {"source": 0}],
+                "materials": [{
+                    "pbrMetallicRoughness": {
+                        "baseColorTexture": {"index": 0},
+                        "metallicRoughnessTexture": {"index": 1}
+                    },
+                    "normalTexture": {"index": 0},
+                    "occlusionTexture": {"index": 1},
+                    "emissiveTexture": {"index": 0}
+                }],
+                "meshes": [{"primitives": [{"attributes": {"POSITION": 0}, "material": 0}]}]
+            }"#,
+        )
+        .expect("valid textured glTF document")
+        .document
+    }
+
+    #[cfg(feature = "gltf")]
+    #[test]
+    fn gltf_material_resolves_image_ids_in_every_texture_slot() {
+        let document = textured_gltf_document();
+        let images = [vec![255, 0, 0, 255], vec![0, 0, 255, 255]].map(|pixels| gltf::image::Data {
+            pixels,
+            format: gltf::image::Format::R8G8B8A8,
+            width: 1,
+            height: 1,
+        });
+        let mesh = document.meshes().next().unwrap();
+        let primitive = mesh.primitives().next().unwrap();
+        let material = extract_gltf_material(&document, &primitive, &images);
+        for texture in [
+            material.base_color_texture,
+            material.normal_texture,
+            material.emissive_texture,
+        ] {
+            assert_eq!(texture.unwrap().data.as_slice(), images[1].pixels);
+        }
+        for texture in [
+            material.metallic_roughness_texture,
+            material.occlusion_texture,
+        ] {
+            assert_eq!(texture.unwrap().data.as_slice(), images[0].pixels);
+        }
+    }
+
+    #[cfg(feature = "gltf")]
+    #[test]
+    fn gltf_material_accepts_a_missing_image_source() {
+        let mut json = textured_gltf_document().into_json();
+        // This is gltf-json's absent-source sentinel under allow_empty_texture.
+        // Construct it directly so this test also runs without that feature.
+        json.textures[0].source = gltf::json::Index::new(u32::MAX);
+        let document = gltf::Document::from_json_without_validation(json);
+        let mesh = document.meshes().next().unwrap();
+        let primitive = mesh.primitives().next().unwrap();
+        let images = [gltf::image::Data {
+            pixels: vec![255, 0, 0, 255],
+            format: gltf::image::Format::R8G8B8A8,
+            width: 1,
+            height: 1,
+        }];
+        let material = extract_gltf_material(&document, &primitive, &images);
+        assert!(material.base_color_texture.is_none());
+        assert!(material.normal_texture.is_none());
+        assert!(material.emissive_texture.is_none());
+        assert_eq!(
+            material.metallic_roughness_texture.unwrap().data.as_slice(),
+            images[0].pixels
+        );
+        assert!(material.occlusion_texture.is_some());
     }
 
     #[cfg(feature = "obj")]

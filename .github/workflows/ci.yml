@@ -79,10 +79,16 @@ jobs:
       - name: Build & test renderer-independent crates (all features)
         run: cargo test -p rustial-engine -p rustial-geo -p rustial-renderer-wgpu --all-features -j 1 -- --test-threads=1
 
+      - name: Test glTF optional texture-source feature
+        run: cargo test -p rustial-engine --features gltf,gltf/allow_empty_texture --lib models::loader::tests -j 1
+
       - name: Build & test Bevy + wgpu column (facade + examples)
         run: |
           cargo test -p rustial --no-default-features --features bevy-renderer,wgpu-renderer,geojson,geopackage,shapefile,style-json,disk-cache,terrain-rgb,gltf,obj -j 1 -- --test-threads=1
           cargo test -p rustial-examples --no-default-features --features bevy-examples,wgpu-examples -j 1 -- --test-threads=1
+
+      - name: Test Bevy renderer and host integration
+        run: cargo test -p rustial-renderer-bevy --lib --test host_api --test plugin_startup -j 1 -- --test-threads=1
 
       - name: Build & test scena + wgpu column (facade + examples)
         run: |
@@ -90,7 +96,7 @@ jobs:
           cargo test -p rustial-examples --no-default-features --features scena-examples,wgpu-examples -j 1 -- --test-threads=1
 
   # -------------------------------------------------------------------
-  # GPU render gate (REQUIRED) — headless WGPU rendering under lavapipe
+  # GPU render gate (REQUIRED) — headless WGPU and Bevy under lavapipe
   #
   # Installs Mesa's lavapipe (a software Vulkan device) so the headless
   # WGPU render tests actually execute in CI instead of skipping on the
@@ -117,10 +123,10 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 
-      - name: Install Mesa Vulkan drivers (lavapipe)
+      - name: Install GPU and Bevy native dependencies (lavapipe)
         run: |
           sudo apt-get update
-          sudo apt-get install -y mesa-vulkan-drivers libvulkan1 vulkan-tools
+          sudo apt-get install -y mesa-vulkan-drivers libvulkan1 vulkan-tools libasound2-dev libudev-dev
 
       - name: Cache cargo registry & build
         uses: actions/cache@v4
@@ -137,6 +143,9 @@ jobs:
       # (enforced by RUSTIAL_REQUIRE_GPU) and pass.
       - name: Run required headless render tests
         run: cargo test -p rustial-renderer-wgpu --test headless_render -- --nocapture
+
+      - name: Run required Bevy headless render tests
+        run: cargo test -p rustial-renderer-bevy --test parity_test -j 1 -- --test-threads=1 --nocapture
 
   # -------------------------------------------------------------------
   # GPU parity / quarantine (NON-BLOCKING, software renderer)

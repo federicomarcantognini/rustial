@@ -6,7 +6,7 @@
 // foundation for the cross-comparison test (task 5) which will compare
 // WGPU and Bevy output pixel-by-pixel.
 //
-// Requires a GPU adapter -- the test is skipped if none is available.
+// Requires a GPU adapter. RUSTIAL_REQUIRE_GPU makes missing readback a failure.
 // ---------------------------------------------------------------------------
 
 use bevy::app::{App, AppExit};
@@ -14,7 +14,6 @@ use bevy::asset::{Assets, RenderAssetUsages};
 use bevy::image::Image;
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat, TextureUsages};
-use bevy::render::settings::{RenderCreation, WgpuSettings};
 use bevy::render::RenderPlugin;
 use rustial_engine as rustial_math;
 use rustial_engine::{
@@ -351,10 +350,8 @@ fn build_headless_app(state: MapState) -> App {
                 ..default()
             })
             .set(RenderPlugin {
-                render_creation: RenderCreation::Automatic(Box::new(WgpuSettings {
-                    backends: Some(bevy::render::settings::Backends::all()),
-                    ..default()
-                })),
+                // A fixed capture frame must not race cold shader compilation.
+                synchronous_pipeline_compilation: true,
                 ..default()
             })
             .set(bevy::image::ImagePlugin::default()),
@@ -417,7 +414,17 @@ fn render_headless_pixels(state: MapState) -> Option<Vec<u8>> {
             }
         }
     }
+    require_gpu_readback(&latest);
     latest
+}
+
+fn require_gpu_readback(pixels: &Option<Vec<u8>>) {
+    let required = std::env::var("RUSTIAL_REQUIRE_GPU")
+        .is_ok_and(|value| matches!(value.to_ascii_lowercase().as_str(), "1" | "true" | "yes"));
+    assert!(
+        !required || pixels.is_some(),
+        "RUSTIAL_REQUIRE_GPU: Bevy headless GPU readback did not complete"
+    );
 }
 
 #[test]
@@ -483,10 +490,7 @@ fn stationary_terrain_frames_are_stable() {
 #[test]
 fn bevy_headless_produces_non_trivial_output() {
     let _guard = GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let Some((state, visible_tiles)) = build_canonical_scene() else {
-        eprintln!("Skipping Bevy parity test: could not build canonical scene");
-        return;
-    };
+    let (state, visible_tiles) = build_canonical_scene().expect("canonical terrain scene");
     let terrain_meshes = state.terrain_meshes().to_vec();
 
     let mut app = build_headless_app(state);
@@ -504,6 +508,7 @@ fn bevy_headless_produces_non_trivial_output() {
         }
     }
 
+    require_gpu_readback(&latest);
     let pixels = match latest {
         Some(p) => p,
         None => {

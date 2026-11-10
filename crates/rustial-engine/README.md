@@ -8,6 +8,25 @@ all renderer backends.
 
 See the workspace README for project-level usage and release notes.
 
+## Bounds fitting and model loading
+
+`MapState::try_fit_bounds` fits Web Mercator and equirectangular bounds using
+the camera's actual perspective or orthographic frustum. It accounts for the
+requested (or retained) bearing and pitch and places the projected bounds center
+in the center of the padded viewport. `Contain` keeps every bounds corner
+visible; `Cover` keeps the padded viewport's ground footprint inside the bounds.
+The maximum-zoom cap takes precedence over `Cover`. Negative or excessive
+padding, a required ground intersection outside the camera frustum, a zero-area
+`Cover`, and experimental nonplanar projections return an error without changing
+the camera.
+
+The optional `gltf` loader resolves material textures through the validated
+document's image IDs. It does not force the dependency's `allow_empty_texture`
+feature, which changes `Texture::source()` incompatibly with Bevy's glTF loader.
+The loader also handles missing image IDs when a consumer enables that feature.
+Material tests run both with and without it; no feature-dependent API adapter
+is needed.
+
 ## Frame-budget contract
 
 `MapState` exposes a core-engine frame-budget policy through
