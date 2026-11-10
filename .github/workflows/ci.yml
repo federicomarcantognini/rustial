@@ -63,6 +63,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - uses: ./.github/actions/setup-linux
+        if: runner.os == 'Linux'
+
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 
@@ -114,7 +117,6 @@ jobs:
     runs-on: ubuntu-latest
     env:
       WGPU_BACKEND: vulkan
-      VK_ICD_FILENAMES: /usr/share/vulkan/icd.d/lvp_icd.x86_64.json
       WGPU_POWER_PREFERENCE: low
       RUSTIAL_REQUIRE_GPU: "1"
     steps:
@@ -123,10 +125,9 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 
-      - name: Install GPU and Bevy native dependencies (lavapipe)
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y mesa-vulkan-drivers libvulkan1 vulkan-tools libasound2-dev libudev-dev
+      - uses: ./.github/actions/setup-linux
+        with:
+          lavapipe: "true"
 
       - name: Cache cargo registry & build
         uses: actions/cache@v4
@@ -160,7 +161,6 @@ jobs:
     continue-on-error: true
     env:
       WGPU_BACKEND: vulkan
-      VK_ICD_FILENAMES: /usr/share/vulkan/icd.d/lvp_icd.x86_64.json
       WGPU_POWER_PREFERENCE: low
       RUSTIAL_REQUIRE_GPU: "1"
     steps:
@@ -169,10 +169,9 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 
-      - name: Install Mesa Vulkan drivers (lavapipe)
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y mesa-vulkan-drivers libvulkan1 vulkan-tools
+      - uses: ./.github/actions/setup-linux
+        with:
+          lavapipe: "true"
 
       - name: Cache cargo registry & build
         uses: actions/cache@v4
@@ -198,6 +197,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-linux
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
@@ -242,6 +242,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-linux
       - uses: dtolnay/rust-toolchain@stable
       - name: Cache
         uses: actions/cache@v4
@@ -271,6 +272,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-linux
       - uses: dtolnay/rust-toolchain@1.95.0
       - name: Cache
         uses: actions/cache@v4
@@ -310,8 +312,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: wasm32-unknown-unknown
+      - name: Install WASM target for the repository toolchain
+        run: rustup target add wasm32-unknown-unknown
       - name: Cache
         uses: actions/cache@v4
         with:
@@ -331,6 +333,8 @@ jobs:
   bench:
     name: Benchmarks
     runs-on: ubuntu-latest
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target
     steps:
       - uses: actions/checkout@v4
 
@@ -347,28 +351,41 @@ jobs:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-            target
-          key: bench-${{ hashFiles('**/Cargo.toml') }}
-
-      # Restore criterion baseline from previous runs for comparison.
-      - name: Restore benchmark baseline
-        uses: actions/cache@v4
-        with:
-          path: target/criterion
-          key: criterion-baseline-${{ github.ref_name }}
-          restore-keys: |
-            criterion-baseline-master
+            target/release
+          key: bench-build-${{ hashFiles('**/Cargo.toml') }}
 
       - name: Compile benchmarks (engine)
-        run: cargo bench -p rustial-engine --no-run
+        run: cargo bench -p rustial-engine --bench '*' --no-run
 
       - name: Smoke-test engine benchmarks
-        run: cargo bench -p rustial-engine -- --test
+        run: cargo bench -p rustial-engine --bench '*' -- --test
 
-      - name: Save benchmark baseline
-        if: github.event_name == 'push' && github.ref == 'refs/heads/master'
-        run: cargo bench -p rustial-engine -- --save-baseline ci-master
+      # Measure the exact PR base on the same runner, not a stale branch cache.
+      - name: Measure PR base benchmark baseline
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          git fetch --depth 1 origin "$BASE_SHA"
+          git worktree add --detach "$RUNNER_TEMP/rustial-bench-base" "$BASE_SHA"
+          cargo bench --manifest-path "$RUNNER_TEMP/rustial-bench-base/Cargo.toml" -p rustial-engine --bench '*' -- --save-baseline ci-base
+          if ! find "$CARGO_TARGET_DIR/criterion" -path '*/ci-base/estimates.json' -print -quit | grep -q .; then
+            echo "::error::PR base produced no Criterion measurements"
+            exit 1
+          fi
 
       - name: Compare benchmarks against baseline
         if: github.event_name == 'pull_request'
-        run: cargo bench -p rustial-engine -- --baseline ci-master --noise-threshold 0.10
+        # New cases have no historical measurement; existing cases still compare.
+        run: cargo bench -p rustial-engine --bench '*' -- --baseline-lenient ci-base --noise-threshold 0.10
+
+      - name: Measure branch benchmarks
+        if: github.event_name == 'push'
+        run: cargo bench -p rustial-engine --bench '*'
+
+      - name: Remove benchmark base worktree
+        if: always() && github.event_name == 'pull_request'
+        run: |
+          if [[ -d "$RUNNER_TEMP/rustial-bench-base" ]]; then
+            git worktree remove "$RUNNER_TEMP/rustial-bench-base"
+          fi

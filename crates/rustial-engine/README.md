@@ -27,6 +27,11 @@ The loader also handles missing image IDs when a consumer enables that feature.
 Material tests run both with and without it; no feature-dependent API adapter
 is needed.
 
+The optional `geopackage` importer uses `rusqlite` 0.41 with bundled SQLite
+3.54 or newer. A runtime-version regression test prevents reintroducing the
+older SQLite bundles affected by
+[RUSTSEC-2026-0459](https://rustsec.org/advisories/RUSTSEC-2026-0459).
+
 ## Frame-budget contract
 
 `MapState` exposes a core-engine frame-budget policy through

@@ -38,8 +38,27 @@ wgpu = "29.0.3"
 bytemuck = { version = "1", features = ["derive"] }
 scena = "1.7"
 
-# Bevy
-bevy = { version = "0.19", features = ["bevy_ui", "serialize"] }
+# Keep Bevy's 2D/UI/audio/3D capabilities, using its native Zstd decoder.
+# The 0.19 `3d`/`3d_api` bundles force the unpatched ruzstd dependency, so
+# select the equivalent 3D capabilities explicitly instead.
+bevy = { version = "0.19", default-features = false, features = [
+    "2d",
+    "ui",
+    "audio",
+    "bevy_light",
+    "bevy_mikktspace",
+    "ktx2",
+    "morph_animation",
+    "morph",
+    "smaa_luts",
+    "tonemapping_luts",
+    "bevy_anti_alias",
+    "bevy_gltf",
+    "bevy_pbr",
+    "gltf_animation",
+    "zstd_c",
+    "serialize",
+] }
 # Logging
 log = "0.4"
 env_logger = "0.11"
@@ -66,4 +85,3 @@ codegen-units = 1
 
 [patch.crates-io]
 bevy_reflect = { path = "patches/bevy_reflect" }
-

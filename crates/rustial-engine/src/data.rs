@@ -304,7 +304,7 @@ enum DatasetInner {
     #[cfg(feature = "geopackage")]
     GeoPackage(GeoPackageDataset),
     #[cfg(any(feature = "geojson", feature = "shapefile"))]
-    Memory(MemoryDataset),
+    Memory(Box<MemoryDataset>),
 }
 
 #[cfg(any(feature = "geojson", feature = "shapefile"))]
@@ -366,7 +366,7 @@ fn memory_dataset(
         path: path.to_path_buf(),
         format,
         layers: vec![layer.clone()],
-        inner: DatasetInner::Memory(MemoryDataset { layer, features }),
+        inner: DatasetInner::Memory(Box::new(MemoryDataset { layer, features })),
     }
 }
 

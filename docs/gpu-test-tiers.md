@@ -26,6 +26,12 @@ synchronously so capture does not race cold shader compilation, and respects
 `WGPU_BACKEND` rather than overriding CI's lavapipe selection. Renderer unit,
 host-API, and plugin-startup tests also run directly in the platform matrix.
 
+Linux jobs share `.github/actions/setup-linux`, which installs the ALSA and
+udev development packages required by Bevy. GPU jobs also install Mesa,
+discover its installed lavapipe ICD manifest instead of assuming an
+architecture-specific filename, and verify it with `vulkaninfo --summary`
+before running tests. `VK_DRIVER_FILES` pins both renderers to that device.
+
 ## Tiers
 
 | Tier | Meaning | Mechanism | CI job |
