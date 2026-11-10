@@ -269,4 +269,3 @@ pub struct ResolvedTransitions {
     /// Resolved base height.
     pub base: f32,
 }
-

@@ -1,0 +1,38 @@
+name: Set up Linux renderer dependencies
+description: Install Bevy native dependencies and optionally validate Mesa lavapipe.
+
+inputs:
+  lavapipe:
+    description: Install and select the software Vulkan device.
+    required: false
+    default: "false"
+
+runs:
+  using: composite
+  steps:
+    - name: Install Bevy native dependencies
+      shell: bash
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y \
+          g++ pkg-config libx11-dev libasound2-dev libudev-dev \
+          libxkbcommon-x11-0 libwayland-dev libxkbcommon-dev
+        pkg-config --modversion alsa libudev x11 wayland-client xkbcommon
+
+    - name: Install and validate lavapipe
+      if: inputs.lavapipe == 'true'
+      shell: bash
+      run: |
+        sudo apt-get install -y mesa-vulkan-drivers libvulkan1 vulkan-tools
+        # Mesa's ICD filename varies across distributions and architectures.
+        drivers=(/usr/share/vulkan/icd.d/lvp_icd*.json)
+        if [[ ${#drivers[@]} -ne 1 || ! -f "${drivers[0]}" ]]; then
+          echo "::error::Expected exactly one installed lavapipe ICD manifest"
+          exit 1
+        fi
+        export VK_DRIVER_FILES="${drivers[0]}"
+        export XDG_RUNTIME_DIR="$RUNNER_TEMP/rustial-xdg"
+        install -d -m 700 "$XDG_RUNTIME_DIR"
+        printf 'VK_DRIVER_FILES=%s\nXDG_RUNTIME_DIR=%s\n' \
+          "$VK_DRIVER_FILES" "$XDG_RUNTIME_DIR" >> "$GITHUB_ENV"
+        vulkaninfo --summary

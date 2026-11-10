@@ -23,14 +23,14 @@ mod weather;
 mod tests;
 
 pub use document::{MapStyle, StyleDocument};
+pub use error::{StyleError, StyleLayerId, StyleSourceId};
+pub use eval::{StyleEvalContext, StyleEvalContextFull, StyleProjection};
+pub use fog::{atmospheric_clear_color, compute_fog, theme_darkness, ComputedFog, FogConfig};
 pub use layers::{
     circle_style_with_state, feature_matches_filter, fill_extrusion_style_with_state,
     fill_style_with_state, heatmap_style_with_state, line_style_with_state,
     symbol_style_with_state, vector_style_with_state,
 };
-pub use error::{StyleError, StyleLayerId, StyleSourceId};
-pub use eval::{StyleEvalContext, StyleEvalContextFull, StyleProjection};
-pub use fog::{atmospheric_clear_color, compute_fog, theme_darkness, ComputedFog, FogConfig};
 pub use layers::{
     BackgroundStyleLayer, CircleStyleLayer, FillExtrusionStyleLayer, FillStyleLayer,
     HeatmapStyleLayer, HillshadeStyleLayer, LayerSlot, LineStyleLayer, ModelStyleLayer,

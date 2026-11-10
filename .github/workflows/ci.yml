@@ -9,6 +9,11 @@ on:
 env:
   CARGO_TERM_COLOR: always
   RUST_BACKTRACE: 1
+  # Full renderer/example graphs must fit hosted-runner disks. Keep assertions,
+  # but omit debug symbols and incremental state; cache them separately below.
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+  CARGO_INCREMENTAL: "0"
 
 jobs:
   # -------------------------------------------------------------------
@@ -63,6 +68,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - uses: ./.github/actions/setup-linux
+        if: runner.os == 'Linux'
+
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 
@@ -73,24 +81,37 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.toml') }}
-          restore-keys: ${{ runner.os }}-cargo-
+          key: no-debug-${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.toml') }}
+          restore-keys: no-debug-${{ runner.os }}-cargo-
 
       - name: Build & test renderer-independent crates (all features)
         run: cargo test -p rustial-engine -p rustial-geo -p rustial-renderer-wgpu --all-features -j 1 -- --test-threads=1
+
+      - name: Test glTF optional texture-source feature
+        run: cargo test -p rustial-engine --features gltf,gltf/allow_empty_texture --lib models::loader::tests -j 1
 
       - name: Build & test Bevy + wgpu column (facade + examples)
         run: |
           cargo test -p rustial --no-default-features --features bevy-renderer,wgpu-renderer,geojson,geopackage,shapefile,style-json,disk-cache,terrain-rgb,gltf,obj -j 1 -- --test-threads=1
           cargo test -p rustial-examples --no-default-features --features bevy-examples,wgpu-examples -j 1 -- --test-threads=1
 
+      - name: Test Bevy renderer and host integration
+        run: cargo test -p rustial-renderer-bevy --lib --test host_api --test plugin_startup -j 1 -- --test-threads=1
+
       - name: Build & test scena + wgpu column (facade + examples)
         run: |
           cargo test -p rustial --no-default-features --features scena-renderer,wgpu-renderer,geojson,geopackage,shapefile,style-json,disk-cache,terrain-rgb,gltf,obj -j 1 -- --test-threads=1
           cargo test -p rustial-examples --no-default-features --features scena-examples,wgpu-examples -j 1 -- --test-threads=1
 
+      - name: Report Linux build storage
+        if: always() && runner.os == 'Linux'
+        shell: bash
+        run: |
+          df -h .
+          if [[ -d target ]]; then du -sh target; fi
+
   # -------------------------------------------------------------------
-  # GPU render gate (REQUIRED) — headless WGPU rendering under lavapipe
+  # GPU render gate (REQUIRED) — headless WGPU and Bevy under lavapipe
   #
   # Installs Mesa's lavapipe (a software Vulkan device) so the headless
   # WGPU render tests actually execute in CI instead of skipping on the
@@ -108,7 +129,6 @@ jobs:
     runs-on: ubuntu-latest
     env:
       WGPU_BACKEND: vulkan
-      VK_ICD_FILENAMES: /usr/share/vulkan/icd.d/lvp_icd.x86_64.json
       WGPU_POWER_PREFERENCE: low
       RUSTIAL_REQUIRE_GPU: "1"
     steps:
@@ -117,10 +137,9 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 
-      - name: Install Mesa Vulkan drivers (lavapipe)
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y mesa-vulkan-drivers libvulkan1 vulkan-tools
+      - uses: ./.github/actions/setup-linux
+        with:
+          lavapipe: "true"
 
       - name: Cache cargo registry & build
         uses: actions/cache@v4
@@ -129,14 +148,17 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: gpu-render-${{ hashFiles('**/Cargo.toml') }}
-          restore-keys: gpu-render-
+          key: no-debug-gpu-render-${{ hashFiles('**/Cargo.toml') }}
+          restore-keys: no-debug-gpu-render-
 
       # Required tier: `#[ignore]`d (flaky-with-owner) tests are skipped;
       # every other headless render test must obtain the lavapipe adapter
       # (enforced by RUSTIAL_REQUIRE_GPU) and pass.
       - name: Run required headless render tests
         run: cargo test -p rustial-renderer-wgpu --test headless_render -- --nocapture
+
+      - name: Run required Bevy headless render tests
+        run: cargo test -p rustial-renderer-bevy --test parity_test -j 1 -- --test-threads=1 --nocapture
 
   # -------------------------------------------------------------------
   # GPU parity / quarantine (NON-BLOCKING, software renderer)
@@ -151,7 +173,6 @@ jobs:
     continue-on-error: true
     env:
       WGPU_BACKEND: vulkan
-      VK_ICD_FILENAMES: /usr/share/vulkan/icd.d/lvp_icd.x86_64.json
       WGPU_POWER_PREFERENCE: low
       RUSTIAL_REQUIRE_GPU: "1"
     steps:
@@ -160,10 +181,9 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 
-      - name: Install Mesa Vulkan drivers (lavapipe)
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y mesa-vulkan-drivers libvulkan1 vulkan-tools
+      - uses: ./.github/actions/setup-linux
+        with:
+          lavapipe: "true"
 
       - name: Cache cargo registry & build
         uses: actions/cache@v4
@@ -172,8 +192,8 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: gpu-parity-${{ hashFiles('**/Cargo.toml') }}
-          restore-keys: gpu-parity-
+          key: no-debug-gpu-parity-${{ hashFiles('**/Cargo.toml') }}
+          restore-keys: no-debug-gpu-parity-
 
       - name: Run cross-parity tests (Vulkan / lavapipe)
         run: cargo test --package rustial --features cross-parity -- --nocapture
@@ -189,6 +209,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-linux
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
@@ -199,7 +220,7 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: clippy-${{ hashFiles('**/Cargo.toml') }}
+          key: no-debug-clippy-${{ hashFiles('**/Cargo.toml') }}
       # Renderer-disjoint columns (see the Test job note on scena/Bevy glam).
       - name: Clippy — renderer-independent core (all features)
         run: cargo clippy -p rustial-engine -p rustial-geo -p rustial-renderer-wgpu --all-features --all-targets -- -D warnings
@@ -233,6 +254,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-linux
       - uses: dtolnay/rust-toolchain@stable
       - name: Cache
         uses: actions/cache@v4
@@ -241,7 +263,7 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: doc-${{ hashFiles('**/Cargo.toml') }}
+          key: no-debug-doc-${{ hashFiles('**/Cargo.toml') }}
       # Renderer-disjoint columns (see the Test job note on scena/Bevy glam).
       - name: Doc — renderer-independent core (all features)
         run: cargo doc -p rustial-engine -p rustial-geo -p rustial-renderer-wgpu --no-deps --all-features
@@ -262,6 +284,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-linux
       - uses: dtolnay/rust-toolchain@1.95.0
       - name: Cache
         uses: actions/cache@v4
@@ -270,7 +293,7 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: msrv-${{ hashFiles('**/Cargo.toml') }}
+          key: no-debug-msrv-${{ hashFiles('**/Cargo.toml') }}
       # Renderer-disjoint columns (see the Test job note on scena/Bevy glam).
       - name: MSRV check — renderer-independent core (all features)
         run: cargo +1.95.0 check -p rustial-engine -p rustial-geo -p rustial-renderer-wgpu --all-features
@@ -301,8 +324,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: wasm32-unknown-unknown
+      - name: Install WASM target for the repository toolchain
+        run: rustup target add wasm32-unknown-unknown
       - name: Cache
         uses: actions/cache@v4
         with:
@@ -310,7 +333,7 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: wasm-${{ hashFiles('**/Cargo.toml') }}
+          key: no-debug-wasm-${{ hashFiles('**/Cargo.toml') }}
       - name: Build WGPU renderer for WASM
         run: cargo build --target wasm32-unknown-unknown -p rustial-renderer-wgpu
       - name: Build facade crate for WASM (wgpu-renderer, no disk-cache)
@@ -322,6 +345,8 @@ jobs:
   bench:
     name: Benchmarks
     runs-on: ubuntu-latest
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target
     steps:
       - uses: actions/checkout@v4
 
@@ -338,28 +363,41 @@ jobs:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-            target
-          key: bench-${{ hashFiles('**/Cargo.toml') }}
-
-      # Restore criterion baseline from previous runs for comparison.
-      - name: Restore benchmark baseline
-        uses: actions/cache@v4
-        with:
-          path: target/criterion
-          key: criterion-baseline-${{ github.ref_name }}
-          restore-keys: |
-            criterion-baseline-master
+            target/release
+          key: bench-build-${{ hashFiles('**/Cargo.toml') }}
 
       - name: Compile benchmarks (engine)
-        run: cargo bench -p rustial-engine --no-run
+        run: cargo bench -p rustial-engine --bench '*' --no-run
 
       - name: Smoke-test engine benchmarks
-        run: cargo bench -p rustial-engine -- --test
+        run: cargo bench -p rustial-engine --bench '*' -- --test
 
-      - name: Save benchmark baseline
-        if: github.event_name == 'push' && github.ref == 'refs/heads/master'
-        run: cargo bench -p rustial-engine -- --save-baseline ci-master
+      # Measure the exact PR base on the same runner, not a stale branch cache.
+      - name: Measure PR base benchmark baseline
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          git fetch --depth 1 origin "$BASE_SHA"
+          git worktree add --detach "$RUNNER_TEMP/rustial-bench-base" "$BASE_SHA"
+          cargo bench --manifest-path "$RUNNER_TEMP/rustial-bench-base/Cargo.toml" -p rustial-engine --bench '*' -- --save-baseline ci-base
+          if ! find "$CARGO_TARGET_DIR/criterion" -path '*/ci-base/estimates.json' -print -quit | grep -q .; then
+            echo "::error::PR base produced no Criterion measurements"
+            exit 1
+          fi
 
       - name: Compare benchmarks against baseline
         if: github.event_name == 'pull_request'
-        run: cargo bench -p rustial-engine -- --baseline ci-master --noise-threshold 0.10
+        # New cases have no historical measurement; existing cases still compare.
+        run: cargo bench -p rustial-engine --bench '*' -- --baseline-lenient ci-base --noise-threshold 0.10
+
+      - name: Measure branch benchmarks
+        if: github.event_name == 'push'
+        run: cargo bench -p rustial-engine --bench '*'
+
+      - name: Remove benchmark base worktree
+        if: always() && github.event_name == 'pull_request'
+        run: |
+          if [[ -d "$RUNNER_TEMP/rustial-bench-base" ]]; then
+            git worktree remove "$RUNNER_TEMP/rustial-bench-base"
+          fi

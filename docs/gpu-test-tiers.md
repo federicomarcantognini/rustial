@@ -20,6 +20,20 @@ failed device request becomes a **hard test failure** instead of a silent skip.
 - **Local development** leaves it unset, so contributors without a usable GPU
   still get graceful skips.
 
+The Bevy renderer's `parity_test` suite uses the same switch: unavailable pixel
+readback fails the required gate. Its harness compiles render pipelines
+synchronously so capture does not race cold shader compilation, and respects
+`WGPU_BACKEND` rather than overriding CI's lavapipe selection. Renderer unit,
+host-API, and plugin-startup tests also run directly in the platform matrix.
+
+Linux jobs share `.github/actions/setup-linux`, which installs and verifies
+Bevy's ALSA, udev, X11, Wayland, and keyboard development dependencies.
+Standalone renderer builds need the Wayland headers even when a combined host
+feature graph happens to use dynamic loading. GPU jobs also install Mesa,
+discover its installed lavapipe ICD manifest instead of assuming an
+architecture-specific filename, and verify it with `vulkaninfo --summary`
+before running tests. `VK_DRIVER_FILES` pins both renderers to that device.
+
 ## Tiers
 
 | Tier | Meaning | Mechanism | CI job |
@@ -38,6 +52,8 @@ failure mode this scheme removes.
   equirectangular/orthographic projections, retained-buffer updates, and the
   visualization overlays (grid scalar/extrusion, instanced columns, point
   cloud).
+- **required** — all Bevy `parity_test` cases: raster/terrain readback,
+  stationary terrain stability, and grid-scalar/point-cloud rendering and updates.
 - **flaky-with-owner** (renderer team):
   - `fog_color_override_affects_clear_color`
   - `fog_density_override_changes_output`
@@ -65,6 +81,7 @@ failure mode this scheme removes.
 ```bash
 # Required tier (as CI runs it):
 RUSTIAL_REQUIRE_GPU=1 cargo test -p rustial-renderer-wgpu --test headless_render
+RUSTIAL_REQUIRE_GPU=1 cargo test -p rustial-renderer-bevy --test parity_test -- --test-threads=1
 
 # Flaky-with-owner tier:
 RUSTIAL_REQUIRE_GPU=1 cargo test -p rustial-renderer-wgpu --test headless_render -- --ignored

@@ -817,11 +817,7 @@ impl MapState {
 
     /// Insert or update a named background layer without rebuilding the
     /// rest of the layer stack.
-    pub fn set_background_layer_color(
-        &mut self,
-        name: impl Into<String>,
-        color: [f32; 4],
-    ) {
+    pub fn set_background_layer_color(&mut self, name: impl Into<String>, color: [f32; 4]) {
         use crate::layers::BackgroundLayer;
 
         let name = name.into();
@@ -834,12 +830,14 @@ impl MapState {
                 }
             }
             let _ = self.layers.remove(index);
-            self.layers.insert(index, Box::new(BackgroundLayer::new(name, color)));
+            self.layers
+                .insert(index, Box::new(BackgroundLayer::new(name, color)));
             self.touch_layers();
             return;
         }
 
-        self.layers.insert(0, Box::new(BackgroundLayer::new(name, color)));
+        self.layers
+            .insert(0, Box::new(BackgroundLayer::new(name, color)));
         self.touch_layers();
     }
 
@@ -1089,16 +1087,19 @@ impl MapState {
         edits: &[crate::layers::VectorFeatureEdit],
     ) -> Result<crate::layers::VectorFeatureEditSummary, crate::layers::VectorFeatureEditError>
     {
-        let index = self
-            .layers
-            .index_of(layer_name)
-            .ok_or_else(|| crate::layers::VectorFeatureEditError::NotFound {
+        let index = self.layers.index_of(layer_name).ok_or_else(|| {
+            crate::layers::VectorFeatureEditError::NotFound {
                 id: layer_name.to_owned(),
-            })?;
+            }
+        })?;
         let layer = self
             .layers
             .get_mut(index)
-            .and_then(|layer| layer.as_any_mut().downcast_mut::<crate::layers::VectorLayer>())
+            .and_then(|layer| {
+                layer
+                    .as_any_mut()
+                    .downcast_mut::<crate::layers::VectorLayer>()
+            })
             .ok_or_else(|| crate::layers::VectorFeatureEditError::NotFound {
                 id: layer_name.to_owned(),
             })?;
@@ -1129,19 +1130,20 @@ impl MapState {
                     layer_name: batch.layer_name.clone(),
                 });
             }
-            let index = self
-                .layers
-                .index_of(&batch.layer_name)
-                .ok_or_else(|| crate::layers::VectorFeatureEditError::LayerNotFound {
+            let index = self.layers.index_of(&batch.layer_name).ok_or_else(|| {
+                crate::layers::VectorFeatureEditError::LayerNotFound {
                     layer_name: batch.layer_name.clone(),
-                })?;
+                }
+            })?;
             let layer = self
                 .layers
                 .get(index)
                 .and_then(|layer| layer.as_any().downcast_ref::<crate::layers::VectorLayer>())
-                .ok_or_else(|| crate::layers::VectorFeatureEditError::LayerTypeMismatch {
-                    layer_name: batch.layer_name.clone(),
-                })?;
+                .ok_or_else(
+                    || crate::layers::VectorFeatureEditError::LayerTypeMismatch {
+                        layer_name: batch.layer_name.clone(),
+                    },
+                )?;
             prepared.push((
                 index,
                 batch.layer_name.clone(),
@@ -1161,10 +1163,17 @@ impl MapState {
             let layer = self
                 .layers
                 .get_mut(index)
-                .and_then(|layer| layer.as_any_mut().downcast_mut::<crate::layers::VectorLayer>())
+                .and_then(|layer| {
+                    layer
+                        .as_any_mut()
+                        .downcast_mut::<crate::layers::VectorLayer>()
+                })
                 .expect("transaction layer was validated as a vector layer");
             let summary = layer.commit_prepared_feature_edits(prepared_edits);
-            results.push(crate::layers::VectorEditBatchResult { layer_name, summary });
+            results.push(crate::layers::VectorEditBatchResult {
+                layer_name,
+                summary,
+            });
         }
         self.touch_layers();
         Ok(crate::layers::VectorEditTransactionResult {
@@ -1177,21 +1186,21 @@ impl MapState {
     pub fn snapshot_vector_layer(
         &self,
         layer_name: &str,
-    ) -> Result<crate::layers::VectorLayerSnapshot, crate::layers::VectorLayerSnapshotError>
-    {
-        let index = self
-            .layers
-            .index_of(layer_name)
-            .ok_or_else(|| crate::layers::VectorLayerSnapshotError::LayerNotFound {
+    ) -> Result<crate::layers::VectorLayerSnapshot, crate::layers::VectorLayerSnapshotError> {
+        let index = self.layers.index_of(layer_name).ok_or_else(|| {
+            crate::layers::VectorLayerSnapshotError::LayerNotFound {
                 layer_name: layer_name.to_owned(),
-            })?;
+            }
+        })?;
         let layer = self
             .layers
             .get(index)
             .and_then(|layer| layer.as_any().downcast_ref::<crate::layers::VectorLayer>())
-            .ok_or_else(|| crate::layers::VectorLayerSnapshotError::LayerTypeMismatch {
-                layer_name: layer_name.to_owned(),
-            })?;
+            .ok_or_else(
+                || crate::layers::VectorLayerSnapshotError::LayerTypeMismatch {
+                    layer_name: layer_name.to_owned(),
+                },
+            )?;
         Ok(layer.snapshot())
     }
 
@@ -1201,19 +1210,24 @@ impl MapState {
         layer_name: &str,
         snapshot: &crate::layers::VectorLayerSnapshot,
     ) -> Result<(), crate::layers::VectorLayerSnapshotError> {
-        let index = self
-            .layers
-            .index_of(layer_name)
-            .ok_or_else(|| crate::layers::VectorLayerSnapshotError::LayerNotFound {
+        let index = self.layers.index_of(layer_name).ok_or_else(|| {
+            crate::layers::VectorLayerSnapshotError::LayerNotFound {
                 layer_name: layer_name.to_owned(),
-            })?;
+            }
+        })?;
         let layer = self
             .layers
             .get_mut(index)
-            .and_then(|layer| layer.as_any_mut().downcast_mut::<crate::layers::VectorLayer>())
-            .ok_or_else(|| crate::layers::VectorLayerSnapshotError::LayerTypeMismatch {
-                layer_name: layer_name.to_owned(),
-            })?;
+            .and_then(|layer| {
+                layer
+                    .as_any_mut()
+                    .downcast_mut::<crate::layers::VectorLayer>()
+            })
+            .ok_or_else(
+                || crate::layers::VectorLayerSnapshotError::LayerTypeMismatch {
+                    layer_name: layer_name.to_owned(),
+                },
+            )?;
         layer.restore_snapshot(snapshot)?;
         self.touch_layers();
         Ok(())
@@ -1275,6 +1289,12 @@ impl MapState {
     #[inline]
     pub fn terrain(&self) -> &TerrainManager {
         &self.terrain
+    }
+
+    /// Mutable reference to the terrain manager.
+    #[inline]
+    pub fn terrain_mut(&mut self) -> &mut TerrainManager {
+        &mut self.terrain
     }
 
     /// Replace the terrain manager with a new configuration.
@@ -1901,5 +1921,4 @@ impl MapState {
         self.symbol_assets
             .rebuild_from_symbols(&self.placed_symbols);
     }
-
 }

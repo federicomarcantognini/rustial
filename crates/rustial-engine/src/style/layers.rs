@@ -1294,7 +1294,10 @@ fn apply_model_to_runtime(
     Ok(())
 }
 
-pub(crate) fn vector_style_from_vector_layer(layer: &VectorStyleLayer, ctx: StyleEvalContext) -> VectorStyle {
+pub(crate) fn vector_style_from_vector_layer(
+    layer: &VectorStyleLayer,
+    ctx: StyleEvalContext,
+) -> VectorStyle {
     let mut style = VectorStyle {
         render_mode: VectorRenderMode::Generic,
         fill_color: layer.fill_color.evaluate_with_context(ctx),
@@ -1315,7 +1318,10 @@ pub(crate) fn vector_style_from_vector_layer(layer: &VectorStyleLayer, ctx: Styl
     style
 }
 
-pub(crate) fn vector_style_from_fill_layer(layer: &FillStyleLayer, ctx: StyleEvalContext) -> VectorStyle {
+pub(crate) fn vector_style_from_fill_layer(
+    layer: &FillStyleLayer,
+    ctx: StyleEvalContext,
+) -> VectorStyle {
     let mut style = VectorStyle::fill(
         layer.fill_color.evaluate_with_context(ctx),
         layer.outline_color.evaluate_with_context(ctx),
@@ -1335,7 +1341,10 @@ pub(crate) fn vector_style_from_fill_layer(layer: &FillStyleLayer, ctx: StyleEva
     style
 }
 
-pub(crate) fn vector_style_from_line_layer(layer: &LineStyleLayer, ctx: StyleEvalContext) -> VectorStyle {
+pub(crate) fn vector_style_from_line_layer(
+    layer: &LineStyleLayer,
+    ctx: StyleEvalContext,
+) -> VectorStyle {
     let mut style = VectorStyle::line_styled(
         layer.color.evaluate_with_context(ctx),
         layer.width.evaluate_with_context(ctx),
@@ -1357,7 +1366,10 @@ pub(crate) fn vector_style_from_line_layer(layer: &LineStyleLayer, ctx: StyleEva
     style
 }
 
-pub(crate) fn vector_style_from_circle_layer(layer: &CircleStyleLayer, ctx: StyleEvalContext) -> VectorStyle {
+pub(crate) fn vector_style_from_circle_layer(
+    layer: &CircleStyleLayer,
+    ctx: StyleEvalContext,
+) -> VectorStyle {
     let mut style = VectorStyle::circle(
         layer.color.evaluate_with_context(ctx),
         layer.radius.evaluate_with_context(ctx),
@@ -1402,7 +1414,10 @@ pub(crate) fn vector_style_from_fill_extrusion_layer(
     )
 }
 
-pub(crate) fn vector_style_from_symbol_layer(layer: &SymbolStyleLayer, ctx: StyleEvalContext) -> VectorStyle {
+pub(crate) fn vector_style_from_symbol_layer(
+    layer: &SymbolStyleLayer,
+    ctx: StyleEvalContext,
+) -> VectorStyle {
     let mut style = VectorStyle::symbol(
         layer.color.evaluate_with_context(ctx),
         layer.halo_color.evaluate_with_context(ctx),
@@ -1728,7 +1743,11 @@ fn anchor_justification(anchor: SymbolAnchor) -> SymbolTextJustify {
     }
 }
 
-pub(crate) fn apply_shared_meta(layer: &mut dyn Layer, meta: &StyleLayerMeta, ctx: StyleEvalContext) {
+pub(crate) fn apply_shared_meta(
+    layer: &mut dyn Layer,
+    meta: &StyleLayerMeta,
+    ctx: StyleEvalContext,
+) {
     layer.set_visible(meta.visible_in_context(ctx));
     layer.set_opacity(meta.opacity.evaluate_with_context(ctx));
 }

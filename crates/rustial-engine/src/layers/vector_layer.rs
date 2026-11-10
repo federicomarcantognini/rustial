@@ -1329,9 +1329,8 @@ impl VectorLayer {
             });
         }
         for feature in &snapshot.features.features {
-            crate::geometry_validation::validate_feature(feature).map_err(|source| {
-                VectorLayerSnapshotError::InvalidGeometry { source }
-            })?;
+            crate::geometry_validation::validate_feature(feature)
+                .map_err(|source| VectorLayerSnapshotError::InvalidGeometry { source })?;
         }
         self.set_shared_features_with_provenance(
             Arc::clone(&snapshot.features),
@@ -1403,10 +1402,13 @@ impl VectorLayer {
             match edit {
                 VectorFeatureEdit::Insert { id, feature } => {
                     validate_id(id)?;
-                    crate::geometry_validation::validate_feature(feature).map_err(|source| {
-                        VectorFeatureEditError::InvalidGeometry { source }
-                    })?;
-                    if features.features.iter().any(|f| intrinsic_feature_id(f).as_deref() == Some(id)) {
+                    crate::geometry_validation::validate_feature(feature)
+                        .map_err(|source| VectorFeatureEditError::InvalidGeometry { source })?;
+                    if features
+                        .features
+                        .iter()
+                        .any(|f| intrinsic_feature_id(f).as_deref() == Some(id))
+                    {
                         return Err(VectorFeatureEditError::DuplicateId { id: id.clone() });
                     }
                     let mut feature = feature.clone();
@@ -1417,9 +1419,8 @@ impl VectorLayer {
                 }
                 VectorFeatureEdit::Update { id, feature } => {
                     validate_id(id)?;
-                    crate::geometry_validation::validate_feature(feature).map_err(|source| {
-                        VectorFeatureEditError::InvalidGeometry { source }
-                    })?;
+                    crate::geometry_validation::validate_feature(feature)
+                        .map_err(|source| VectorFeatureEditError::InvalidGeometry { source })?;
                     let index = feature_index(&features, id)?;
                     let mut feature = feature.clone();
                     set_feature_id(&mut feature, id);
@@ -3665,7 +3666,10 @@ mod tests {
     fn identified_feature(id: &str, geometry: Geometry) -> Feature {
         let mut properties = HashMap::new();
         properties.insert("id".to_owned(), PropertyValue::String(id.to_owned()));
-        Feature { geometry, properties }
+        Feature {
+            geometry,
+            properties,
+        }
     }
 
     #[test]
@@ -3682,9 +3686,12 @@ mod tests {
             .apply_feature_edits(&[
                 VectorFeatureEdit::Update {
                     id: "a".to_owned(),
-                    feature: identified_feature("ignored", Geometry::Point(Point {
-                        coord: GeoCoord::from_lat_lon(1.0, 1.0),
-                    })),
+                    feature: identified_feature(
+                        "ignored",
+                        Geometry::Point(Point {
+                            coord: GeoCoord::from_lat_lon(1.0, 1.0),
+                        }),
+                    ),
                 },
                 VectorFeatureEdit::Insert {
                     id: "b".to_owned(),
@@ -3713,9 +3720,7 @@ mod tests {
         );
         let generation = layer.data_generation();
         let result = layer.apply_feature_edits(&[
-            VectorFeatureEdit::Remove {
-                id: "a".to_owned(),
-            },
+            VectorFeatureEdit::Remove { id: "a".to_owned() },
             VectorFeatureEdit::Update {
                 id: "missing".to_owned(),
                 feature: identified_feature("missing", Geometry::Point(origin_point())),
@@ -3735,7 +3740,9 @@ mod tests {
             id: "a".to_owned(),
             feature: identified_feature(
                 "a",
-                Geometry::LineString(LineString { coords: vec![origin_point().coord] }),
+                Geometry::LineString(LineString {
+                    coords: vec![origin_point().coord],
+                }),
             ),
         }]);
         assert!(matches!(
@@ -3746,9 +3753,7 @@ mod tests {
         assert_eq!(layer.feature_count(), 1);
 
         let summary = layer
-            .apply_feature_edits(&[VectorFeatureEdit::Remove {
-                id: "a".to_owned(),
-            }])
+            .apply_feature_edits(&[VectorFeatureEdit::Remove { id: "a".to_owned() }])
             .expect("remove commits");
         assert_eq!(summary.removed, 1);
         assert_eq!(layer.feature_count(), 0);
@@ -3767,9 +3772,7 @@ mod tests {
         let initial_generation = layer.data_generation();
 
         layer
-            .apply_feature_edits(&[VectorFeatureEdit::Remove {
-                id: "a".to_owned(),
-            }])
+            .apply_feature_edits(&[VectorFeatureEdit::Remove { id: "a".to_owned() }])
             .expect("edit commits");
         let edited_generation = layer.data_generation();
         layer
@@ -5599,10 +5602,7 @@ mod tests {
         let states = HashMap::from([(FeatureStateId::new("network", "edge:1"), selected)]);
         let highlighted =
             layer.tessellate_with_feature_state(CameraProjection::WebMercator, 1.0, &states);
-        assert!(highlighted
-            .colors
-            .iter()
-            .any(|color| *color == selected_color));
+        assert!(highlighted.colors.contains(&selected_color));
     }
 
     #[test]

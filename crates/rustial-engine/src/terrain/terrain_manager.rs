@@ -1103,9 +1103,20 @@ impl TerrainManager {
         let max_z = self.last_desired_zoom.min(self.config.source_max_zoom);
         let mut z = max_z;
         loop {
-            let tile = rustial_math::geo_to_tile(coord, z).tile_id();
+            let tile_coord = rustial_math::geo_to_tile(coord, z);
+            let tile = tile_coord.tile_id();
             if let Some(grid) = self.cache.get(&tile) {
-                if let Some(elev) = grid.sample_geo(coord) {
+                let region = crate::terrain::mesh::elevation_region_in_texture_space(
+                    TileTextureRegion::FULL,
+                    grid.width,
+                    grid.height,
+                );
+                let horizontal = (tile_coord.x - tile.x as f64).clamp(0.0, 1.0);
+                let vertical = (tile_coord.y - tile.y as f64).clamp(0.0, 1.0);
+                if let Some(elev) = grid.sample(
+                    region.u_min as f64 + horizontal * (region.u_max - region.u_min) as f64,
+                    region.v_min as f64 + vertical * (region.v_max - region.v_min) as f64,
+                ) {
                     return Some(elev as f64 * self.config.vertical_exaggeration);
                 }
             }
@@ -1441,6 +1452,55 @@ mod tests {
         assert_eq!(merc[0].grid_resolution, eq[0].grid_resolution);
         assert!(merc[0].positions.is_empty());
         assert!(eq[0].positions.is_empty());
+    }
+
+    #[test]
+    fn elevation_query_matches_border_remapped_render_sampling() {
+        let tile = TileId::new(3, 4, 1);
+        let mut manager = TerrainManager::new(
+            TerrainConfig {
+                enabled: true,
+                vertical_exaggeration: 2.0,
+                ..TerrainConfig::default()
+            },
+            16,
+        );
+        let grid = ElevationGrid::from_data(
+            tile,
+            4,
+            4,
+            (0..16).map(|index| index as f32 * 10.0).collect(),
+        )
+        .expect("height ramp");
+        let expanded = expand_with_clamped_border(&grid);
+        manager.cache.insert(tile, Arc::new(expanded.clone()));
+        manager.last_desired_zoom = tile.zoom + 2;
+        let region = crate::terrain::mesh::elevation_region_in_texture_space(
+            TileTextureRegion::FULL,
+            expanded.width,
+            expanded.height,
+        );
+        for (horizontal, vertical) in [(0.25, 0.7), (0.02, 0.4), (0.9, 0.95)] {
+            let coord = rustial_math::tile_xy_to_geo(
+                tile.zoom,
+                tile.x as f64 + horizontal,
+                tile.y as f64 + vertical,
+            );
+            let expected = expanded
+                .sample(
+                    region.u_min as f64 + horizontal * (region.u_max - region.u_min) as f64,
+                    region.v_min as f64 + vertical * (region.v_max - region.v_min) as f64,
+                )
+                .expect("render sample") as f64
+                * 2.0;
+            let actual = manager
+                .elevation_at(&coord)
+                .expect("cached ancestor elevation");
+            assert!(
+                (actual - expected).abs() < 0.001,
+                "query={actual}, render={expected}"
+            );
+        }
     }
 
     #[test]

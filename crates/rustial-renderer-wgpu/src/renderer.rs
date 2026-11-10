@@ -623,6 +623,7 @@ impl MarkerPipeline {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn create_marker_pipeline(
     device: &wgpu::Device,
     surface_format: wgpu::TextureFormat,
@@ -3041,7 +3042,12 @@ impl WgpuMapRenderer {
         let mut uniform = ViewProjUniform::from_dmat4(&vp);
         uniform.fog_color = fog.fog_color;
         uniform.eye_pos = [eye.x as f32, eye.y as f32, eye.z as f32, 0.0];
-        uniform.fog_params = [fog.fog_start, fog.fog_end, fog.fog_density, fog.theme_darkness];
+        uniform.fog_params = [
+            fog.fog_start,
+            fog.fog_end,
+            fog.fog_density,
+            fog.theme_darkness,
+        ];
         if let Some(hillshade) = params.state.hillshade() {
             uniform.hillshade_highlight = hillshade.highlight_color;
             uniform.hillshade_shadow = hillshade.shadow_color;
@@ -4271,7 +4277,7 @@ impl WgpuMapRenderer {
                         pass.set_bind_group(0, &self.raster_particle_uniform_bg, &[]);
                         pass.set_bind_group(1, &self.raster_particle_velocity_bg, &[]);
                         pass.set_bind_group(2, &self.raster_particle_storage_rw_bg, &[]);
-                        let workgroups = (particle_count + 63) / 64;
+                        let workgroups = particle_count.div_ceil(64);
                         pass.dispatch_workgroups(workgroups, 1, 1);
                     }
 
@@ -6909,9 +6915,12 @@ fn build_unit_column_mesh() -> (Vec<ColumnVertex>, Vec<u32>) {
     (vertices, indices)
 }
 
+/// Vertices and triangle indices of one unit agent footprint mesh.
+type AgentMesh = (Vec<AgentVertex>, Vec<u32>);
+
 /// Fan-triangulate a convex unit footprint polygon (x = right, y =
 /// forward, nose at +y) into a flat, upward-facing mesh.
-fn build_unit_agent_polygon(points: &[[f32; 2]]) -> (Vec<AgentVertex>, Vec<u32>) {
+fn build_unit_agent_polygon(points: &[[f32; 2]]) -> AgentMesh {
     let vertices: Vec<AgentVertex> = points
         .iter()
         .map(|p| AgentVertex {
@@ -6928,7 +6937,7 @@ fn build_unit_agent_polygon(points: &[[f32; 2]]) -> (Vec<AgentVertex>, Vec<u32>)
     (vertices, indices)
 }
 
-fn build_unit_agent_circle(segments: u32) -> (Vec<AgentVertex>, Vec<u32>) {
+fn build_unit_agent_circle(segments: u32) -> AgentMesh {
     let mut vertices = vec![AgentVertex {
         position: [0.0, 0.0, 0.0],
         normal: [0.0, 0.0, 1.0],
@@ -6954,11 +6963,7 @@ fn build_unit_agent_circle(segments: u32) -> (Vec<AgentVertex>, Vec<u32>) {
 /// rendering: a "house" pentagon (nose at +y) for vehicles, a circle for
 /// pedestrians, and a thin diamond for cyclists. Mirrors the shapes used
 /// by the Bevy backend's `agent_sync::ensure_shared_agent_meshes`.
-fn build_unit_agent_meshes() -> (
-    (Vec<AgentVertex>, Vec<u32>),
-    (Vec<AgentVertex>, Vec<u32>),
-    (Vec<AgentVertex>, Vec<u32>),
-) {
+fn build_unit_agent_meshes() -> (AgentMesh, AgentMesh, AgentMesh) {
     let vehicle = build_unit_agent_polygon(&[
         [-0.5, -0.5],
         [0.5, -0.5],

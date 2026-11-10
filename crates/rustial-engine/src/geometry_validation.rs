@@ -44,10 +44,7 @@ pub enum GeometryValidationError {
     ZeroAreaRing { path: String },
     /// A ring has the wrong orientation for its role.
     #[error("{path}: expected {expected:?} winding")]
-    WrongWinding {
-        path: String,
-        expected: RingWinding,
-    },
+    WrongWinding { path: String, expected: RingWinding },
     /// Two non-adjacent edges of a ring intersect.
     #[error("{path}: ring self-intersects between edges {first_edge} and {second_edge}")]
     SelfIntersection {
@@ -66,7 +63,9 @@ pub enum GeometryValidationError {
     HolesIntersect { path: String },
     /// A feature has no geometry identity path.
     #[error("feature geometry is invalid: {source}")]
-    Feature { source: Box<GeometryValidationError> },
+    Feature {
+        source: Box<GeometryValidationError>,
+    },
 }
 
 /// Validate a feature's geometry.
@@ -86,10 +85,7 @@ pub fn validate_polygon(polygon: &Polygon) -> Result<(), GeometryValidationError
     validate_polygon_at(polygon, "polygon")
 }
 
-fn validate_geometry_at(
-    geometry: &Geometry,
-    path: &str,
-) -> Result<(), GeometryValidationError> {
+fn validate_geometry_at(geometry: &Geometry, path: &str) -> Result<(), GeometryValidationError> {
     match geometry {
         Geometry::Point(point) => validate_coord(&point.coord, &format!("{path}.point")),
         Geometry::LineString(line) => {
@@ -154,11 +150,12 @@ fn validate_geometry_at(
     }
 }
 
-fn validate_polygon_at(
-    polygon: &Polygon,
-    path: &str,
-) -> Result<(), GeometryValidationError> {
-    validate_ring(&polygon.exterior, RingWinding::CounterClockwise, &format!("{path}.exterior"))?;
+fn validate_polygon_at(polygon: &Polygon, path: &str) -> Result<(), GeometryValidationError> {
+    validate_ring(
+        &polygon.exterior,
+        RingWinding::CounterClockwise,
+        &format!("{path}.exterior"),
+    )?;
 
     for (index, hole) in polygon.interiors.iter().enumerate() {
         let hole_path = format!("{path}.interiors[{index}]");
@@ -322,7 +319,12 @@ mod tests {
 
     fn valid_polygon() -> Polygon {
         Polygon {
-            exterior: vec![coord(0.0, 0.0), coord(0.0, 2.0), coord(2.0, 2.0), coord(2.0, 0.0)],
+            exterior: vec![
+                coord(0.0, 0.0),
+                coord(0.0, 2.0),
+                coord(2.0, 2.0),
+                coord(2.0, 0.0),
+            ],
             interiors: vec![vec![
                 coord(0.5, 0.5),
                 coord(1.5, 0.5),
@@ -350,7 +352,12 @@ mod tests {
     #[test]
     fn rejects_self_intersection_and_outside_holes() {
         let bow_tie = Polygon {
-            exterior: vec![coord(0.0, 0.0), coord(2.0, 2.0), coord(0.0, 2.0), coord(2.0, 0.0)],
+            exterior: vec![
+                coord(0.0, 0.0),
+                coord(2.0, 2.0),
+                coord(0.0, 2.0),
+                coord(2.0, 0.0),
+            ],
             interiors: Vec::new(),
         };
         assert!(matches!(
@@ -372,7 +379,9 @@ mod tests {
     #[test]
     fn validates_nested_geometry_and_rejects_bad_coordinates() {
         let geometry = Geometry::GeometryCollection(vec![
-            Geometry::Point(Point { coord: coord(1.0, 1.0) }),
+            Geometry::Point(Point {
+                coord: coord(1.0, 1.0),
+            }),
             Geometry::LineString(LineString {
                 coords: vec![coord(0.0, 0.0), coord(1.0, 1.0)],
             }),

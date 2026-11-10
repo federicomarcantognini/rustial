@@ -123,8 +123,8 @@ pub(crate) mod geo_wrap;
 #[cfg(feature = "geojson")]
 pub mod geojson;
 mod geometry;
-pub mod geometry_validation;
 pub mod geometry_ops;
+pub mod geometry_validation;
 #[cfg(feature = "geopackage")]
 mod geopackage;
 pub mod gesture;
@@ -244,10 +244,10 @@ pub use layers::{
     BackgroundLayer, CallbackFrameProvider, CircleInstanceData, DynamicImageOverlayLayer,
     FrameData, FrameProvider, FrameProviderFactory, HillshadeLayer, HillshadeParams,
     ImageOverlayData, ImageOverlayLayer, LayerStack, LineCap, LineJoin, ModelLayer, PatternImage,
-    PickGeometryLayer, TileLayer, VectorElevationMode, VectorLayer, VectorMeshData,
-    VectorEditBatch, VectorEditBatchResult, VectorEditTransactionResult, VectorFeatureEdit,
-    VectorFeatureEditError, VectorFeatureEditSummary, VectorLayerSnapshot,
-    VectorLayerSnapshotError, VectorRenderMode, VectorStyle,
+    PickGeometryLayer, TileLayer, VectorEditBatch, VectorEditBatchResult,
+    VectorEditTransactionResult, VectorElevationMode, VectorFeatureEdit, VectorFeatureEditError,
+    VectorFeatureEditSummary, VectorLayer, VectorLayerSnapshot, VectorLayerSnapshotError,
+    VectorMeshData, VectorRenderMode, VectorStyle,
 };
 pub use style::{
     atmospheric_clear_color,
@@ -350,7 +350,7 @@ pub use style_json::{
 pub use event_emitter::{EventEmitter, ListenerId};
 pub use loading_placeholder::{LoadingPlaceholder, PlaceholderGenerator, PlaceholderStyle};
 pub use map_state::{
-    EngineUpdateBreakdownMs, FitBoundsOptions, FitBoundsPadding, FrameBudgetConfig,
+    EngineUpdateBreakdownMs, FitBoundsMode, FitBoundsOptions, FitBoundsPadding, FrameBudgetConfig,
     FrameBudgetDiagnostics, FrameOutput, MapState, OriginShifted, TilePipelineDiagnostics,
 };
 pub use regression::{

@@ -1916,12 +1916,9 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
 
-        let (meshes, _) = pipeline.collect_vectors(&[key.clone()]);
+        let (meshes, _) = pipeline.collect_vectors(std::slice::from_ref(&key));
         assert_eq!(meshes.len(), 1);
-        assert!(meshes[0]
-            .colors
-            .iter()
-            .any(|color| *color == selected_color));
+        assert!(meshes[0].colors.contains(&selected_color));
 
         let stale_key = VectorCacheKey {
             feature_state_generation: 8,
@@ -2468,10 +2465,7 @@ mod tests {
             &[(tile, 1)],
         );
         assert_eq!(meshes.len(), 1);
-        assert!(meshes[0]
-            .colors
-            .iter()
-            .any(|color| *color == selected_color));
+        assert!(meshes[0].colors.contains(&selected_color));
 
         let (stale_meshes, _) = pipeline.collect_vector_buckets(
             "line",

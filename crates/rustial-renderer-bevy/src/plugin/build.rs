@@ -48,12 +48,12 @@ use crate::systems::terrain_sync::{
 use crate::systems::texture_upload::{
     upload_hillshade_textures, upload_textures, UploadedHillshadeTextures, UploadedTileTextures,
 };
-use rustial_engine::MapState;
 use crate::systems::tile_sync::{sync_tiles, CachedTileAssets, TileEntityPool, TileSyncScratch};
 use crate::systems::vector_sync::{sync_vectors, VectorSyncState};
 use crate::tile_fog_material::TileFogMaterial;
 use bevy::pbr::MaterialPlugin;
 use bevy::prelude::*;
+use rustial_engine::MapState;
 
 /// Register all resources and systems for the Bevy map plugin.
 pub(crate) fn register(app: &mut App) {
@@ -267,20 +267,14 @@ pub(crate) fn register(app: &mut App) {
             PostStartup,
             crate::drape::sync_drape_materials.after(crate::drape::init_drape_atlas),
         )
-        .add_systems(
-            PreUpdate,
-            map_input::sync_viewport.in_set(RustialSet::Host),
-        )
+        .add_systems(PreUpdate, map_input::sync_viewport.in_set(RustialSet::Host))
         .add_systems(
             PreUpdate,
             map_input::handle_default_input
                 .in_set(RustialSet::Host)
                 .after(map_input::sync_viewport),
         )
-        .add_systems(
-            PreUpdate,
-            update_map_state_timed.in_set(RustialSet::Engine),
-        )
+        .add_systems(PreUpdate, update_map_state_timed.in_set(RustialSet::Engine))
         .add_systems(
             PreUpdate,
             update_painter_plan.in_set(RustialSet::PostEngine),
@@ -331,11 +325,9 @@ pub(crate) fn register(app: &mut App) {
                 // First marker after OpaqueScene parallel pool drains.
                 // Non-exclusive: runs as soon as all parallel systems
                 // in OpaqueScene have returned, BEFORE apply_deferred.
-                (|| {
-                    crate::systems::performance::mark_update_boundary("after_opaque_pre_flush")
-                })
-                .after(PainterSet::OpaqueScene)
-                .before(mark_after_opaque_exclusive),
+                (|| crate::systems::performance::mark_update_boundary("after_opaque_pre_flush"))
+                    .after(PainterSet::OpaqueScene)
+                    .before(mark_after_opaque_exclusive),
                 (|| crate::systems::performance::mark_update_boundary("after_hillshade"))
                     .after(PainterSet::HillshadeOverlay)
                     .before(end_update_stage_timing),
@@ -411,6 +403,12 @@ pub(crate) fn register(app: &mut App) {
         .add_systems(PostUpdate, upload_textures.in_set(PainterSet::OpaqueScene))
         .add_systems(
             PostUpdate,
+            crate::systems::terrain_sync::sync_terrain_visibility
+                .in_set(PainterSet::OpaqueScene)
+                .after(upload_textures),
+        )
+        .add_systems(
+            PostUpdate,
             upload_hillshade_textures.in_set(PainterSet::HillshadeOverlay),
         )
         .add_systems(
@@ -423,8 +421,7 @@ pub(crate) fn register(app: &mut App) {
         )
         .add_systems(
             PostUpdate,
-            end_post_update_stage_timing
-                .after(debug_hud::cancel_debug_screenshot_on_window_close),
+            end_post_update_stage_timing.after(debug_hud::cancel_debug_screenshot_on_window_close),
         )
         .add_systems(
             PostUpdate,

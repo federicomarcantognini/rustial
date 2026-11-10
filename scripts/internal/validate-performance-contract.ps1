@@ -70,10 +70,13 @@ $ciWorkflow = Read-TextFile -Path (Join-Path $workspaceRoot ".github/workflows/c
 foreach ($required in @(
     "Validate Performance Contract",
     "scripts/internal/validate-performance-contract.ps1",
-    "cargo bench -p rustial-engine --no-run",
-    "cargo bench -p rustial-engine -- --test",
-    "cargo bench -p rustial-engine -- --save-baseline ci-master",
-    "cargo bench -p rustial-engine -- --baseline ci-master --noise-threshold 0.10"
+    "cargo bench -p rustial-engine --bench '*' --no-run",
+    "cargo bench -p rustial-engine --bench '*' -- --test",
+    "Measure PR base benchmark baseline",
+    'BASE_SHA: ${{ github.event.pull_request.base.sha }}',
+    '--bench ''*'' -- --save-baseline ci-base',
+    "PR base produced no Criterion measurements",
+    "cargo bench -p rustial-engine --bench '*' -- --baseline-lenient ci-base --noise-threshold 0.10"
 )) {
     Assert-Contains -Name ".github/workflows/ci.yml" -Content $ciWorkflow -Needle $required
 }

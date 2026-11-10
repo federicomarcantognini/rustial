@@ -382,11 +382,7 @@ fn read_layer_features(
     }
 
     let mut statement = connection.prepare(&sql)?;
-    let column_names: Vec<String> = statement
-        .column_names()
-        .iter()
-        .map(|column_name| (*column_name).to_owned())
-        .collect();
+    let column_names: Vec<String> = statement.column_names().map(str::to_owned).collect();
     let geometry_index = column_names
         .iter()
         .position(|column_name| column_name.eq_ignore_ascii_case(&layer.geometry_column))
@@ -823,6 +819,16 @@ fn bytes_to_hex(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bundled_sqlite_meets_security_floor() {
+        // RUSTSEC-2026-0459 affects the bundled SQLite versions before 3.54.
+        assert!(
+            rusqlite::version_number() >= 3_054_000,
+            "bundled SQLite {} predates the required 3.54.0 security fixes",
+            rusqlite::version()
+        );
+    }
 
     fn asset_path(name: &str) -> PathBuf {
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!("../../assets/{name}"))

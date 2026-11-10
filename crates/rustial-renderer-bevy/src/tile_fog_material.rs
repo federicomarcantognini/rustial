@@ -27,6 +27,8 @@ pub struct FogUniforms {
     pub eye_pos: Vec4,
     /// Fog parameters: `(start, end, density, theme_darkness)`.
     pub fog_params: Vec4,
+    /// Loading-placeholder color used before imagery is uploaded.
+    pub loading_color: Vec4,
     /// Hillshade highlight colour.
     pub hillshade_highlight: Vec4,
     /// Hillshade shadow colour.
@@ -43,6 +45,7 @@ impl Default for FogUniforms {
             fog_color: Vec4::ONE,
             eye_pos: Vec4::ZERO,
             fog_params: Vec4::new(0.0, 1.0, 0.0, 0.0),
+            loading_color: Vec4::new(0.9, 0.9, 0.9, 1.0),
             hillshade_highlight: Vec4::ONE,
             hillshade_shadow: Vec4::new(0.0, 0.0, 0.0, 1.0),
             hillshade_accent: Vec4::new(0.42, 0.48, 0.42, 1.0),

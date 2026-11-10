@@ -390,7 +390,7 @@ pub(crate) fn init_http_client(mut commands: Commands) {
         .ok()
         .and_then(|v| v.parse::<usize>().ok())
         .filter(|&n| n >= 1)
-        .unwrap_or_else(|| cpu.min(4).max(2));
+        .unwrap_or_else(|| cpu.clamp(2, 4));
 
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(workers)
@@ -638,23 +638,50 @@ pub(crate) fn sync_builtin_tile_layer_visibility(_state: ResMut<MapStateResource
 ///
 /// Stores the last viewport dimensions used to size the built-in tile
 /// layer so we can apply a small hysteresis (>=10% change) and avoid
-/// thrashing the cache during a live resize gesture.  See `docs/fix.md`
+/// thrashing the cache during a live resize gesture, plus the last
+/// pitch "class" (horizon vs. overhead) so a pitch change alone -- with
+/// no accompanying resize -- also retunes the budget.  See `docs/fix.md`
 /// §11.
 #[derive(Resource, Default)]
 pub(crate) struct AutoSizeTileBudgetState {
     last_width_px: u32,
     last_height_px: u32,
+    last_pitch_is_horizon: Option<bool>,
 }
 
+/// Pitch (radians, absolute value) above which the horizon-view sizing
+/// policy applies instead of the overhead-view policy.  Mirrors the
+/// threshold used below when picking `for_horizon_viewport` /
+/// `for_overhead_viewport`.
+const AUTO_SIZE_PITCH_THRESHOLD_RAD: f64 = 0.4;
+
 /// Re-apply [`TileFetchConfig`] sized to the current viewport whenever
-/// the primary window's size changes by more than 10%.
+/// the engine's own viewport size changes by more than 10%, **or**
+/// whenever the camera pitch crosses the horizon/overhead threshold.
+///
+/// Sized from [`rustial_engine::Camera::viewport_width`] /
+/// `viewport_height` rather than the raw Bevy `Window`: embedders that
+/// render into an off-screen texture (a separate scene panel, HiDPI
+/// scaling, side UI panels) keep the engine viewport in sync with the
+/// *actual* rendered surface via `MapState::set_viewport`, which can
+/// differ substantially from the OS window size. Sizing the tile
+/// budget from the window instead of the real viewport silently under-
+/// or over-provisions it, and since tile-selection truncation drops
+/// the farthest/smallest tiles first, an under-provisioned budget
+/// leaves reproducible gaps at particular pan positions (the camera
+/// clear colour shows through where no tile entity was spawned at all).
+///
+/// A pitch-only change (no resize) previously left the tile budget sized
+/// for whichever pitch class was in effect at the last resize -- e.g. an
+/// overhead-sized budget would silently under-select tiles once the
+/// camera tilted into a horizon view. Tracking the pitch class
+/// independently of the resize hysteresis closes that gap.
 ///
 /// Only runs when [`crate::RustialBevyConfig::auto_size_tile_budget`] is
 /// `true`.  See `docs/fix.md` §11.
 #[cfg(feature = "http-tiles")]
 pub(crate) fn auto_resize_builtin_tile_layer(
     cfg: Res<crate::RustialBevyConfig>,
-    windows: Query<&bevy::window::Window>,
     mut fetch_config: ResMut<TileFetchConfig>,
     mut state: ResMut<MapStateResource>,
     mut auto_state: ResMut<AutoSizeTileBudgetState>,
@@ -662,15 +689,22 @@ pub(crate) fn auto_resize_builtin_tile_layer(
     if !cfg.auto_size_tile_budget {
         return;
     }
-    let Some(window) = windows.iter().next() else {
-        return;
-    };
-    let w = window.resolution.width().round().max(1.0) as u32;
-    let h = window.resolution.height().round().max(1.0) as u32;
+    let w = state.0.camera().viewport_width().max(1);
+    let h = state.0.camera().viewport_height().max(1);
 
-    // Hysteresis: only retune on >=10% change on either axis (or first run).
+    // Pick horizon vs overhead based on current camera pitch.
+    let pitch = state.0.camera().pitch().abs();
+    let pitch_is_horizon = pitch > AUTO_SIZE_PITCH_THRESHOLD_RAD;
+
+    // Hysteresis: only retune on >=10% viewport change (or first run) --
+    // *unless* the pitch class (horizon vs. overhead) just changed, since
+    // that alone can leave the budget sized for the wrong policy with no
+    // accompanying resize event.
     let first_run = auto_state.last_width_px == 0 || auto_state.last_height_px == 0;
-    if !first_run {
+    let pitch_class_changed = auto_state
+        .last_pitch_is_horizon
+        .is_some_and(|last| last != pitch_is_horizon);
+    if !first_run && !pitch_class_changed {
         let dw = (w as i64 - auto_state.last_width_px as i64).unsigned_abs() as f64
             / auto_state.last_width_px.max(1) as f64;
         let dh = (h as i64 - auto_state.last_height_px as i64).unsigned_abs() as f64
@@ -681,10 +715,9 @@ pub(crate) fn auto_resize_builtin_tile_layer(
     }
     auto_state.last_width_px = w;
     auto_state.last_height_px = h;
+    auto_state.last_pitch_is_horizon = Some(pitch_is_horizon);
 
-    // Pick horizon vs overhead based on current camera pitch.
-    let pitch = state.0.camera().pitch().abs();
-    let new_config = if pitch > 0.4 {
+    let new_config = if pitch_is_horizon {
         TileFetchConfig::for_horizon_viewport(w, h)
     } else {
         TileFetchConfig::for_overhead_viewport(w, h)

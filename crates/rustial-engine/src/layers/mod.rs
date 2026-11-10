@@ -20,8 +20,8 @@ pub use pick_geometry_layer::PickGeometryLayer;
 pub use tile_layer::TileLayer;
 pub(crate) use vector_layer::elevation_samples_fingerprint;
 pub use vector_layer::{
-    CircleInstanceData, FeatureProvenance, LineCap, LineJoin, PatternImage, VectorElevationMode,
-    VectorEditBatch, VectorEditBatchResult, VectorEditTransactionResult, VectorFeatureEdit,
+    CircleInstanceData, FeatureProvenance, LineCap, LineJoin, PatternImage, VectorEditBatch,
+    VectorEditBatchResult, VectorEditTransactionResult, VectorElevationMode, VectorFeatureEdit,
     VectorFeatureEditError, VectorFeatureEditSummary, VectorLayer, VectorLayerSnapshot,
     VectorLayerSnapshotError, VectorMeshData, VectorRenderMode, VectorStyle,
 };

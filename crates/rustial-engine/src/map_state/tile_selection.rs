@@ -1129,6 +1129,7 @@ impl MapState {
         self.request_coordinator.finish_frame();
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn update_streamed_vector_source_layers(
         &mut self,
         zoom_level: u8,

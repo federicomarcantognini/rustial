@@ -111,6 +111,7 @@ use std::sync::Arc;
 
 mod api;
 mod async_pipeline;
+mod fit_bounds;
 mod heavy_layers;
 mod picking;
 #[cfg(test)]
@@ -294,14 +295,28 @@ impl FitBoundsPadding {
     }
 }
 
+/// How bounds should be scaled into the viewport.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum FitBoundsMode {
+    /// Keep every bound edge visible, potentially leaving unused viewport space.
+    #[default]
+    Contain,
+    /// Fill the viewport, allowing the non-binding axis to extend beyond it.
+    Cover,
+}
+
 /// Options for [`MapState::fit_bounds`].
 ///
-/// Mirrors MapLibre's `fitBounds` options.
+/// Fits the supported planar projections (Web Mercator and equirectangular).
+/// Experimental globe and vertical-perspective projections return an error.
 #[derive(Debug, Clone)]
 pub struct FitBoundsOptions {
     /// Padding in logical pixels.
     pub padding: FitBoundsPadding,
-    /// Maximum zoom level to use. `None` = no cap.
+    /// Whether the bounds should be contained by or cover the viewport.
+    pub mode: FitBoundsMode,
+    /// Maximum zoom level to use. `None` uses the engine's maximum zoom.
+    /// This cap takes precedence over filling the viewport in `Cover` mode.
     pub max_zoom: Option<f64>,
     /// Whether to animate the transition (fly-to). Default: `true`.
     pub animate: bool,
@@ -317,6 +332,7 @@ impl Default for FitBoundsOptions {
     fn default() -> Self {
         Self {
             padding: FitBoundsPadding::default(),
+            mode: FitBoundsMode::Contain,
             max_zoom: None,
             animate: true,
             duration: None,
@@ -1426,7 +1442,6 @@ pub(crate) fn vector_elevation_context_owned(
 // Construction
 // ---------------------------------------------------------------------------
 
-
 impl MapState {
     // =====================================================================
     // Update cycle
@@ -1877,8 +1892,8 @@ impl MapState {
 
     /// Fit the camera to a geographic bounding box.
     ///
-    /// Computes the center and zoom level that make the entire bounding
-    /// box visible, accounting for optional padding.  Depending on
+    /// Fits projected bounds at the requested bearing and pitch, placing their
+    /// projected center at the padded viewport center. Depending on
     /// `options.animate`, the transition may be animated (`fly_to`) or
     /// instant (`jump_to`).
     pub fn try_fit_bounds(
@@ -1886,77 +1901,38 @@ impl MapState {
         bounds: &GeoBounds,
         options: &FitBoundsOptions,
     ) -> Result<(), RobustnessError> {
-        validate_fit_bounds_inputs(bounds, options)?;
-        let center = bounds.center();
-
-        // Project SW and NE to world meters.
-        let sw_world = WebMercator::project_clamped(&bounds.sw());
-        let ne_world = WebMercator::project_clamped(&bounds.ne());
-
-        let dx = (ne_world.position.x - sw_world.position.x).abs();
-        let dy = (ne_world.position.y - sw_world.position.y).abs();
-
-        // Subtract padding from the effective viewport.
-        let vw =
-            (self.camera.viewport_width() as f64 - options.padding.left - options.padding.right)
-                .max(1.0);
-        let vh =
-            (self.camera.viewport_height() as f64 - options.padding.top - options.padding.bottom)
-                .max(1.0);
-
-        // Meters-per-pixel required to fit the bounds.
-        let mpp_x = dx / vw;
-        let mpp_y = dy / vh;
-        let mpp = mpp_x.max(mpp_y);
-
-        // Convert mpp to zoom.
-        let zoom = if mpp <= 0.0 || !mpp.is_finite() {
-            MAX_ZOOM as f64
-        } else {
-            (WGS84_CIRCUMFERENCE / (mpp * TILE_PX))
-                .log2()
-                .clamp(0.0, MAX_ZOOM as f64)
-        };
-
-        // Clamp to max_zoom.
-        let zoom = match options.max_zoom {
-            Some(mz) => zoom.min(mz),
-            None => zoom,
-        };
+        let fitted = fit_bounds::camera_for_bounds(&self.camera, bounds, options)?;
 
         if options.animate {
+            let zoom = (WGS84_CIRCUMFERENCE / (fitted.meters_per_pixel() * TILE_PX)).log2();
             let fly = crate::camera_animator::FlyToOptions {
-                center: Some(center),
+                center: Some(*fitted.target()),
                 zoom: Some(zoom),
-                bearing: options.bearing,
-                pitch: options.pitch,
+                bearing: Some(fitted.yaw()),
+                pitch: Some(fitted.pitch()),
                 duration: options.duration,
                 ..Default::default()
             };
             self.fly_to(fly);
         } else {
-            // Convert zoom to distance.
-            let is_perspective = matches!(self.camera.mode(), CameraMode::Perspective);
-            let distance = {
-                let mpp = WGS84_CIRCUMFERENCE / (2.0_f64.powf(zoom) * TILE_PX);
-                let vis_h = mpp * self.camera.viewport_height().max(1) as f64;
-                if is_perspective {
-                    vis_h / (2.0 * (self.camera.fov_y() / 2.0).tan())
-                } else {
-                    vis_h / 2.0
-                }
-            };
-            self.try_jump_to(center, distance, options.pitch, options.bearing)?;
+            self.try_jump_to(
+                *fitted.target(),
+                fitted.distance(),
+                Some(fitted.pitch()),
+                Some(fitted.yaw()),
+            )?;
         }
         Ok(())
     }
 
     /// Fit the camera to a geographic bounding box.
     ///
-    /// Invalid bounds/options are ignored; use
+    /// Invalid bounds/options leave the camera unchanged and log a warning; use
     /// [`try_fit_bounds`](Self::try_fit_bounds) to surface validation errors.
     pub fn fit_bounds(&mut self, bounds: &GeoBounds, options: &FitBoundsOptions) {
-        let _ = self.try_fit_bounds(bounds, options);
+        if let Err(error) = self.try_fit_bounds(bounds, options) {
+            log::warn!("Could not fit camera bounds: {error}");
+        }
     }
 
     /// Cast a ray and intersect with the flat ground plane (z = 0).
@@ -2230,9 +2206,8 @@ impl MapState {
     /// drive raster tile selection.
     fn compute_viewport_bounds(&self) -> WorldBounds {
         use rustial_math::WebMercator;
-        self.ground_viewport_bounds(|geo| WebMercator::project_clamped(geo))
+        self.ground_viewport_bounds(WebMercator::project_clamped)
     }
-
 
     /// Compute the viewport bounding box in the active scene projection.
     fn compute_scene_viewport_bounds(&self) -> WorldBounds {
