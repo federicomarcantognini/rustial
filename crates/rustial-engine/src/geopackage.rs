@@ -15,26 +15,55 @@ use rusqlite::types::{Value, ValueRef};
 use rusqlite::{params_from_iter, Connection, OpenFlags, OptionalExtension};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use thiserror::Error;
 
 /// A read-only GeoPackage dataset.
 ///
-/// The dataset stores layer metadata and the source path. Feature reads open a
+/// The dataset stores layer metadata and its source. Feature reads open a
 /// short-lived read-only SQLite connection so the handle remains cheap to clone
 /// and safe to move between host systems.
 #[derive(Debug, Clone)]
 pub(crate) struct GeoPackageDataset {
     path: PathBuf,
+    storage: GeoPackageStorage,
     layers: Vec<GeoPackageLayerInfo>,
+}
+
+#[derive(Debug, Clone)]
+enum GeoPackageStorage {
+    Path(PathBuf),
+    Bytes(Arc<[u8]>),
 }
 
 impl GeoPackageDataset {
     /// Open a GeoPackage dataset and discover its feature layers.
     pub(crate) fn open(path: impl AsRef<Path>) -> Result<Self, GeoPackageError> {
         let path = path.as_ref().to_path_buf();
-        let connection = open_read_only_connection(&path)?;
+        let storage = GeoPackageStorage::Path(path.clone());
+        let connection = storage.open_connection()?;
         let layers = load_layers(&connection)?;
-        Ok(Self { path, layers })
+        Ok(Self {
+            path,
+            storage,
+            layers,
+        })
+    }
+
+    /// Open an uploaded GeoPackage and discover its feature layers.
+    pub(crate) fn open_bytes(
+        path: impl AsRef<Path>,
+        bytes: Arc<[u8]>,
+    ) -> Result<Self, GeoPackageError> {
+        let path = path.as_ref().to_path_buf();
+        let storage = GeoPackageStorage::Bytes(bytes);
+        let connection = storage.open_connection()?;
+        let layers = load_layers(&connection)?;
+        Ok(Self {
+            path,
+            storage,
+            layers,
+        })
     }
 
     /// Return the source file path.
@@ -68,8 +97,28 @@ impl GeoPackageDataset {
         let layer = self
             .layer(name)
             .ok_or_else(|| GeoPackageError::LayerNotFound(name.to_owned()))?;
-        let connection = open_read_only_connection(&self.path)?;
+        let connection = self.storage.open_connection()?;
         read_layer_features(&connection, layer, options)
+    }
+}
+
+impl GeoPackageStorage {
+    fn open_connection(&self) -> Result<Connection, GeoPackageError> {
+        match self {
+            Self::Path(path) => open_read_only_connection(path),
+            Self::Bytes(bytes) => {
+                let mut connection = Connection::open_in_memory()?;
+                i64::try_from(bytes.len())
+                    .map_err(|_| GeoPackageError::DatabaseSizeTooLarge(bytes.len()))?;
+                connection.deserialize_read_exact(
+                    rusqlite::MAIN_DB,
+                    bytes.as_ref(),
+                    bytes.len(),
+                    true,
+                )?;
+                Ok(connection)
+            }
+        }
     }
 }
 
@@ -179,6 +228,9 @@ pub(crate) enum GeoPackageError {
     /// The requested row offset cannot be represented by SQLite.
     #[error("GeoPackage read offset {0} exceeds SQLite integer range")]
     OffsetTooLarge(usize),
+    /// The uploaded database cannot be represented by SQLite's size type.
+    #[error("GeoPackage database size {0} exceeds SQLite integer range")]
+    DatabaseSizeTooLarge(usize),
 }
 
 fn open_read_only_connection(path: &Path) -> Result<Connection, GeoPackageError> {

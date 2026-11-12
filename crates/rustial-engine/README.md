@@ -31,6 +31,14 @@ The optional `geopackage` importer uses `rusqlite` 0.41 with bundled SQLite
 3.54 or newer. A runtime-version regression test prevents reintroducing the
 older SQLite bundles affected by
 [RUSTSEC-2026-0459](https://rustsec.org/advisories/RUSTSEC-2026-0459).
+With the `geopackage` feature enabled, `data::open_geopackage_from_bytes`
+accepts uploaded database bytes without a filesystem dependency. It uses
+rusqlite's `serialize` feature to deserialize into an in-memory SQLite
+connection; rusqlite 0.41's default features include its
+`ffi-sqlite-wasm-rs` backend for `wasm32-unknown-unknown`. For that target,
+the `geopackage` feature also enables sqlite-wasm-rs's `wasm-bindgen` host
+functions. Building that target requires `clang` for sqlite-wasm-rs's SQLite
+C shim.
 
 ## Frame-budget contract
 

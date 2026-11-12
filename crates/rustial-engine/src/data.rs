@@ -15,6 +15,7 @@ use crate::GeoBounds;
 use std::collections::BTreeMap;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use thiserror::Error;
 
 #[cfg(feature = "geojson")]
@@ -46,6 +47,53 @@ pub fn open_dataset(path: impl AsRef<Path>) -> Result<Dataset, DataError> {
             path: path.to_path_buf(),
         }),
     }
+}
+
+/// Open an uploaded GeoPackage from its bytes.
+///
+/// `path_or_name` is retained as the dataset path (typically the uploaded
+/// filename); it does not need to exist on the local filesystem. The bytes are
+/// retained for the dataset lifetime, and layer reads use independent
+/// in-memory SQLite connections with SQLite-owned copies of the database.
+/// Requires the `geopackage` feature.
+///
+/// The `bytes` argument accepts owned buffers such as `Vec<u8>` or
+/// `Arc<[u8]>`; callers that already store uploads in an `Arc<[u8]>` can share
+/// that source buffer directly.
+pub fn open_geopackage_from_bytes(
+    path_or_name: impl AsRef<Path>,
+    bytes: impl Into<Arc<[u8]>>,
+) -> Result<Dataset, DataError> {
+    #[cfg(feature = "geopackage")]
+    {
+        open_geopackage_bytes(path_or_name.as_ref(), bytes.into())
+    }
+    #[cfg(not(feature = "geopackage"))]
+    {
+        let _ = bytes;
+        open_geopackage_bytes(path_or_name.as_ref())
+    }
+}
+
+#[cfg(feature = "geopackage")]
+fn open_geopackage_bytes(path: &Path, bytes: Arc<[u8]>) -> Result<Dataset, DataError> {
+    let source = GeoPackageDataset::open_bytes(path, bytes).map_err(DataError::from)?;
+    let layers = source.layers().iter().map(LayerInfo::from).collect();
+    Ok(Dataset {
+        path: source.path().to_path_buf(),
+        format: DatasetFormat::GeoPackage,
+        layers,
+        inner: DatasetInner::GeoPackage(source),
+    })
+}
+
+#[cfg(not(feature = "geopackage"))]
+fn open_geopackage_bytes(path: &Path) -> Result<Dataset, DataError> {
+    let _ = path;
+    Err(DataError::FormatFeatureDisabled {
+        format: DatasetFormat::GeoPackage,
+        feature: "geopackage",
+    })
 }
 
 #[cfg(feature = "geojson")]
@@ -197,7 +245,7 @@ fn file_stem_layer_name(path: &Path) -> String {
         .to_owned()
 }
 
-/// A local vector dataset.
+/// A vector dataset opened from a local path or uploaded bytes.
 #[derive(Debug, Clone)]
 pub struct Dataset {
     path: PathBuf,
@@ -208,7 +256,7 @@ pub struct Dataset {
 }
 
 impl Dataset {
-    /// Return the dataset file path.
+    /// Return the dataset source path or supplied upload name.
     #[inline]
     pub fn path(&self) -> &Path {
         &self.path
@@ -1726,6 +1774,38 @@ mod tests {
                 1.0
             ))
         );
+    }
+
+    #[test]
+    fn opens_uploaded_geopackage_bytes_and_reads_layer() {
+        let bytes = std::fs::read(asset_path("ped_nodes_v1_EPSG32637.gpkg")).unwrap();
+        let dataset =
+            open_geopackage_from_bytes("uploads/ped_nodes_v1_EPSG32637.gpkg", bytes).unwrap();
+
+        assert_eq!(
+            dataset.path(),
+            Path::new("uploads/ped_nodes_v1_EPSG32637.gpkg")
+        );
+        assert_eq!(dataset.format(), DatasetFormat::GeoPackage);
+        assert_eq!(dataset.layers().len(), 1);
+        assert_eq!(dataset.layers()[0].name, "ped_nodes");
+
+        let collection = dataset.read_layer("ped_nodes").unwrap();
+        assert_eq!(collection.len(), 716);
+        assert!(collection.features[0].property("NAME").is_some());
+        match &collection.features[0].geometry {
+            Geometry::Point(point) => {
+                assert!(point.coord.lat > 0.0 && point.coord.lat < 84.0);
+                assert!(point.coord.lon > 36.0 && point.coord.lon < 42.0);
+            }
+            geometry => panic!("expected Point, got {}", geometry.type_name()),
+        }
+    }
+
+    #[test]
+    fn uploaded_geopackage_bytes_return_error_for_invalid_database() {
+        let result = open_geopackage_from_bytes("invalid.gpkg", b"not a database".to_vec());
+        assert!(result.is_err());
     }
 
     #[test]

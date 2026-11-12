@@ -54,7 +54,7 @@
 //! | Flag | Default | Description |
 //! |------|---------|-------------|
 //! | `geojson` | off | Enables GeoJSON file import through [`data::open_dataset`] and the direct parser ([`parse_geojson`]). |
-//! | `geopackage` | off | Enables GeoPackage vector import through [`data::open_dataset`] with CRS/schema metadata and spatial reads. |
+//! | `geopackage` | off | Enables GeoPackage vector import through [`data::open_dataset`] and [`data::open_geopackage_from_bytes`] with CRS/schema metadata and spatial reads. |
 //! | `shapefile` | off | Enables ESRI Shapefile file import through [`data::open_dataset`] with DBF attributes and PRJ CRS validation, plus the direct parser ([`parse_shapefile`]). |
 //! | `gltf` | off | Enables [`ModelMesh::from_gltf`] for GLTF/GLB 3D model loading. |
 //! | `obj` | off | Enables [`ModelMesh::from_obj`] for Wavefront OBJ 3D model loading. |
