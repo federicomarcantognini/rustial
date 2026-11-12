@@ -1455,7 +1455,7 @@ impl MapState {
             const OVER_BUDGET_WINDOW: std::time::Duration = std::time::Duration::from_secs(5);
             const OVER_BUDGET_SUSTAINED_THRESHOLD: usize = 3;
 
-            let now = std::time::Instant::now();
+            let now = web_time::Instant::now();
             // Trim events older than the window.
             while let Some(&front) = self.recent_over_budget_events.front() {
                 if now.duration_since(front) > OVER_BUDGET_WINDOW {

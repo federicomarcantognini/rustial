@@ -67,7 +67,7 @@ use rustial_math::{
 };
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
-use std::time::SystemTime;
+use web_time::SystemTime;
 
 /// Default visible-tile budget used by [`TileSelectionConfig`].
 ///

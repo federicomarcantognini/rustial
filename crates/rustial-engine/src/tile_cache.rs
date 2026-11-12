@@ -74,7 +74,7 @@
 use crate::tile_source::{TileData, TileError, TileFreshness, TileResponse};
 use rustial_math::TileId;
 use std::collections::{HashMap, HashSet};
-use std::time::SystemTime;
+use web_time::SystemTime;
 
 /// Fraction of total cache entries that may be occupied by pure `Pending`
 /// requests before new pending inserts are rejected.

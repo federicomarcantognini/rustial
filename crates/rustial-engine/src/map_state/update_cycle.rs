@@ -4,7 +4,7 @@ use super::MapState;
 use crate::camera_projection::CameraProjection;
 use std::hash::{Hash, Hasher};
 use std::mem::discriminant;
-use std::time::Instant;
+use web_time::Instant;
 
 #[inline]
 pub(super) fn stage_ms(start: Instant) -> f32 {

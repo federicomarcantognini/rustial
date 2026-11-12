@@ -183,7 +183,11 @@ pub(crate) fn register(app: &mut App) {
     // headless tests in this workspace don't pay the cost of
     // spawning OS threads per `App`. The worker count is sized to
     // leave the main thread + one core for Bevy's own task pools.
+    // Browsers cannot spawn threads, so `wasm32` keeps the engine's
+    // synchronous path.
+    #[cfg_attr(target_arch = "wasm32", allow(unused_mut))]
     let mut initial_state = MapState::new();
+    #[cfg(not(target_arch = "wasm32"))]
     if app.is_plugin_added::<bevy::render::RenderPlugin>() {
         let workers = std::thread::available_parallelism()
             .map(|n| n.get().saturating_sub(2).clamp(2, 8))

@@ -958,13 +958,13 @@ pub struct MapState {
     pipeline_settle_frames: u32,
     /// Last time an `engine update over budget` warning was logged.  Used to
     /// throttle log spam to ~1 Hz when frames are persistently above the WARN threshold.
-    last_over_budget_log_instant: Option<std::time::Instant>,
+    last_over_budget_log_instant: Option<web_time::Instant>,
     /// Count of WARN-threshold over-budget frames suppressed since the last logged warning.
     suppressed_over_budget_frames: u32,
     /// Timestamps of recent over-budget frames within `OVER_BUDGET_WINDOW`.
     /// Used to suppress isolated single-frame hitches (GC, OS scheduling,
     /// async drops) and only WARN when the engine is sustained over budget.
-    recent_over_budget_events: std::collections::VecDeque<std::time::Instant>,
+    recent_over_budget_events: std::collections::VecDeque<web_time::Instant>,
     /// Rolling count of recent frames in which the visible-tile budget
     /// looked undersized (`thrash_detected`, `dropped_by_draw_budget > 0`,
     /// or the engine update breached its wall-time budget).  Used by
@@ -1470,12 +1470,12 @@ impl MapState {
     pub fn update_with_dt(&mut self, dt: f64) {
         use update_cycle::stage_ms;
 
-        let update_started = std::time::Instant::now();
+        let update_started = web_time::Instant::now();
         self.churn_clock_seconds += dt.max(0.0);
         self.begin_frame_budget_diagnostics();
         let was_flying = self.animator.is_flying() || self.animator.is_easing();
 
-        let camera_start = std::time::Instant::now();
+        let camera_start = web_time::Instant::now();
         self.update_camera(dt);
         self.pending_engine_update_breakdown_ms.camera = stage_ms(camera_start);
 
@@ -1525,16 +1525,16 @@ impl MapState {
 
         // -- Async path: dispatch + poll -----------------------------------
         if self.async_pipeline.is_some() {
-            let dispatch_start = std::time::Instant::now();
+            let dispatch_start = web_time::Instant::now();
             self.dispatch_data_requests(run_tile_selection);
             self.pending_engine_update_breakdown_ms.selection += stage_ms(dispatch_start);
 
-            let poll_start = std::time::Instant::now();
+            let poll_start = web_time::Instant::now();
             self.poll_completed_results(dt);
             self.pending_engine_update_breakdown_ms.cache += stage_ms(poll_start);
 
             if self.overlay_inputs_changed() {
-                let overlay_start = std::time::Instant::now();
+                let overlay_start = web_time::Instant::now();
                 self.collect_visualization_overlays();
                 self.collect_image_overlays();
                 self.pending_engine_update_breakdown_ms.overlays = stage_ms(overlay_start);
@@ -1544,13 +1544,13 @@ impl MapState {
         } else {
             // -- Synchronous path (fallback) ---------------------------------
             if run_tile_selection {
-                let stage_start = std::time::Instant::now();
+                let stage_start = web_time::Instant::now();
                 self.update_tile_layers();
                 self.pending_engine_update_breakdown_ms.selection += stage_ms(stage_start);
             }
 
             let run_heavy_layers = pipeline_active;
-            let heavy_start = std::time::Instant::now();
+            let heavy_start = web_time::Instant::now();
             if run_heavy_layers {
                 if is_flying && self.data_update_interval > 0.0 {
                     self.data_update_elapsed += dt;
@@ -1587,7 +1587,7 @@ impl MapState {
         self.style_time += dt.max(0.0);
 
         if self.placeholders_need_refresh() {
-            let placeholder_start = std::time::Instant::now();
+            let placeholder_start = web_time::Instant::now();
             self.placeholder_time += dt;
             self.loading_placeholders = Arc::new(PlaceholderGenerator::generate(
                 &self.visible_tiles,
@@ -1600,7 +1600,7 @@ impl MapState {
         }
 
         if self.style_runtime_needs_sync() {
-            let style_start = std::time::Instant::now();
+            let style_start = web_time::Instant::now();
             if let Err(e) = self.sync_attached_style_runtime() {
                 log::warn!("style sync error: {e:?}");
             }
@@ -1609,13 +1609,13 @@ impl MapState {
 
         let atmosphere_fingerprint = self.compute_atmosphere_fingerprint();
         if atmosphere_fingerprint != self.last_atmosphere_fingerprint {
-            let atmosphere_start = std::time::Instant::now();
+            let atmosphere_start = web_time::Instant::now();
             self.recompute_atmosphere(dt);
             self.pending_engine_update_breakdown_ms.atmosphere = stage_ms(atmosphere_start);
             self.last_atmosphere_fingerprint = atmosphere_fingerprint;
         }
 
-        let finalize_start = std::time::Instant::now();
+        let finalize_start = web_time::Instant::now();
         self.apply_pending_frame_overrides();
         self.sample_churn();
         self.sample_budget_undersized();

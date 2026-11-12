@@ -158,7 +158,7 @@ pub(crate) struct DesiredTerrainCache {
     /// the render rate; delaying a terrain dispatch by ~100 ms is invisible
     /// to the eye, while running the (multi-ms) selection math every frame
     /// blows the 6 ms `engine_update` budget by itself.
-    last_compute_at: std::time::Instant,
+    last_compute_at: web_time::Instant,
 }
 
 /// Minimum interval between two full recomputations of the desired-terrain
@@ -185,7 +185,7 @@ pub(crate) struct CoveringTilesCache {
     result: Vec<rustial_math::TileId>,
     /// Wall-clock instant of the last full recompute, used to throttle
     /// recomputation while the covering inputs drift frame to frame.
-    last_compute_at: std::time::Instant,
+    last_compute_at: web_time::Instant,
 }
 
 /// Minimum interval between two full recomputations of the shared covering
@@ -240,13 +240,13 @@ fn covering_tiles_fingerprint(
 const COMPUTE_LOG_THRESHOLD_MS: f32 = 10.0;
 
 thread_local! {
-    static LAST_COMPUTE_LOG: std::cell::Cell<Option<std::time::Instant>> =
+    static LAST_COMPUTE_LOG: std::cell::Cell<Option<web_time::Instant>> =
         const { std::cell::Cell::new(None) };
 }
 
 #[allow(clippy::too_many_arguments)]
 fn log_compute_phases_if_slow(
-    start: std::time::Instant,
+    start: web_time::Instant,
     setup: f32,
     initial: f32,
     strict: f32,
@@ -264,7 +264,7 @@ fn log_compute_phases_if_slow(
     if total_ms < COMPUTE_LOG_THRESHOLD_MS {
         return;
     }
-    let now = std::time::Instant::now();
+    let now = web_time::Instant::now();
     let should_log = LAST_COMPUTE_LOG.with(|cell| match cell.get() {
         None => {
             cell.set(Some(now));
@@ -404,7 +404,7 @@ impl MapState {
         self.desired_terrain_cache = Some(DesiredTerrainCache {
             fingerprint,
             result: result.clone(),
-            last_compute_at: std::time::Instant::now(),
+            last_compute_at: web_time::Instant::now(),
         });
         result
     }
@@ -419,7 +419,7 @@ impl MapState {
         // (throttled to ~1 Hz via a thread-local) so we can attribute spikes
         // to a specific stage (strict-footprint vs near-field vs bridge vs
         // horizon-fill vs partition).
-        let _phase_start = std::time::Instant::now();
+        let _phase_start = web_time::Instant::now();
         #[allow(unused_assignments)]
         let mut t_setup_ms: f32 = 0.0;
         #[allow(unused_assignments)]
@@ -434,7 +434,7 @@ impl MapState {
         let mut n_strict: usize = 0;
         let mut n_bridge_calls: usize = 0;
         let mut n_horizon_levels: u8 = 0;
-        let phase_t0 = std::time::Instant::now();
+        let phase_t0 = web_time::Instant::now();
 
         let use_covering = self.camera.pitch() > 0.3
             && self.camera.mode() == crate::camera::CameraMode::Perspective;
@@ -475,7 +475,7 @@ impl MapState {
             Vec::with_capacity(self.visible_tiles.len());
         let mut seen = HashSet::with_capacity(self.visible_tiles.len());
         t_setup_ms = phase_t0.elapsed().as_secs_f32() * 1000.0;
-        let phase_t1 = std::time::Instant::now();
+        let phase_t1 = web_time::Instant::now();
         for tile in self
             .visible_tiles
             .iter()
@@ -487,7 +487,7 @@ impl MapState {
         t_initial_ms = phase_t1.elapsed().as_secs_f32() * 1000.0;
 
         if !use_covering {
-            let phase_pt = std::time::Instant::now();
+            let phase_pt = web_time::Instant::now();
             let out = partition_and_filter_to_raster(terrain_tiles, &has_raster_ancestor);
             t_partition_ms = phase_pt.elapsed().as_secs_f32() * 1000.0;
             log_compute_phases_if_slow(
@@ -508,7 +508,7 @@ impl MapState {
             return Some(out);
         }
 
-        let phase_t2 = std::time::Instant::now();
+        let phase_t2 = web_time::Instant::now();
         // At steep pitch the viewport rectangle can enclose 1000+ tiles
         // that all get polygon-filtered against the ground footprint
         // (30-80 ms).  We only keep ~80 of them downstream anyway, so
@@ -543,7 +543,7 @@ impl MapState {
         }
         t_strict_ms = phase_t2.elapsed().as_secs_f32() * 1000.0;
 
-        let phase_t3 = std::time::Instant::now();
+        let phase_t3 = web_time::Instant::now();
         // Near-field guarantee: at steep pitch the footprint polygon can
         // clip tiles at the bottom viewport corners. Ensure tiles around
         // the camera eye's ground projection are always included so the
@@ -577,7 +577,7 @@ impl MapState {
         }
         t_near_ms = phase_t3.elapsed().as_secs_f32() * 1000.0;
 
-        let phase_t4 = std::time::Instant::now();
+        let phase_t4 = web_time::Instant::now();
         let cam = self.mercator_camera_world();
 
         // Cap fine terrain tiles, keeping closest first. Any dropped
@@ -617,7 +617,7 @@ impl MapState {
         }
         t_cap_ms = phase_t4.elapsed().as_secs_f32() * 1000.0;
 
-        let phase_t5 = std::time::Instant::now();
+        let phase_t5 = web_time::Instant::now();
         if self.camera.pitch() > 0.5 && self.zoom_level > 2 {
             let bridge_zoom = self.zoom_level.saturating_sub(2);
             let width = self.camera.viewport_width() as f64;
@@ -668,7 +668,7 @@ impl MapState {
         }
         t_bridge_ms = phase_t5.elapsed().as_secs_f32() * 1000.0;
 
-        let phase_t6 = std::time::Instant::now();
+        let phase_t6 = web_time::Instant::now();
         // Horizon fill: at steep pitch, add coarser tiles to cover the
         // distant ground that base-zoom tiles don't reach.  Each step
         // reduces zoom by 2, so a single tile covers 4× the area.
@@ -740,7 +740,7 @@ impl MapState {
         }
         t_horizon_ms = phase_t6.elapsed().as_secs_f32() * 1000.0;
 
-        let phase_t7 = std::time::Instant::now();
+        let phase_t7 = web_time::Instant::now();
         let out = partition_and_filter_to_raster(terrain_tiles, &has_raster_ancestor);
         t_partition_ms = phase_t7.elapsed().as_secs_f32() * 1000.0;
 
@@ -908,7 +908,7 @@ impl MapState {
             self.covering_tiles_cache = Some(CoveringTilesCache {
                 fingerprint: output.fingerprint,
                 result: output.tiles,
-                last_compute_at: std::time::Instant::now(),
+                last_compute_at: web_time::Instant::now(),
             });
             self.covering_tiles_task = None;
         }
@@ -965,7 +965,7 @@ impl MapState {
         self.covering_tiles_cache = Some(CoveringTilesCache {
             fingerprint,
             result: result.clone(),
-            last_compute_at: std::time::Instant::now(),
+            last_compute_at: web_time::Instant::now(),
         });
         Some(result)
     }

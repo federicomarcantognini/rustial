@@ -445,7 +445,7 @@ mod tests {
 
         state.set_agents("traffic", AgentInstanceSet::from_vec(agents));
 
-        let collect_started = std::time::Instant::now();
+        let collect_started = web_time::Instant::now();
         for _ in 0..5 {
             state.update();
         }
@@ -466,7 +466,7 @@ mod tests {
             });
         assert_eq!(overlay_agent_count, Some(AGENT_COUNT));
 
-        let pick_started = std::time::Instant::now();
+        let pick_started = web_time::Instant::now();
         let result = state.pick(PickQuery::geo(target), PickOptions::new());
         let pick_elapsed = pick_started.elapsed();
         assert!(

@@ -20,7 +20,8 @@
 //! Startup
 //!   setup_from_config              build MapState from config, spawn camera
 //!   [http-tiles]
-//!     init_http_client             create reqwest + tokio runtime bridge
+//!     init_http_client             create the reqwest tile transport
+//!                                  (Tokio runtime natively, `fetch` in browsers)
 //!     setup_engine_http_tile_layer install engine-owned TileLayer
 //!
 //! PreUpdate

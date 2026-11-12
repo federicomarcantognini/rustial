@@ -13,7 +13,9 @@
 //!
 //! When no task pool is set, `MapState` executes work synchronously on the
 //! caller thread, preserving deterministic operation without requiring a
-//! worker runtime.
+//! worker runtime. The built-in thread-backed pools and
+//! [`AsyncVisualizationPipeline`] are native-only; browsers cannot spawn
+//! threads, so `wasm32` hosts run that synchronous path.
 //!
 //! ## Task families
 //!
@@ -142,8 +144,10 @@ pub trait DataTaskPool: Send + Sync {
 /// For production use with many concurrent tasks, prefer
 /// [`BoundedThreadDataTaskPool`] or a host-provided pool such as Bevy's
 /// `ComputeTaskPool`.
+#[cfg(not(target_arch = "wasm32"))]
 pub struct ThreadDataTaskPool;
 
+#[cfg(not(target_arch = "wasm32"))]
 impl ThreadDataTaskPool {
     /// Create a new thread-based task pool.
     pub fn new() -> Self {
@@ -151,16 +155,19 @@ impl ThreadDataTaskPool {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl Default for ThreadDataTaskPool {
     fn default() -> Self {
         Self::new()
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 struct ChannelReceiver<T> {
     rx: std::sync::Mutex<std::sync::mpsc::Receiver<T>>,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl<T: Send + 'static> DataTaskResultReceiver<T> for ChannelReceiver<T> {
     fn try_recv(&self) -> Option<T> {
         let receiver = self.rx.lock().ok()?;
@@ -168,6 +175,7 @@ impl<T: Send + 'static> DataTaskResultReceiver<T> for ChannelReceiver<T> {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn spawn_on_thread<T: Send + 'static>(
     task: Box<dyn FnOnce() -> T + Send + 'static>,
 ) -> Box<dyn DataTaskResultReceiver<T>> {
@@ -181,6 +189,7 @@ fn spawn_on_thread<T: Send + 'static>(
     })
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl DataTaskPool for ThreadDataTaskPool {
     fn spawn_terrain(
         &self,
@@ -211,6 +220,7 @@ impl DataTaskPool for ThreadDataTaskPool {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 type DataJob = Box<dyn FnOnce() + Send + 'static>;
 
 /// A bounded pure-std worker pool for engine data tasks.
@@ -219,11 +229,13 @@ type DataJob = Box<dyn FnOnce() + Send + 'static>;
 /// threads and queues tasks onto them. Pair it with [`FrameBudgetConfig`] on
 /// [`MapState`](crate::MapState) so both queued work and per-frame admission
 /// remain bounded under large camera moves or style/source changes.
+#[cfg(not(target_arch = "wasm32"))]
 pub struct BoundedThreadDataTaskPool {
     sender: std::sync::mpsc::Sender<DataJob>,
     _workers: Vec<std::thread::JoinHandle<()>>,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl BoundedThreadDataTaskPool {
     /// Create a worker pool with `worker_count` threads.
     ///
@@ -272,6 +284,7 @@ impl BoundedThreadDataTaskPool {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl DataTaskPool for BoundedThreadDataTaskPool {
     fn spawn_terrain(
         &self,
@@ -1606,11 +1619,13 @@ pub enum VisualizationTaskOutput {
 ///     }
 /// }
 /// ```
+#[cfg(not(target_arch = "wasm32"))]
 pub struct AsyncVisualizationPipeline {
     _pool: Arc<dyn DataTaskPool>,
     pending: Vec<Box<dyn DataTaskResultReceiver<VisualizationTaskOutput>>>,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl AsyncVisualizationPipeline {
     /// Create a new async visualization pipeline backed by the given task pool.
     pub fn new(pool: Arc<dyn DataTaskPool>) -> Self {

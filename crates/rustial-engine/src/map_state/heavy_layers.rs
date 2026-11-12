@@ -142,7 +142,7 @@ impl MapState {
         for resolved_layer in resolved {
             self.streamed_vector_layer_fingerprints
                 .insert(resolved_layer.layer_key.clone(), resolved_layer.fingerprint);
-            let vec_flatten_start = std::time::Instant::now();
+            let vec_flatten_start = web_time::Instant::now();
             let flattened_inputs =
                 retain_flattened_features.then(|| resolved_layer.rebuild_feature_inputs());
 

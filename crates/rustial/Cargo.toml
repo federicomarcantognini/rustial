@@ -31,7 +31,7 @@ geopackage = ["rustial-engine/geopackage"]
 gltf = ["rustial-engine/gltf"]
 obj = ["rustial-engine/obj"]
 shapefile = ["rustial-engine/shapefile"]
-terrain-rgb = ["dep:reqwest", "dep:image"]
+terrain-rgb = ["dep:reqwest", "dep:image", "dep:wasm-bindgen-futures"]
 
 [dependencies]
 rustial-geo.workspace = true
@@ -42,13 +42,21 @@ rustial-renderer-scena = { workspace = true, optional = true }
 glam.workspace = true
 log.workspace = true
 thiserror.workspace = true
-reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls"], optional = true }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"], optional = true }
 image = { version = "0.25", default-features = false, features = ["png"], optional = true }
 # `bevy` is only needed by the `cross-parity` integration test. It is pulled in
 # via the `cross-parity` feature (not as an unconditional dev-dependency) so the
 # scena renderer column — which forces glam `scalar-math`, incompatible with
 # Bevy's reflect types — can build and test without a conflicting Bevy in-graph.
 bevy = { workspace = true, optional = true }
+
+# Native terrain sources fetch each tile with a blocking client on its own
+# thread; browsers fetch asynchronously on the page's event loop.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+reqwest = { version = "0.12", default-features = false, features = ["blocking"], optional = true }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen-futures = { version = "0.4", optional = true }
 
 [dev-dependencies]
 pollster = "0.4"

@@ -47,13 +47,15 @@
 use crate::io::{HttpClient, HttpRequest, HttpResponse};
 use crate::mvt::{decode_mvt, MvtDecodeOptions};
 use crate::tile_source::{
-    RevalidationHint, TileData, TileError, TileFreshness, TileResponse, TileSource, VectorTileData,
+    parse_http_date, RevalidationHint, TileData, TileError, TileFreshness, TileResponse,
+    TileSource, VectorTileData,
 };
 use crate::tilejson::TileJson;
 use rustial_math::TileId;
 use std::collections::HashMap;
 use std::sync::Mutex;
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
+use web_time::SystemTime;
 
 // ---------------------------------------------------------------------------
 // Freshness parsing (shared with HttpTileSource)
@@ -88,11 +90,7 @@ fn parse_http_freshness(response: &HttpResponse) -> TileFreshness {
         .map(|max_age| max_age.saturating_sub(age))
         .map(Duration::from_secs)
         .and_then(|ttl| now.checked_add(ttl))
-        .or_else(|| {
-            response
-                .header("expires")
-                .and_then(|value| httpdate::parse_http_date(value).ok())
-        });
+        .or_else(|| response.header("expires").and_then(parse_http_date));
 
     TileFreshness {
         expires_at,

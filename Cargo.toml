@@ -66,6 +66,10 @@ env_logger = "0.11"
 # Error handling
 thiserror = "2"
 
+# Clocks: re-exports `std::time` natively and reads `performance.now()` /
+# `Date.now()` in browsers, where the `std` clocks panic.
+web-time = "1.1"
+
 # Planar geometry (buffer / boolean ops)
 geo = "0.33"
 

@@ -10,8 +10,10 @@
 //! | [`MapTilerTerrainSource`] | MapTiler Terrain-RGB v2 | [`TerrainRgbEncoding::Mapbox`] |
 //! | [`MapboxTerrainSource`] | Mapbox / MapTiler (user-supplied URL) | [`TerrainRgbEncoding::Mapbox`] |
 //!
-//! All sources spawn a background thread per tile request so the
-//! calling thread (engine update loop) is never blocked.
+//! Natively, every source fetches each tile with a blocking client on its
+//! own background thread; in browsers tiles are fetched asynchronously on
+//! the page's event loop. Either way the calling thread (engine update
+//! loop) is never blocked.
 //!
 //! # Example
 //!
@@ -36,6 +38,9 @@ use std::time::Duration;
 
 const DEFAULT_MAX_CONCURRENT_TERRAIN_REQUESTS: usize = 32;
 
+/// Upper bound on one terrain tile request, from connect to the last body byte.
+const TERRAIN_REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
+
 /// Environment variable used by MapTiler-backed helper constructors.
 pub const MAPTILER_API_KEY_ENV: &str = "MAPTILER_API_KEY";
 
@@ -43,15 +48,42 @@ pub const MAPTILER_API_KEY_ENV: &str = "MAPTILER_API_KEY";
 // Shared internals
 // ---------------------------------------------------------------------------
 
+#[cfg(not(target_arch = "wasm32"))]
+type TerrainHttpClient = reqwest::blocking::Client;
+#[cfg(target_arch = "wasm32")]
+type TerrainHttpClient = reqwest::Client;
+
+type TerrainResults = Arc<Mutex<Vec<(TileId, Result<ElevationGrid, TerrainError>)>>>;
+
+/// Build the HTTP client shared by every request of one terrain source.
+#[cfg(not(target_arch = "wasm32"))]
+fn terrain_http_client() -> TerrainHttpClient {
+    reqwest::blocking::Client::builder()
+        .user_agent("rustial/0.1")
+        .build()
+        .unwrap_or_else(|_| reqwest::blocking::Client::new())
+}
+
+/// Build the HTTP client shared by every request of one terrain source.
+///
+/// Browsers always send their own `User-Agent`; overriding it would only add
+/// a CORS preflight to every tile request.
+#[cfg(target_arch = "wasm32")]
+fn terrain_http_client() -> TerrainHttpClient {
+    reqwest::Client::new()
+}
+
 /// Fetch a Terrain-RGB PNG tile and decode it into an [`ElevationGrid`].
+#[cfg(not(target_arch = "wasm32"))]
 fn fetch_terrain_rgb_tile(
     id: TileId,
     url: &str,
-    client: &reqwest::blocking::Client,
+    client: &TerrainHttpClient,
     encoding: TerrainRgbEncoding,
 ) -> Result<ElevationGrid, TerrainError> {
     let resp = client
         .get(url)
+        .timeout(TERRAIN_REQUEST_TIMEOUT)
         .send()
         .map_err(|e| TerrainError::Network(format!("{e}")))?;
 
@@ -62,8 +94,42 @@ fn fetch_terrain_rgb_tile(
     let bytes = resp
         .bytes()
         .map_err(|e| TerrainError::Network(format!("{e}")))?;
+    decode_terrain_rgb_tile(id, &bytes, encoding)
+}
 
-    let img = image::load_from_memory(&bytes).map_err(|e| TerrainError::Decode(format!("{e}")))?;
+/// Fetch a Terrain-RGB PNG tile and decode it into an [`ElevationGrid`].
+#[cfg(target_arch = "wasm32")]
+async fn fetch_terrain_rgb_tile(
+    id: TileId,
+    url: &str,
+    client: &TerrainHttpClient,
+    encoding: TerrainRgbEncoding,
+) -> Result<ElevationGrid, TerrainError> {
+    let resp = client
+        .get(url)
+        .timeout(TERRAIN_REQUEST_TIMEOUT)
+        .send()
+        .await
+        .map_err(|e| TerrainError::Network(format!("{e}")))?;
+
+    if !resp.status().is_success() {
+        return Err(TerrainError::Network(format!("HTTP {}", resp.status())));
+    }
+
+    let bytes = resp
+        .bytes()
+        .await
+        .map_err(|e| TerrainError::Network(format!("{e}")))?;
+    decode_terrain_rgb_tile(id, &bytes, encoding)
+}
+
+/// Decode a Terrain-RGB PNG payload into an [`ElevationGrid`].
+fn decode_terrain_rgb_tile(
+    id: TileId,
+    bytes: &[u8],
+    encoding: TerrainRgbEncoding,
+) -> Result<ElevationGrid, TerrainError> {
+    let img = image::load_from_memory(bytes).map_err(|e| TerrainError::Decode(format!("{e}")))?;
     let rgba = img.to_rgba8();
     let (w, h) = (rgba.width(), rgba.height());
 
@@ -71,13 +137,12 @@ fn fetch_terrain_rgb_tile(
         .ok_or_else(|| TerrainError::Decode("grid size mismatch".into()))
 }
 
-/// Shared plumbing for a thread-per-request terrain source.
-#[allow(clippy::type_complexity)]
+/// Shared plumbing for a concurrency-limited terrain source.
 struct TerrainSourceInner {
     url_template: String,
     encoding: TerrainRgbEncoding,
-    client: Arc<reqwest::blocking::Client>,
-    results: Arc<Mutex<Vec<(TileId, Result<ElevationGrid, TerrainError>)>>>,
+    client: Arc<TerrainHttpClient>,
+    results: TerrainResults,
     in_flight: Mutex<HashSet<TileId>>,
     queued: Mutex<VecDeque<TileId>>,
     max_concurrent: usize,
@@ -86,16 +151,10 @@ struct TerrainSourceInner {
 
 impl TerrainSourceInner {
     fn new(url_template: String, encoding: TerrainRgbEncoding) -> Self {
-        let client = reqwest::blocking::Client::builder()
-            .user_agent("rustial/0.1")
-            .timeout(Duration::from_secs(15))
-            .build()
-            .unwrap_or_else(|_| reqwest::blocking::Client::new());
-
         Self {
             url_template,
             encoding,
-            client: Arc::new(client),
+            client: Arc::new(terrain_http_client()),
             results: Arc::new(Mutex::new(Vec::new())),
             in_flight: Mutex::new(HashSet::new()),
             queued: Mutex::new(VecDeque::new()),
@@ -122,8 +181,16 @@ impl TerrainSourceInner {
         let results = Arc::clone(&self.results);
         let encoding = self.encoding;
 
+        #[cfg(not(target_arch = "wasm32"))]
         std::thread::spawn(move || {
             let result = fetch_terrain_rgb_tile(id, &url, &client, encoding);
+            if let Ok(mut r) = results.lock() {
+                r.push((id, result));
+            }
+        });
+        #[cfg(target_arch = "wasm32")]
+        wasm_bindgen_futures::spawn_local(async move {
+            let result = fetch_terrain_rgb_tile(id, &url, &client, encoding).await;
             if let Ok(mut r) = results.lock() {
                 r.push((id, result));
             }
@@ -252,7 +319,7 @@ impl ElevationSource for TerrainSourceInner {
 /// the [AWS Terrain Tiles](https://registry.opendata.aws/terrain-tiles/)
 /// public S3 bucket using **Terrarium** encoding.
 ///
-/// Tiles are fetched as PNG over HTTPS on background threads.  No API
+/// Tiles are fetched as PNG over HTTPS without blocking the caller.  No API
 /// key is required.
 ///
 /// # Default URL

@@ -24,13 +24,14 @@
 
 use crate::io::{FetchPool, HttpClient, HttpResponse};
 use crate::tile_source::{
-    DecodedImage, TileData, TileDecoder, TileError, TileFreshness, TileResponse, TileSource,
-    TileSourceDiagnostics, TileSourceFailureDiagnostics,
+    parse_http_date, DecodedImage, TileData, TileDecoder, TileError, TileFreshness, TileResponse,
+    TileSource, TileSourceDiagnostics, TileSourceFailureDiagnostics,
 };
 use rustial_math::TileId;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
+use web_time::SystemTime;
 
 /// Default shared raster tile URL used by built-in examples and integrations.
 ///
@@ -112,11 +113,7 @@ fn parse_http_freshness(response: &HttpResponse) -> TileFreshness {
         .map(|max_age| max_age.saturating_sub(age))
         .map(Duration::from_secs)
         .and_then(|ttl| now.checked_add(ttl))
-        .or_else(|| {
-            response
-                .header("expires")
-                .and_then(|value| httpdate::parse_http_date(value).ok())
-        });
+        .or_else(|| response.header("expires").and_then(parse_http_date));
 
     TileFreshness {
         expires_at,

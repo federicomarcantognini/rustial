@@ -4,7 +4,7 @@ use crate::plugin::MapStateResource;
 use bevy::prelude::*;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
-use std::time::Instant;
+use web_time::Instant;
 
 // ---------------------------------------------------------------------------
 // Per-system update-phase instrumentation

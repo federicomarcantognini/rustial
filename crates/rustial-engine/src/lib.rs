@@ -527,11 +527,13 @@ pub use mvt::{decode_mvt, DecodedVectorTile, MvtDecodeOptions, MvtError};
 // ---------------------------------------------------------------------------
 
 pub use async_data::{
-    partition_features_by_tile, AsyncVisualizationPipeline, BoundedThreadDataTaskPool,
-    DataTaskPool, DataTaskResultReceiver, MvtDecodeOutput, TerrainCacheKey, TerrainTaskInput,
-    TerrainTaskOutput, ThreadDataTaskPool, VectorBucketKey, VectorCacheKey, VectorTaskInput,
-    VectorTaskOutput, VisualizationTaskOutput,
+    partition_features_by_tile, DataTaskPool, DataTaskResultReceiver, MvtDecodeOutput,
+    TerrainCacheKey, TerrainTaskInput, TerrainTaskOutput, VectorBucketKey, VectorCacheKey,
+    VectorTaskInput, VectorTaskOutput, VisualizationTaskOutput,
 };
+// Thread-backed executors; browsers run the engine's synchronous path instead.
+#[cfg(not(target_arch = "wasm32"))]
+pub use async_data::{AsyncVisualizationPipeline, BoundedThreadDataTaskPool, ThreadDataTaskPool};
 
 // ---------------------------------------------------------------------------
 // Compile-time Send + Sync assertions

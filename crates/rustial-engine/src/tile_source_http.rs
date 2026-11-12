@@ -60,13 +60,14 @@
 
 use crate::io::{HttpClient, HttpRequest, HttpResponse};
 use crate::tile_source::{
-    DecodedImage, RevalidationHint, TileData, TileDecoder, TileError, TileFreshness, TileResponse,
-    TileSource, TileSourceDiagnostics, TileSourceFailureDiagnostics,
+    parse_http_date, DecodedImage, RevalidationHint, TileData, TileDecoder, TileError,
+    TileFreshness, TileResponse, TileSource, TileSourceDiagnostics, TileSourceFailureDiagnostics,
 };
 use rustial_math::TileId;
 use std::collections::HashMap;
 use std::sync::Mutex;
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
+use web_time::SystemTime;
 
 fn parse_cache_control_max_age(value: &str) -> Option<u64> {
     for directive in value.split(',') {
@@ -97,11 +98,7 @@ fn parse_http_freshness(response: &HttpResponse) -> TileFreshness {
         .map(|max_age| max_age.saturating_sub(age))
         .map(Duration::from_secs)
         .and_then(|ttl| now.checked_add(ttl))
-        .or_else(|| {
-            response
-                .header("expires")
-                .and_then(|value| httpdate::parse_http_date(value).ok())
-        });
+        .or_else(|| response.header("expires").and_then(parse_http_date));
 
     TileFreshness {
         expires_at,

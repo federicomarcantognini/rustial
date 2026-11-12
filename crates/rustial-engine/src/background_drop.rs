@@ -15,16 +15,26 @@
 //! The thread is started lazily on first use and survives the rest of
 //! the process; there is no explicit shutdown because the cost of
 //! letting the worker keep an open mpsc receiver is negligible.
+//!
+//! Browsers cannot spawn threads, so on `wasm32` values drop in place.
 
-use std::any::Any;
-use std::sync::mpsc::{channel, Sender};
-use std::sync::OnceLock;
+#[cfg(not(target_arch = "wasm32"))]
+use std::{
+    any::Any,
+    sync::{
+        mpsc::{channel, Sender},
+        OnceLock,
+    },
+};
 
 /// Boxed value waiting to be dropped by the background worker.
+#[cfg(not(target_arch = "wasm32"))]
 type DropBox = Box<dyn Any + Send + 'static>;
 
+#[cfg(not(target_arch = "wasm32"))]
 static SENDER: OnceLock<Sender<DropBox>> = OnceLock::new();
 
+#[cfg(not(target_arch = "wasm32"))]
 fn sender() -> &'static Sender<DropBox> {
     SENDER.get_or_init(|| {
         let (tx, rx) = channel::<DropBox>();
@@ -48,6 +58,7 @@ fn sender() -> &'static Sender<DropBox> {
 ///
 /// If the worker channel is unexpectedly closed, the value is dropped
 /// on the current thread as a fallback.
+#[cfg(not(target_arch = "wasm32"))]
 #[inline]
 pub fn defer_drop<T: Send + 'static>(value: T) {
     let boxed: DropBox = Box::new(value);
@@ -55,4 +66,11 @@ pub fn defer_drop<T: Send + 'static>(value: T) {
         // Fallback: drop synchronously if the worker is gone.
         drop(err.0);
     }
+}
+
+/// Drop `value` on the current thread; browsers have no worker to hand it to.
+#[cfg(target_arch = "wasm32")]
+#[inline]
+pub fn defer_drop<T: Send + 'static>(value: T) {
+    drop(value);
 }

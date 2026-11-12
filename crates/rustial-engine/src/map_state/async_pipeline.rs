@@ -75,7 +75,7 @@ impl MapState {
         self.request_coordinator.begin_frame();
 
         // -- Tile layer dispatch (synchronous, throttled during animation) ----
-        let sel_tile_start = std::time::Instant::now();
+        let sel_tile_start = web_time::Instant::now();
         if update_tile_selection {
             let zoom_level = self.zoom_level;
             let camera_world = self.mercator_camera_world();
@@ -186,14 +186,14 @@ impl MapState {
             sel_tile_start.elapsed().as_secs_f32() * 1000.0;
 
         // -- Terrain dispatch (async per-tile) --------------------------------
-        let sel_terrain_start = std::time::Instant::now();
+        let sel_terrain_start = web_time::Instant::now();
         if self.terrain.enabled() {
-            let terr_desired_start = std::time::Instant::now();
+            let terr_desired_start = web_time::Instant::now();
             let terrain_tiles = self.desired_terrain_tiles();
             self.pending_engine_update_breakdown_ms.terr_desired +=
                 terr_desired_start.elapsed().as_secs_f32() * 1000.0;
 
-            let terr_sources_start = std::time::Instant::now();
+            let terr_sources_start = web_time::Instant::now();
             let tile_data = if let Some(ref terrain_tiles) = terrain_tiles {
                 self.terrain
                     .update_sources_with_tiles(terrain_tiles, self.zoom_level)
@@ -213,7 +213,7 @@ impl MapState {
             let resolution = self.terrain.mesh_resolution();
             let exaggeration = self.terrain.vertical_exaggeration();
 
-            let terr_filter_start = std::time::Instant::now();
+            let terr_filter_start = web_time::Instant::now();
             let mut visible_tile_ids: Vec<rustial_math::TileId> =
                 Vec::with_capacity(tile_data.len());
             // Pre-filter: skip materialising a TerrainTaskInput (which clones
@@ -270,7 +270,7 @@ impl MapState {
             self.pending_engine_update_breakdown_ms
                 .terr_tiles_dispatched += tiles_dispatched;
 
-            let terr_prune_start = std::time::Instant::now();
+            let terr_prune_start = web_time::Instant::now();
             pipeline.prune_terrain(&visible_tile_ids);
             self.pending_engine_update_breakdown_ms.terr_prune +=
                 terr_prune_start.elapsed().as_secs_f32() * 1000.0;
@@ -279,15 +279,15 @@ impl MapState {
             sel_terrain_start.elapsed().as_secs_f32() * 1000.0;
 
         // -- Vector layer dispatch ------------------------------------------
-        let sel_vector_start = std::time::Instant::now();
+        let sel_vector_start = web_time::Instant::now();
         let camera_projection = self.camera.projection();
         let camera_meters_per_pixel = self.camera.meters_per_pixel();
         let mut active_layer_ids = Vec::new();
-        let vec_refresh_start = std::time::Instant::now();
+        let vec_refresh_start = web_time::Instant::now();
         let streamed_changes = self.refresh_streamed_vector_layer_features();
         self.pending_engine_update_breakdown_ms.vec_refresh +=
             vec_refresh_start.elapsed().as_secs_f32() * 1000.0;
-        let vec_dispatch_start = std::time::Instant::now();
+        let vec_dispatch_start = web_time::Instant::now();
         // Pending local-layer generation updates collected during the loop below
         // and applied after (to avoid a simultaneous mut borrow of self while
         // self.layers is borrowed immutably by the iterator).
@@ -691,7 +691,7 @@ impl MapState {
         }
 
         // Step 1: Poll pending tasks.
-        let poll_start = std::time::Instant::now();
+        let poll_start = web_time::Instant::now();
         {
             let pipeline = self.async_pipeline.as_mut().expect("checked above");
             pipeline.poll_terrain();
@@ -704,7 +704,7 @@ impl MapState {
             poll_start.elapsed().as_secs_f32() * 1000.0;
 
         // Step 1a: Promote completed background MVT decodes into tile layers.
-        let decode_promote_start = std::time::Instant::now();
+        let decode_promote_start = web_time::Instant::now();
         {
             let decoded = self
                 .async_pipeline
@@ -733,7 +733,7 @@ impl MapState {
         // unchanged and we keep the existing `Arc<Vec<TerrainMeshData>>`
         // instead of re-cloning ~100 meshes (~50 KB each) per frame, which
         // was a 25 ms `cache` outlier on the `bevy_flyto_terrain` capture.
-        let terrain_collect_start = std::time::Instant::now();
+        let terrain_collect_start = web_time::Instant::now();
         {
             let pipeline = self.async_pipeline.as_ref().expect("checked above");
             let version = pipeline.terrain_cache_version();
@@ -758,7 +758,7 @@ impl MapState {
             terrain_collect_start.elapsed().as_secs_f32() * 1000.0;
 
         // Step 2: Gather vector cache keys from layers (immutable borrow of self).
-        let vector_collect_start = std::time::Instant::now();
+        let vector_collect_start = web_time::Instant::now();
         let camera_projection = self.camera.projection();
         let mut vector_cache_keys = Vec::new();
         let mut streamed_bucket_collect_specs: Vec<StreamedBucketCollectSpec> = Vec::new();
@@ -897,7 +897,7 @@ impl MapState {
             vector_collect_start.elapsed().as_secs_f32() * 1000.0;
 
         // Step 4: Symbol placement on the main thread.
-        let symbol_start = std::time::Instant::now();
+        let symbol_start = web_time::Instant::now();
         if had_symbol_layer && !symbol_candidates.is_empty() {
             let meters_per_pixel = self.camera.meters_per_pixel();
             let placed = self.symbol_placement.place_candidates(

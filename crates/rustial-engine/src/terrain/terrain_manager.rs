@@ -944,8 +944,8 @@ impl TerrainManager {
             return Vec::new();
         }
 
-        let fn_start = std::time::Instant::now();
-        let phase_poll_start = std::time::Instant::now();
+        let fn_start = web_time::Instant::now();
+        let phase_poll_start = web_time::Instant::now();
         let completed = self.config.source.poll();
         let mut n_completed = 0_usize;
         let mut changed_tiles = std::collections::HashSet::new();
@@ -973,7 +973,7 @@ impl TerrainManager {
 
         self.last_desired_zoom = zoom;
 
-        let phase_sets_start = std::time::Instant::now();
+        let phase_sets_start = web_time::Instant::now();
         let source_max_zoom = self.config.source_max_zoom;
         let desired_set: std::collections::HashSet<TileId> = desired.iter().copied().collect();
         let source_tiles: std::collections::HashSet<TileId> = desired
@@ -990,7 +990,7 @@ impl TerrainManager {
         }
         let t_sets_ms = phase_sets_start.elapsed().as_secs_f32() * 1000.0;
 
-        let phase_cancel_start = std::time::Instant::now();
+        let phase_cancel_start = web_time::Instant::now();
         let stale_pending: Vec<_> = self
             .pending
             .iter()
@@ -1005,13 +1005,13 @@ impl TerrainManager {
         }
         let t_cancel_ms = phase_cancel_start.elapsed().as_secs_f32() * 1000.0;
 
-        let phase_evict_start = std::time::Instant::now();
+        let phase_evict_start = web_time::Instant::now();
         let mut retain_set = desired_set.clone();
         retain_set.extend(source_tiles.iter().copied());
         self.evict_outside(&retain_set);
         let t_evict_ms = phase_evict_start.elapsed().as_secs_f32() * 1000.0;
 
-        let phase_request_start = std::time::Instant::now();
+        let phase_request_start = web_time::Instant::now();
         let mut n_request = 0_usize;
         for source_tile in &source_tiles {
             if !self.cache.contains_key(source_tile) && !self.pending.contains(source_tile) {
@@ -1022,7 +1022,7 @@ impl TerrainManager {
         }
         let t_request_ms = phase_request_start.elapsed().as_secs_f32() * 1000.0;
 
-        let phase_build_start = std::time::Instant::now();
+        let phase_build_start = web_time::Instant::now();
         // See note on `update_sources`: elevation grids are NOT cloned
         // here.  Callers fetch them lazily via `elevation_grid_for_dispatch`.
         let mut result = Vec::with_capacity(desired.len());
@@ -1040,11 +1040,11 @@ impl TerrainManager {
         let total_ms = fn_start.elapsed().as_secs_f32() * 1000.0;
         if total_ms > 5.0 {
             thread_local! {
-                static LAST_SOURCES_LOG: std::cell::Cell<Option<std::time::Instant>>
+                static LAST_SOURCES_LOG: std::cell::Cell<Option<web_time::Instant>>
                     = const { std::cell::Cell::new(None) };
             }
             LAST_SOURCES_LOG.with(|cell| {
-                let now = std::time::Instant::now();
+                let now = web_time::Instant::now();
                 let should_log = match cell.get() {
                     None => true,
                     Some(prev) => now.duration_since(prev).as_millis() >= 1000,

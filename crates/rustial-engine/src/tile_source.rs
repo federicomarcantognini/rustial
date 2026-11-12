@@ -6,8 +6,8 @@ use std::collections::hash_map::DefaultHasher;
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
-use std::time::SystemTime;
 use thiserror::Error;
+use web_time::SystemTime;
 
 /// Number of bytes per pixel for RGBA8 imagery.
 const RGBA8_BYTES_PER_PIXEL: usize = 4;
@@ -364,6 +364,19 @@ impl TileFreshness {
     pub fn is_expired(&self) -> bool {
         self.is_expired_at(SystemTime::now())
     }
+}
+
+/// Parse an HTTP-date header value (e.g. `Expires`) into the engine clock.
+///
+/// `httpdate` yields `std::time::SystemTime`, whose clock browsers cannot
+/// read; re-basing on the Unix epoch produces the `web_time` type used on
+/// every target. Pre-epoch dates clamp to the epoch and so read as expired.
+pub(crate) fn parse_http_date(value: &str) -> Option<SystemTime> {
+    let date = httpdate::parse_http_date(value).ok()?;
+    let since_epoch = date
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default();
+    Some(SystemTime::UNIX_EPOCH + since_epoch)
 }
 
 /// Hints passed to [`TileSource::request_revalidate`] so that the

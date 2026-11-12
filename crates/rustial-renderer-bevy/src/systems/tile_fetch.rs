@@ -43,9 +43,11 @@
 //!
 //! ## Runtime bridging
 //!
-//! `reqwest` still requires a tokio runtime.  This module therefore creates a
-//! dedicated tokio runtime at startup and exposes a small adapter
-//! ([`BevyHttpClient`]) that satisfies the engine's [`HttpClient`] trait.
+//! Natively, `reqwest` requires a Tokio runtime, so this module creates a
+//! dedicated one at startup. In browsers `reqwest` is backed by `fetch` and
+//! its futures run on the page's event loop via
+//! `wasm_bindgen_futures::spawn_local`. Either way a small adapter
+//! ([`BevyHttpClient`]) satisfies the engine's [`HttpClient`] trait.
 //! Completed responses are returned through an internal shared queue and picked
 //! up by the engine when `TileManager::poll()` runs during `MapState::update()`.
 // ---------------------------------------------------------------------------
@@ -235,11 +237,28 @@ impl TileFetchConfig {
     }
 }
 
-#[derive(Resource)]
-pub(crate) struct TokioRuntime(pub Arc<tokio::runtime::Runtime>);
-
+/// Transport behind the built-in HTTP tile layer: one shared `reqwest`
+/// client plus, natively, the dedicated Tokio runtime that drives it.
 #[derive(Resource, Clone)]
-pub(crate) struct SharedReqwestClient(pub Arc<reqwest::Client>);
+pub(crate) struct TileHttpTransport {
+    client: Arc<reqwest::Client>,
+    #[cfg(not(target_arch = "wasm32"))]
+    runtime: Arc<tokio::runtime::Runtime>,
+}
+
+impl TileHttpTransport {
+    /// Drive `request` to completion without blocking the caller.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn spawn(&self, request: impl std::future::Future<Output = ()> + Send + 'static) {
+        self.runtime.spawn(request);
+    }
+
+    /// Drive `request` to completion on the page's event loop.
+    #[cfg(target_arch = "wasm32")]
+    fn spawn(&self, request: impl std::future::Future<Output = ()> + 'static) {
+        wasm_bindgen_futures::spawn_local(request);
+    }
+}
 
 #[derive(Resource, Default)]
 #[allow(clippy::type_complexity)]
@@ -259,65 +278,23 @@ pub struct SharedHttpClientResource(pub SharedHttpClient);
 #[derive(Clone)]
 #[allow(clippy::type_complexity)]
 struct BevyHttpClient {
-    client: Arc<reqwest::Client>,
-    runtime: Arc<tokio::runtime::Runtime>,
+    transport: TileHttpTransport,
     completed: Arc<Mutex<Vec<(String, Result<HttpResponse, String>)>>>,
 }
 
 impl HttpClient for BevyHttpClient {
     fn send(&self, request: HttpRequest) {
-        let client = Arc::clone(&self.client);
+        let client = Arc::clone(&self.transport.client);
         let completed = Arc::clone(&self.completed);
         let method = request.method.clone();
         let url = request.url.clone();
         let headers = request.headers.clone();
 
-        self.runtime.spawn(async move {
+        self.transport.spawn(async move {
             let mut result = fetch_http_response(client.as_ref(), &method, &url, &headers).await;
-
-            // Pre-decode image responses on the tokio blocking pool so the
-            // engine main thread does not pay PNG/JPEG/WebP decode cost
-            // when many tiles complete in the same frame.  Decode runs
-            // on a worker thread; the engine sees `pre_decoded = Some(..)`
-            // and skips its `TileDecoder` invocation entirely.
             if let Ok(resp) = result.as_mut() {
                 if resp.is_success() && is_image_response(resp) {
-                    let body = std::mem::take(&mut resp.body);
-                    let decode = tokio::task::spawn_blocking(move || {
-                        let img = image::load_from_memory(&body)
-                            .map_err(|e| e.to_string())?
-                            .to_rgba8();
-                        let (w, h) = (img.width(), img.height());
-                        let data: std::sync::Arc<Vec<u8>> = img.into_raw().into();
-                        // Build the full mip pyramid here, on the tokio
-                        // blocking pool, so the renderer main thread never
-                        // pays the per-pixel sRGB->linear downsample when a
-                        // tile burst (e.g. a fly-to landing) completes in one
-                        // frame.  On the rare build error we fall through with
-                        // `None`; the upload path will regenerate on demand.
-                        let mip_chain = DecodedImage::new(w, h, std::sync::Arc::clone(&data))
-                            .build_mip_chain_rgba8()
-                            .ok()
-                            .map(std::sync::Arc::new);
-                        Ok::<_, String>((body, w, h, data, mip_chain))
-                    })
-                    .await;
-                    match decode {
-                        Ok(Ok((body, w, h, data, mip_chain))) => {
-                            resp.body = body;
-                            let mut decoded = DecodedImage::new(w, h, data);
-                            decoded.mip_chain = mip_chain;
-                            resp.pre_decoded = Some(decoded);
-                        }
-                        Ok(Err(_decode_err)) => {
-                            // Leave body empty and pre_decoded None;
-                            // engine's decoder path will surface the
-                            // failure to the tile manager.
-                        }
-                        Err(_join_err) => {
-                            // spawn_blocking panicked; nothing to do.
-                        }
-                    }
+                    pre_decode_image(resp).await;
                 }
             }
 
@@ -334,6 +311,52 @@ impl HttpClient for BevyHttpClient {
             Vec::new()
         }
     }
+}
+
+/// Pre-decode an image response so the engine skips its [`TileDecoder`].
+///
+/// Natively the decode runs on Tokio's bounded blocking pool, so neither the
+/// IO workers nor the engine main thread pay PNG/JPEG/WebP decode cost when
+/// many tiles complete in the same frame. Browsers have no blocking pool; the
+/// decode runs in the fetch completion task, spreading the cost across
+/// event-loop turns instead of one engine poll. On failure the body is left
+/// empty and `pre_decoded` unset, so the engine's decoder path surfaces the
+/// error to the tile manager.
+async fn pre_decode_image(resp: &mut HttpResponse) {
+    let body = std::mem::take(&mut resp.body);
+
+    #[cfg(not(target_arch = "wasm32"))]
+    let Ok((body, decoded)) = tokio::task::spawn_blocking(move || {
+        let decoded = decode_image_tile(&body);
+        (body, decoded)
+    })
+    .await
+    else {
+        return;
+    };
+    #[cfg(target_arch = "wasm32")]
+    let decoded = decode_image_tile(&body);
+
+    if let Ok(decoded) = decoded {
+        resp.body = body;
+        resp.pre_decoded = Some(decoded);
+    }
+}
+
+/// Decode an image tile to RGBA8 together with its full mip pyramid.
+///
+/// Building the pyramid here keeps the per-pixel sRGB->linear downsample off
+/// the renderer main thread when a tile burst (e.g. a fly-to landing)
+/// completes in one frame. A pyramid build error leaves `mip_chain` unset;
+/// the upload path regenerates it on demand.
+fn decode_image_tile(body: &[u8]) -> Result<DecodedImage, String> {
+    let img = image::load_from_memory(body)
+        .map_err(|e| e.to_string())?
+        .to_rgba8();
+    let (w, h) = (img.width(), img.height());
+    let mut decoded = DecodedImage::new(w, h, Arc::new(img.into_raw()));
+    decoded.mip_chain = decoded.build_mip_chain_rgba8().ok().map(Arc::new);
+    Ok(decoded)
 }
 
 /// Best-effort detection of an image response so we only pre-decode
@@ -374,6 +397,7 @@ impl TileDecoder for BevyImageTileDecoder {
 
 /// Build the shared reqwest client and dedicated tokio runtime used by the
 /// built-in engine-owned HTTP tile layer.
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn init_http_client(mut commands: Commands) {
     // Size the tokio worker pool against available cores so reqwest can
     // drive TLS handshakes, HTTP/2 streams, and the per-response
@@ -418,7 +442,6 @@ pub(crate) fn init_http_client(mut commands: Commands) {
 
     let client = rt.block_on(async {
         reqwest::Client::builder()
-            .timeout(std::time::Duration::from_secs(DEFAULT_TIMEOUT_SECS))
             // Keep more idle connections warm per host so bursty tile
             // selection (post fly_to) does not pay TCP+TLS handshake on
             // every request.  With HTTP/2 a single connection multiplexes
@@ -437,8 +460,10 @@ pub(crate) fn init_http_client(mut commands: Commands) {
             .expect("failed to build HTTP client")
     });
 
-    commands.insert_resource(TokioRuntime(Arc::new(rt)));
-    commands.insert_resource(SharedReqwestClient(Arc::new(client)));
+    commands.insert_resource(TileHttpTransport {
+        client: Arc::new(client),
+        runtime: Arc::new(rt),
+    });
     commands.init_resource::<BevyHttpClientState>();
 
     // The SharedHttpClientResource is created lazily in
@@ -446,17 +471,28 @@ pub(crate) fn init_http_client(mut commands: Commands) {
     // available, because it needs the completed-response queue.
 }
 
+/// Build the shared reqwest client used by the built-in engine-owned HTTP
+/// tile layer.
+///
+/// Browsers back `reqwest` with `fetch`, which owns connection pooling and
+/// keep-alive, so there is no runtime to build and no transport to tune.
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn init_http_client(mut commands: Commands) {
+    commands.insert_resource(TileHttpTransport {
+        client: Arc::new(reqwest::Client::new()),
+    });
+    commands.init_resource::<BevyHttpClientState>();
+}
+
 /// Install the built-in engine-owned HTTP raster tile layer into `MapState`.
 pub(crate) fn setup_engine_http_tile_layer(
     mut commands: Commands,
     mut state: ResMut<MapStateResource>,
     config: Res<TileFetchConfig>,
-    rt: Option<Res<TokioRuntime>>,
-    client: Option<Res<SharedReqwestClient>>,
+    transport: Option<Res<TileHttpTransport>>,
     http_state: Option<Res<BevyHttpClientState>>,
 ) {
-    let Some(rt) = rt else { return };
-    let Some(client) = client else { return };
+    let Some(transport) = transport else { return };
     let Some(http_state) = http_state else { return };
 
     let already_present = state
@@ -471,8 +507,7 @@ pub(crate) fn setup_engine_http_tile_layer(
     let shared = PooledRasterTileSourceConfig::from(&*config);
 
     let bevy_client = BevyHttpClient {
-        client: Arc::clone(&client.0),
-        runtime: Arc::clone(&rt.0),
+        transport: transport.clone(),
         completed: Arc::clone(&http_state.completed),
     };
 
@@ -757,7 +792,9 @@ async fn fetch_http_response(
     headers: &[(String, String)],
 ) -> Result<HttpResponse, String> {
     let req_method = reqwest::Method::from_bytes(method.as_bytes()).unwrap_or(reqwest::Method::GET);
-    let mut req = client.request(req_method, url);
+    let mut req = client
+        .request(req_method, url)
+        .timeout(std::time::Duration::from_secs(DEFAULT_TIMEOUT_SECS));
     for (name, value) in headers {
         req = req.header(name, value);
     }
@@ -786,18 +823,17 @@ mod tests {
     use crate::plugin::MapStateResource;
     use rustial_engine::{GeoCoord, MapState};
 
-    fn test_runtime() -> Arc<tokio::runtime::Runtime> {
-        Arc::new(
-            tokio::runtime::Builder::new_multi_thread()
-                .worker_threads(1)
-                .enable_all()
-                .build()
-                .expect("tokio runtime"),
-        )
-    }
-
-    fn test_client() -> Arc<reqwest::Client> {
-        Arc::new(reqwest::Client::builder().build().expect("reqwest client"))
+    fn test_transport() -> TileHttpTransport {
+        TileHttpTransport {
+            client: Arc::new(reqwest::Client::builder().build().expect("reqwest client")),
+            runtime: Arc::new(
+                tokio::runtime::Builder::new_multi_thread()
+                    .worker_threads(1)
+                    .enable_all()
+                    .build()
+                    .expect("tokio runtime"),
+            ),
+        }
     }
 
     #[test]
@@ -805,8 +841,7 @@ mod tests {
         let mut app = App::new();
         app.insert_resource(MapStateResource(MapState::new()));
         app.insert_resource(TileFetchConfig::default());
-        app.insert_resource(TokioRuntime(test_runtime()));
-        app.insert_resource(SharedReqwestClient(test_client()));
+        app.insert_resource(test_transport());
         app.init_resource::<BevyHttpClientState>();
         app.add_systems(Startup, setup_engine_http_tile_layer);
 
@@ -829,8 +864,7 @@ mod tests {
             max_visible_per_frame: 48,
             ..TileFetchConfig::default()
         });
-        app.insert_resource(TokioRuntime(test_runtime()));
-        app.insert_resource(SharedReqwestClient(test_client()));
+        app.insert_resource(test_transport());
         app.init_resource::<BevyHttpClientState>();
         app.add_systems(Startup, setup_engine_http_tile_layer);
 
@@ -857,8 +891,7 @@ mod tests {
         let mut app = App::new();
         app.insert_resource(MapStateResource(MapState::new()));
         app.insert_resource(TileFetchConfig::default());
-        app.insert_resource(TokioRuntime(test_runtime()));
-        app.insert_resource(SharedReqwestClient(test_client()));
+        app.insert_resource(test_transport());
         app.init_resource::<BevyHttpClientState>();
         app.add_systems(Startup, setup_engine_http_tile_layer);
 
@@ -899,8 +932,7 @@ mod tests {
         let mut app = App::new();
         app.insert_resource(MapStateResource(MapState::new()));
         app.insert_resource(TileFetchConfig::default());
-        app.insert_resource(TokioRuntime(test_runtime()));
-        app.insert_resource(SharedReqwestClient(test_client()));
+        app.insert_resource(test_transport());
         app.init_resource::<BevyHttpClientState>();
         app.add_systems(Startup, setup_engine_http_tile_layer);
 
