@@ -9,11 +9,13 @@ use crate::terrain::mesh::{
     build_terrain_descriptor_with_source_data, skirt_height, TerrainMeshData,
 };
 use crate::tile_manager::TileTextureRegion;
+use crate::tile_retry::TileRetryBackoff;
 use rustial_math::{
     visible_tiles, visible_tiles_lod, ElevationGrid, GeoCoord, TileId, WorldBounds,
 };
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
+use web_time::Instant;
 
 /// Snapshot diagnostics for the terrain pipeline.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -192,6 +194,8 @@ pub struct TerrainManager {
     /// in [`TerrainElevationSignature`] to invalidate vector elevation-context
     /// caches exactly when `elevation_at` results may have changed.
     elevation_data_version: u64,
+    /// Exponential backoff for source tiles whose elevation fetch failed.
+    retry_backoff: TileRetryBackoff,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -285,6 +289,66 @@ impl TerrainManager {
         self.last_touched.insert(tile, stamp);
     }
 
+    /// Poll completed elevation fetches and fold them into the cache.
+    ///
+    /// New grids are expanded with a clamped 1-sample border before
+    /// insertion (one allocation per tile, at load time only).  Borders of
+    /// changed tiles and their neighbours are then patched in place, and
+    /// every tile whose elevation changed -- from new source data or from
+    /// border patching -- gets a fresh generation.  Failed fetches enter the
+    /// retry backoff.  Returns the number of completed fetches.
+    fn poll_completed(&mut self, now: Instant) -> usize {
+        let completed = self.config.source.poll();
+        let completed_count = completed.len();
+        let mut changed_tiles = HashSet::new();
+        for (id, result) in completed {
+            self.pending.remove(&id);
+            match result {
+                Ok(grid) => {
+                    self.retry_backoff.record_success(id);
+                    let expanded = expand_with_clamped_border(&grid);
+                    self.cache.insert(id, Arc::new(expanded));
+                    self.touch_tile(id);
+                    changed_tiles.insert(id);
+                }
+                Err(_) => self.retry_backoff.record_failure(id, now),
+            }
+        }
+
+        if !changed_tiles.is_empty() {
+            let backfill_modified =
+                patch_changed_tiles(&mut self.cache, &mut self.backfill_states, &changed_tiles);
+            let generation = self.next_generation;
+            self.next_generation += 1;
+            for tile_id in changed_tiles.iter().chain(backfill_modified.iter()) {
+                self.tile_generations.insert(*tile_id, generation);
+            }
+            self.elevation_data_version = self.elevation_data_version.wrapping_add(1);
+        }
+        completed_count
+    }
+
+    /// Request every source tile that is neither cached nor in flight and
+    /// whose retry backoff has elapsed.  Returns the number of new requests.
+    fn request_missing_source_tiles(
+        &mut self,
+        source_tiles: &HashSet<TileId>,
+        now: Instant,
+    ) -> usize {
+        let mut requested = 0;
+        for source_tile in source_tiles {
+            if !self.cache.contains_key(source_tile)
+                && !self.pending.contains(source_tile)
+                && self.retry_backoff.is_due(*source_tile, now)
+            {
+                self.config.source.request(*source_tile);
+                self.pending.insert(*source_tile);
+                requested += 1;
+            }
+        }
+        requested
+    }
+
     /// Create a new terrain manager.
     pub fn new(config: TerrainConfig, max_cache: usize) -> Self {
         Self {
@@ -306,6 +370,7 @@ impl TerrainManager {
             last_frame_key: None,
             hillshade_required: true,
             elevation_data_version: 0,
+            retry_backoff: TileRetryBackoff::default(),
         }
     }
 
@@ -570,39 +635,8 @@ impl TerrainManager {
 
         let source_max_zoom = self.config.source_max_zoom;
 
-        // Poll completed elevation fetches.  New grids are immediately
-        // expanded with a clamped 1-sample border before insertion into
-        // the cache (see `expand_with_clamped_border`).
-        let completed = self.config.source.poll();
-        let mut changed_tiles = std::collections::HashSet::new();
-        for (id, result) in completed {
-            self.pending.remove(&id);
-            if let Ok(grid) = result {
-                // Expand to (W+2)x(H+2) with clamped border -- one
-                // allocation per tile, at load time only.
-                let expanded = expand_with_clamped_border(&grid);
-                self.cache.insert(id, Arc::new(expanded));
-                self.touch_tile(id);
-                changed_tiles.insert(id);
-            }
-        }
-
-        // Incrementally patch borders of changed tiles and their
-        // neighbours.  Only the affected edge strips are overwritten
-        // in-place -- no full-grid copies.
-        if !changed_tiles.is_empty() {
-            let backfill_modified =
-                patch_changed_tiles(&mut self.cache, &mut self.backfill_states, &changed_tiles);
-
-            // Bump generation for tiles whose elevation data changed
-            // (either from new source data or from border patching).
-            let gen = self.next_generation;
-            self.next_generation += 1;
-            for tile_id in changed_tiles.iter().chain(backfill_modified.iter()) {
-                self.tile_generations.insert(*tile_id, gen);
-            }
-            self.elevation_data_version = self.elevation_data_version.wrapping_add(1);
-        }
+        let retry_now = Instant::now();
+        self.poll_completed(retry_now);
 
         self.last_desired_zoom = zoom;
 
@@ -657,12 +691,7 @@ impl TerrainManager {
         // display zoom.  This ensures tiles beyond the source's max
         // zoom reuse parent elevation data instead of generating
         // failed/flat requests.
-        for source_tile in &source_tiles {
-            if !self.cache.contains_key(source_tile) && !self.pending.contains(source_tile) {
-                self.config.source.request(*source_tile);
-                self.pending.insert(*source_tile);
-            }
-        }
+        self.request_missing_source_tiles(&source_tiles, retry_now);
 
         let resolution = self.config.mesh_resolution;
         let placeholder_resolution = pending_placeholder_resolution(resolution);
@@ -830,28 +859,8 @@ impl TerrainManager {
             return Vec::new();
         }
 
-        // Poll completed elevation fetches -- expand on insertion.
-        let completed = self.config.source.poll();
-        let mut changed_tiles = std::collections::HashSet::new();
-        for (id, result) in completed {
-            self.pending.remove(&id);
-            if let Ok(grid) = result {
-                let expanded = expand_with_clamped_border(&grid);
-                self.cache.insert(id, Arc::new(expanded));
-                self.touch_tile(id);
-                changed_tiles.insert(id);
-            }
-        }
-        if !changed_tiles.is_empty() {
-            let backfill_modified =
-                patch_changed_tiles(&mut self.cache, &mut self.backfill_states, &changed_tiles);
-            let gen = self.next_generation;
-            self.next_generation += 1;
-            for tile_id in changed_tiles.iter().chain(backfill_modified.iter()) {
-                self.tile_generations.insert(*tile_id, gen);
-            }
-            self.elevation_data_version = self.elevation_data_version.wrapping_add(1);
-        }
+        let retry_now = Instant::now();
+        self.poll_completed(retry_now);
 
         let desired = if camera_pitch > 0.3 {
             let near_threshold = camera_distance * 1.5;
@@ -903,12 +912,7 @@ impl TerrainManager {
         retain_set.extend(source_tiles.iter().copied());
         self.evict_outside(&retain_set);
 
-        for source_tile in &source_tiles {
-            if !self.cache.contains_key(source_tile) && !self.pending.contains(source_tile) {
-                self.config.source.request(*source_tile);
-                self.pending.insert(*source_tile);
-            }
-        }
+        self.request_missing_source_tiles(&source_tiles, retry_now);
 
         // NOTE: do NOT clone elevation grids here.  Per-frame cloning of
         // ~256 KB Vec<f32> grids for every visible tile was the dominant
@@ -946,29 +950,8 @@ impl TerrainManager {
 
         let fn_start = web_time::Instant::now();
         let phase_poll_start = web_time::Instant::now();
-        let completed = self.config.source.poll();
-        let mut n_completed = 0_usize;
-        let mut changed_tiles = std::collections::HashSet::new();
-        for (id, result) in completed {
-            n_completed += 1;
-            self.pending.remove(&id);
-            if let Ok(grid) = result {
-                let expanded = expand_with_clamped_border(&grid);
-                self.cache.insert(id, Arc::new(expanded));
-                self.touch_tile(id);
-                changed_tiles.insert(id);
-            }
-        }
-        if !changed_tiles.is_empty() {
-            let backfill_modified =
-                patch_changed_tiles(&mut self.cache, &mut self.backfill_states, &changed_tiles);
-            let generation = self.next_generation;
-            self.next_generation += 1;
-            for tile_id in changed_tiles.iter().chain(backfill_modified.iter()) {
-                self.tile_generations.insert(*tile_id, generation);
-            }
-            self.elevation_data_version = self.elevation_data_version.wrapping_add(1);
-        }
+        let retry_now = Instant::now();
+        let n_completed = self.poll_completed(retry_now);
         let t_poll_ms = phase_poll_start.elapsed().as_secs_f32() * 1000.0;
 
         self.last_desired_zoom = zoom;
@@ -1012,14 +995,7 @@ impl TerrainManager {
         let t_evict_ms = phase_evict_start.elapsed().as_secs_f32() * 1000.0;
 
         let phase_request_start = web_time::Instant::now();
-        let mut n_request = 0_usize;
-        for source_tile in &source_tiles {
-            if !self.cache.contains_key(source_tile) && !self.pending.contains(source_tile) {
-                self.config.source.request(*source_tile);
-                self.pending.insert(*source_tile);
-                n_request += 1;
-            }
-        }
+        let n_request = self.request_missing_source_tiles(&source_tiles, retry_now);
         let t_request_ms = phase_request_start.elapsed().as_secs_f32() * 1000.0;
 
         let phase_build_start = web_time::Instant::now();
@@ -1224,6 +1200,9 @@ mod tests {
     use crate::terrain::elevation_source::{ElevationSource, FlatElevationSource};
     use crate::terrain::error::TerrainError;
     use rustial_math::{WebMercator, WorldCoord};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Mutex;
+    use std::time::Duration;
 
     struct PendingElevationSource;
 
@@ -1232,6 +1211,27 @@ mod tests {
 
         fn poll(&self) -> Vec<(TileId, Result<ElevationGrid, TerrainError>)> {
             Vec::new()
+        }
+    }
+
+    /// Fails every requested tile on the next poll and counts the requests.
+    #[derive(Clone, Default)]
+    struct FailingElevationSource {
+        requests: Arc<AtomicUsize>,
+        in_flight: Arc<Mutex<Vec<TileId>>>,
+    }
+
+    impl ElevationSource for FailingElevationSource {
+        fn request(&self, id: TileId) {
+            self.requests.fetch_add(1, Ordering::Relaxed);
+            self.in_flight.lock().unwrap().push(id);
+        }
+
+        fn poll(&self) -> Vec<(TileId, Result<ElevationGrid, TerrainError>)> {
+            std::mem::take(&mut *self.in_flight.lock().unwrap())
+                .into_iter()
+                .map(|id| (id, Err(TerrainError::Network("HTTP 503".into()))))
+                .collect()
         }
     }
 
@@ -1256,6 +1256,27 @@ mod tests {
             0.0,
         );
         assert!(meshes.is_empty());
+    }
+
+    #[test]
+    fn failed_elevation_fetch_is_retried_only_after_backoff() {
+        let source = FailingElevationSource::default();
+        let config = TerrainConfig {
+            enabled: true,
+            source: Box::new(source.clone()),
+            ..TerrainConfig::default()
+        };
+        let mut mgr = TerrainManager::new(config, 100);
+        let desired = [TileId::new(0, 0, 0)];
+
+        for _ in 0..4 {
+            mgr.update_with_tiles(&desired, 0, CameraProjection::WebMercator);
+        }
+        assert_eq!(source.requests.load(Ordering::Relaxed), 1);
+
+        mgr.retry_backoff = TileRetryBackoff::with_delays(Duration::ZERO, Duration::ZERO);
+        mgr.update_with_tiles(&desired, 0, CameraProjection::WebMercator);
+        assert_eq!(source.requests.load(Ordering::Relaxed), 2);
     }
 
     #[test]

@@ -27,9 +27,9 @@
 //! 2. **Loaded** -- the tile data (raster image) is available for
 //!    rendering.
 //! 3. **Failed** -- the fetch failed (network error, 404, decode error).
-//!    Failed entries remain in the cache so the manager does not
-//!    immediately re-request them; they will be evicted naturally by
-//!    the LRU policy.
+//!    Failed entries remain in the cache until the manager's per-tile
+//!    exponential retry backoff elapses and it re-requests them, or until
+//!    the LRU policy evicts them.
 //!
 //! ## Eviction policy
 //!

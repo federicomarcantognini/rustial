@@ -30,6 +30,16 @@
 //! (current/previous desired tiles and ancestors). Stale orphan
 //! completions are ignored instead of displacing useful cached imagery.
 //!
+//! ## Failed requests
+//!
+//! A failed fetch (transport error, HTTP error status, or invalid payload)
+//! is retried with per-tile exponential backoff: one second after the
+//! first failure, doubling per further failure up to one minute.  This
+//! keeps an unreachable or rejecting source (offline network, revoked API
+//! key, rate limit) from receiving a request per visible tile per frame.
+//! The same backoff gates revalidation of expired tiles whose refresh
+//! failed.  Fallback tiles keep covering the failed tile in the meantime.
+//!
 //! ## Parent-tile fallback
 //!
 //! When a tile is not yet loaded, the manager walks up the zoom
@@ -60,6 +70,7 @@
 
 use crate::tile_cache::{TileCache, TileCacheStats};
 use crate::tile_lifecycle::{TileLifecycleDiagnostics, TileLifecycleTracker};
+use crate::tile_retry::TileRetryBackoff;
 use crate::tile_source::{TileData, TileSource, TileSourceDiagnostics};
 use rustial_math::{
     geo_to_tile, tile_bounds_world, FlatTileSelectionConfig, FlatTileView, GeoCoord, TileId,
@@ -67,7 +78,7 @@ use rustial_math::{
 };
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
-use web_time::SystemTime;
+use web_time::{Instant, SystemTime};
 
 /// Default visible-tile budget used by [`TileSelectionConfig`].
 ///
@@ -1036,6 +1047,7 @@ pub struct TileManager {
     last_selection_stats: TileSelectionStats,
     counters: TileManagerCounters,
     last_desired_tiles: HashSet<TileId>,
+    retry_backoff: TileRetryBackoff,
 }
 
 impl std::fmt::Debug for TileManager {
@@ -1078,6 +1090,7 @@ impl TileManager {
             last_selection_stats: TileSelectionStats::default(),
             counters: TileManagerCounters::default(),
             last_desired_tiles: HashSet::new(),
+            retry_backoff: TileRetryBackoff::default(),
         }
     }
 
@@ -1106,7 +1119,8 @@ impl TileManager {
         camera_world: (f64, f64),
     ) -> VisibleTileSet {
         self.begin_lifecycle_frame();
-        self.poll_completed();
+        let retry_now = Instant::now();
+        self.poll_completed(retry_now);
 
         let mut stats = TileSelectionStats::default();
         let max_tiles = self
@@ -1157,7 +1171,11 @@ impl TileManager {
             match cached {
                 Some((Some(data), is_expired, is_reloading, loaded_at, _)) => {
                     self.cache.touch(&target);
-                    if is_expired && !is_reloading && self.cache.start_reload(target) {
+                    if is_expired
+                        && !is_reloading
+                        && self.retry_backoff.is_due(target, retry_now)
+                        && self.cache.start_reload(target)
+                    {
                         refresh.push(RequestCandidate::new(
                             target,
                             camera_world,
@@ -1224,10 +1242,10 @@ impl TileManager {
                             visible.tiles.last().is_some_and(|tile| tile.data.is_some()),
                         );
                     }
-                    // Failed tiles with no retained payload must be
-                    // re-requested; genuinely pending tiles are already
-                    // in-flight and just need to wait.
-                    if !is_pending {
+                    // Failed tiles with no retained payload are re-requested once
+                    // their retry backoff elapses; genuinely pending tiles are
+                    // already in-flight and just need to wait.
+                    if !is_pending && self.retry_backoff.is_due(target, retry_now) {
                         let urgency =
                             if visible.tiles.last().is_some_and(|tile| tile.data.is_none()) {
                                 RequestUrgency::Coverage
@@ -1275,18 +1293,21 @@ impl TileManager {
                             visible.tiles.last().is_some_and(|tile| tile.data.is_some()),
                         );
                     }
-                    let urgency = if visible.tiles.last().is_some_and(|tile| tile.data.is_none()) {
-                        RequestUrgency::Coverage
-                    } else {
-                        RequestUrgency::FallbackRefine
-                    };
-                    missing.push(RequestCandidate::new(target, camera_world, urgency));
+                    if self.retry_backoff.is_due(target, retry_now) {
+                        let urgency =
+                            if visible.tiles.last().is_some_and(|tile| tile.data.is_none()) {
+                                RequestUrgency::Coverage
+                            } else {
+                                RequestUrgency::FallbackRefine
+                            };
+                        missing.push(RequestCandidate::new(target, camera_world, urgency));
+                    }
                 }
             }
         }
 
         let (requested, cancelled_evicted_pending) =
-            self.request_tiles_with_bootstrap(&mut refresh, &mut missing, &bootstrap, camera_world);
+            self.request_tiles_with_bootstrap(&mut refresh, &mut missing, &bootstrap, retry_now);
 
         stats.requested_tiles = requested.len();
         stats.visible_tiles = visible.tiles.len();
@@ -1349,7 +1370,8 @@ impl TileManager {
         camera_world: (f64, f64),
     ) -> VisibleTileSet {
         self.begin_lifecycle_frame();
-        self.poll_completed();
+        let retry_now = Instant::now();
+        self.poll_completed(retry_now);
 
         let mut stats = TileSelectionStats::default();
         let max_tiles = self
@@ -1409,7 +1431,11 @@ impl TileManager {
             match cached {
                 Some((Some(data), is_expired, is_reloading, loaded_at, _)) => {
                     self.cache.touch(&target);
-                    if is_expired && !is_reloading && self.cache.start_reload(target) {
+                    if is_expired
+                        && !is_reloading
+                        && self.retry_backoff.is_due(target, retry_now)
+                        && self.cache.start_reload(target)
+                    {
                         refresh.push(RequestCandidate::new(
                             target,
                             camera_world,
@@ -1476,10 +1502,10 @@ impl TileManager {
                             visible.tiles.last().is_some_and(|tile| tile.data.is_some()),
                         );
                     }
-                    // Failed tiles with no retained payload must be
-                    // re-requested; genuinely pending tiles are already
-                    // in-flight and just need to wait.
-                    if !is_pending {
+                    // Failed tiles with no retained payload are re-requested once
+                    // their retry backoff elapses; genuinely pending tiles are
+                    // already in-flight and just need to wait.
+                    if !is_pending && self.retry_backoff.is_due(target, retry_now) {
                         let urgency =
                             if visible.tiles.last().is_some_and(|tile| tile.data.is_none()) {
                                 RequestUrgency::Coverage
@@ -1527,18 +1553,21 @@ impl TileManager {
                             visible.tiles.last().is_some_and(|tile| tile.data.is_some()),
                         );
                     }
-                    let urgency = if visible.tiles.last().is_some_and(|tile| tile.data.is_none()) {
-                        RequestUrgency::Coverage
-                    } else {
-                        RequestUrgency::FallbackRefine
-                    };
-                    missing.push(RequestCandidate::new(target, camera_world, urgency));
+                    if self.retry_backoff.is_due(target, retry_now) {
+                        let urgency =
+                            if visible.tiles.last().is_some_and(|tile| tile.data.is_none()) {
+                                RequestUrgency::Coverage
+                            } else {
+                                RequestUrgency::FallbackRefine
+                            };
+                        missing.push(RequestCandidate::new(target, camera_world, urgency));
+                    }
                 }
             }
         }
 
         let (requested, cancelled_evicted_pending) =
-            self.request_tiles_with_bootstrap(&mut refresh, &mut missing, &bootstrap, camera_world);
+            self.request_tiles_with_bootstrap(&mut refresh, &mut missing, &bootstrap, retry_now);
 
         stats.requested_tiles = requested.len();
         stats.visible_tiles = visible.tiles.len();
@@ -1571,7 +1600,8 @@ impl TileManager {
         flat_view: Option<&FlatTileView>,
     ) -> VisibleTileSet {
         self.begin_lifecycle_frame();
-        self.poll_completed();
+        let retry_now = Instant::now();
+        self.poll_completed(retry_now);
 
         // Source zoom range enforcement (MapLibre OverscaledTileID equivalent).
         if zoom < self.selection_config.source_min_zoom {
@@ -1690,7 +1720,11 @@ impl TileManager {
             match cached {
                 Some((Some(data), is_expired, is_reloading, loaded_at, _)) => {
                     self.cache.touch(&source_tile);
-                    if is_expired && !is_reloading && self.cache.start_reload(source_tile) {
+                    if is_expired
+                        && !is_reloading
+                        && self.retry_backoff.is_due(source_tile, retry_now)
+                        && self.cache.start_reload(source_tile)
+                    {
                         refresh.push(RequestCandidate::new(
                             source_tile,
                             camera_world,
@@ -1775,10 +1809,10 @@ impl TileManager {
                             );
                         }
                     }
-                    // Failed tiles with no retained payload must be
-                    // re-requested; genuinely pending tiles are already
-                    // in-flight and just need to wait.
-                    if !is_pending {
+                    // Failed tiles with no retained payload are re-requested once
+                    // their retry backoff elapses; genuinely pending tiles are
+                    // already in-flight and just need to wait.
+                    if !is_pending && self.retry_backoff.is_due(source_tile, retry_now) {
                         let urgency =
                             if visible.tiles.last().is_some_and(|tile| tile.data.is_none()) {
                                 RequestUrgency::Coverage
@@ -1837,18 +1871,21 @@ impl TileManager {
                             );
                         }
                     }
-                    let urgency = if visible.tiles.last().is_some_and(|tile| tile.data.is_none()) {
-                        RequestUrgency::Coverage
-                    } else {
-                        RequestUrgency::FallbackRefine
-                    };
-                    missing.push(RequestCandidate::new(source_tile, camera_world, urgency));
+                    if self.retry_backoff.is_due(source_tile, retry_now) {
+                        let urgency =
+                            if visible.tiles.last().is_some_and(|tile| tile.data.is_none()) {
+                                RequestUrgency::Coverage
+                            } else {
+                                RequestUrgency::FallbackRefine
+                            };
+                        missing.push(RequestCandidate::new(source_tile, camera_world, urgency));
+                    }
                 }
             }
         }
 
         let (requested, cancelled_evicted_pending) =
-            self.request_tiles_with_bootstrap(&mut refresh, &mut missing, &bootstrap, camera_world);
+            self.request_tiles_with_bootstrap(&mut refresh, &mut missing, &bootstrap, retry_now);
 
         stats.requested_tiles = requested.len();
         stats.visible_tiles = visible.tiles.len();
@@ -2077,10 +2114,12 @@ impl TileManager {
             return 0;
         }
 
+        let retry_now = Instant::now();
         let mut candidates: Vec<RequestCandidate> = tiles
             .into_iter()
             .filter(|tile| !self.last_desired_tiles.contains(tile))
             .filter(|tile| self.cache.get(tile).is_none())
+            .filter(|tile| self.retry_backoff.is_due(*tile, retry_now))
             .map(|tile| RequestCandidate::new(tile, camera_world, RequestUrgency::Refresh))
             .collect();
 
@@ -2155,9 +2194,11 @@ impl TileManager {
     /// is fed back here to replace the raw entry with a fully decoded
     /// `TileData::Vector` entry.
     pub fn promote_decoded(&mut self, decoded: Vec<(TileId, crate::tile_source::TileResponse)>) {
+        let now = Instant::now();
         for (id, response) in decoded {
             match response.data.validate() {
                 Ok(()) => {
+                    self.retry_backoff.record_success(id);
                     self.lifecycle.record_decoded(id);
                     let evicted = self.cache.promote_with_eviction(id, response);
                     self.lifecycle.record_promoted_to_cache(id);
@@ -2166,6 +2207,7 @@ impl TileManager {
                     self.counters.cancelled_evicted_pending += cancelled as u64;
                 }
                 Err(err) => {
+                    self.retry_backoff.record_failure(id, now);
                     self.lifecycle.record_failed(id);
                     self.cache.mark_failed(id, &err)
                 }
@@ -2173,7 +2215,7 @@ impl TileManager {
         }
     }
 
-    fn poll_completed(&mut self) {
+    fn poll_completed(&mut self, now: Instant) {
         let completed = self.source.poll();
         if completed.is_empty() {
             return;
@@ -2199,12 +2241,14 @@ impl TileManager {
 
             match result {
                 Ok(response) if response.not_modified => {
+                    self.retry_backoff.record_success(id);
                     self.lifecycle.record_completed(id);
                     // 304 Not Modified: refresh the TTL without replacing data.
                     self.cache.refresh_ttl(id, response.freshness);
                 }
                 Ok(response) => match response.data.validate() {
                     Ok(()) => {
+                        self.retry_backoff.record_success(id);
                         self.lifecycle.record_completed(id);
                         self.lifecycle.record_decoded(id);
                         let evicted = self.cache.promote_with_eviction(id, response);
@@ -2214,12 +2258,14 @@ impl TileManager {
                         self.counters.cancelled_evicted_pending += cancelled as u64;
                     }
                     Err(err) => {
+                        self.retry_backoff.record_failure(id, now);
                         self.lifecycle.record_completed(id);
                         self.lifecycle.record_failed(id);
                         self.cache.mark_failed(id, &err)
                     }
                 },
                 Err(err) => {
+                    self.retry_backoff.record_failure(id, now);
                     self.lifecycle.record_completed(id);
                     self.lifecycle.record_failed(id);
                     self.cache.mark_failed(id, &err)
@@ -2361,7 +2407,7 @@ impl TileManager {
     fn request_parent_chain(
         &mut self,
         tile: TileId,
-        _camera_world: (f64, f64),
+        retry_now: Instant,
         requested: &mut Vec<TileId>,
         requested_set: &mut HashSet<TileId>,
         evicted_pending: &mut Vec<TileId>,
@@ -2384,7 +2430,9 @@ impl TileManager {
                     depth += 1;
                 }
                 None => {
-                    chain.push(parent);
+                    if self.retry_backoff.is_due(parent, retry_now) {
+                        chain.push(parent);
+                    }
                     current = parent;
                     depth += 1;
                 }
@@ -2411,7 +2459,7 @@ impl TileManager {
         refresh: &mut Vec<RequestCandidate>,
         missing: &mut Vec<RequestCandidate>,
         bootstrap: &[TileId],
-        camera_world: (f64, f64),
+        retry_now: Instant,
     ) -> (Vec<TileId>, usize) {
         sort_request_candidates(refresh);
         sort_request_candidates(missing);
@@ -2448,7 +2496,7 @@ impl TileManager {
         for &tile in bootstrap {
             self.request_parent_chain(
                 tile,
-                camera_world,
+                retry_now,
                 &mut requested,
                 &mut requested_set,
                 &mut evicted_pending,
@@ -2505,7 +2553,9 @@ mod tests {
     use super::*;
     use crate::tile_cache::TileCacheEntry;
     use crate::tile_lifecycle::TileLifecycleEventKind;
-    use crate::tile_source::{DecodedImage, TileData, TileError, TileResponse, TileSource};
+    use crate::tile_source::{
+        DecodedImage, TileData, TileError, TileFreshness, TileResponse, TileSource,
+    };
     use rustial_math::tile_bounds_world;
     use std::sync::{Arc, Mutex};
 
@@ -2974,7 +3024,7 @@ mod tests {
         )];
 
         let (requested, _) =
-            mgr.request_tiles_with_bootstrap(&mut refresh, &mut missing, &[], camera_world);
+            mgr.request_tiles_with_bootstrap(&mut refresh, &mut missing, &[], Instant::now());
 
         assert_eq!(requested, vec![refresh_tile, fallback_tile]);
         assert_eq!(source.requested_ids(), vec![fallback_tile, refresh_tile]);
@@ -3001,23 +3051,63 @@ mod tests {
     }
 
     #[test]
-    fn invalid_completed_tile_is_retried_after_failure() {
+    fn failed_tile_is_not_rerequested_while_backing_off() {
         let mut mgr = TileManager::new(Box::new(InvalidImageSource::new()), 100);
+        let tile = TileId::new(0, 0, 0);
 
-        // Frame 1: tile requested.
         let _ = mgr.update(&full_world_bounds(), 0, (0.0, 0.0), 0.0);
-        // Frame 2: poll returns invalid data -> mark_failed -> retry clears
-        // the failed entry and re-requests.
+        assert_eq!(mgr.last_selection_stats().requested_tiles, 1);
+
+        // The invalid payload fails the tile on the next poll; the failed
+        // entry stays cached and is not re-requested every frame.
+        for _ in 0..3 {
+            let vis = mgr.update(&full_world_bounds(), 0, (0.0, 0.0), 0.0);
+            assert!(!vis.tiles[0].is_loaded());
+            assert_eq!(mgr.last_selection_stats().requested_tiles, 0);
+        }
+        assert!(mgr.cache.get(&tile).is_some_and(TileCacheEntry::is_failed));
+    }
+
+    #[test]
+    fn failed_tile_is_rerequested_once_backoff_elapses() {
+        let mut mgr = TileManager::new(Box::new(InvalidImageSource::new()), 100);
+        mgr.retry_backoff =
+            TileRetryBackoff::with_delays(std::time::Duration::ZERO, std::time::Duration::ZERO);
+
+        let _ = mgr.update(&full_world_bounds(), 0, (0.0, 0.0), 0.0);
+        // The invalid payload fails the tile and, with the backoff already
+        // elapsed, the failed entry is replaced by a fresh request.
         let vis = mgr.update(&full_world_bounds(), 0, (0.0, 0.0), 0.0);
 
-        assert_eq!(vis.len(), 1);
         assert!(!vis.tiles[0].is_loaded());
-        // The failed entry was removed and re-requested, so the cache
-        // now holds a fresh Pending entry from the retry.
+        assert_eq!(mgr.last_selection_stats().requested_tiles, 1);
         assert!(matches!(
             mgr.cache.get(&TileId::new(0, 0, 0)),
             Some(TileCacheEntry::Pending)
         ));
+    }
+
+    #[test]
+    fn failed_revalidation_is_not_retried_every_frame() {
+        let source = ReadySource::default();
+        let mut mgr = TileManager::new(Box::new(source.clone()), 100);
+        let tile = TileId::new(0, 0, 0);
+        let expired = TileFreshness {
+            expires_at: Some(SystemTime::UNIX_EPOCH),
+            ..TileFreshness::default()
+        };
+        mgr.cache
+            .promote(tile, dummy_tile_response().with_freshness(expired));
+
+        let _ = mgr.update(&full_world_bounds(), 0, (0.0, 0.0), 0.0);
+        assert_eq!(mgr.last_selection_stats().requested_tiles, 1);
+
+        source.push_ready(tile, Err(TileError::Network("HTTP 503".into())));
+        for _ in 0..3 {
+            let vis = mgr.update(&full_world_bounds(), 0, (0.0, 0.0), 0.0);
+            assert!(vis.tiles[0].is_loaded(), "stale payload keeps rendering");
+            assert_eq!(mgr.last_selection_stats().requested_tiles, 0);
+        }
     }
 
     #[test]
@@ -3618,7 +3708,7 @@ mod tests {
         mgr.cache.promote(retained, dummy_tile_response());
 
         source.push_ready(stale, Ok(dummy_tile_response()));
-        mgr.poll_completed();
+        mgr.poll_completed(Instant::now());
 
         assert!(!mgr.cache.contains(&stale));
         assert!(mgr.cache.contains(&desired));
@@ -3636,7 +3726,7 @@ mod tests {
         mgr.last_desired_tiles = HashSet::from([child]);
 
         source.push_ready(parent, Ok(dummy_tile_response()));
-        mgr.poll_completed();
+        mgr.poll_completed(Instant::now());
 
         assert!(mgr.cache.contains(&parent));
         assert!(mgr.cache.get(&parent).unwrap().is_loaded());

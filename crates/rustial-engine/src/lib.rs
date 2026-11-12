@@ -160,6 +160,7 @@ mod tile_cache;
 mod tile_lifecycle;
 mod tile_manager;
 mod tile_request_coordinator;
+mod tile_retry;
 mod tile_source;
 mod tile_source_http;
 mod tile_source_vector_http;
