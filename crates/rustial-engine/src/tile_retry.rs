@@ -11,6 +11,10 @@
 //! retries exponentially: one second after the first failure, doubling per
 //! further failure, capped at one minute.  A successful response clears the
 //! tile's history.
+//!
+//! Nothing is in flight while a backoff runs, so the map's idle gating asks
+//! [`TileRetryBackoff::has_due_retry`] whether a retry for the current view
+//! has come due; otherwise a stationary map would never issue it.
 
 use rustial_math::TileId;
 use std::collections::HashMap;
@@ -18,7 +22,7 @@ use std::time::Duration;
 use web_time::Instant;
 
 /// Delay before the first retry of a failed tile.
-const BASE_RETRY_DELAY: Duration = Duration::from_secs(1);
+pub(crate) const BASE_RETRY_DELAY: Duration = Duration::from_secs(1);
 
 /// Upper bound for the retry delay after repeated failures.
 const MAX_RETRY_DELAY: Duration = Duration::from_secs(60);
@@ -82,6 +86,13 @@ impl TileRetryBackoff {
         self.failures
             .get(&tile)
             .is_none_or(|record| now >= record.retry_at)
+    }
+
+    /// Whether a failed tile accepted by `is_wanted` may be retried at `now`.
+    pub(crate) fn has_due_retry(&self, now: Instant, is_wanted: impl Fn(&TileId) -> bool) -> bool {
+        self.failures
+            .iter()
+            .any(|(tile, record)| now >= record.retry_at && is_wanted(tile))
     }
 
     /// Drop records that became due more than `max_delay` ago without a new

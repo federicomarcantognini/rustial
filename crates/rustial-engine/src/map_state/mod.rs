@@ -1512,12 +1512,18 @@ impl MapState {
         // the map blank until the camera moves. Keep the pipeline live while
         // any visible tile layer still has outstanding requests.
         let tiles_in_flight = self.has_tiles_in_flight();
+        // A failed tile request leaves nothing in flight while its retry
+        // backoff runs, so wake the pipeline once a retry for the current
+        // view comes due; otherwise a stationary map never re-requests it.
+        let fetch_now = web_time::Instant::now();
+        let tile_retries_due = self.has_due_tile_retries(fetch_now);
         let pipeline_active = is_flying
             || view_changed
             || reselection_requested
             || self.pipeline_settle_frames > 0
             || async_pending
             || tiles_in_flight
+            || tile_retries_due
             || !self.dirty_streamed_symbol_layers.is_empty()
             || !self.dirty_streamed_symbol_tiles.is_empty();
 
@@ -1549,7 +1555,11 @@ impl MapState {
                 self.pending_engine_update_breakdown_ms.selection += stage_ms(stage_start);
             }
 
-            let run_heavy_layers = pipeline_active;
+            // This path services terrain only inside the heavy pass (the
+            // async path polls it every frame), so keep running it until
+            // terrain settles: a mesh rebuild after enabling or reconfiguring
+            // terrain, DEM responses still in flight, or a due DEM retry.
+            let run_heavy_layers = pipeline_active || self.terrain.needs_update(fetch_now);
             let heavy_start = web_time::Instant::now();
             if run_heavy_layers {
                 if is_flying && self.data_update_interval > 0.0 {

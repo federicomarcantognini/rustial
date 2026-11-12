@@ -396,6 +396,153 @@ mod tests {
         )
     }
 
+    /// Fails every requested tile on the next poll and counts the requests.
+    #[derive(Clone, Default)]
+    struct FailingTileSource {
+        requests: Arc<AtomicUsize>,
+        queued: Arc<Mutex<Vec<TileId>>>,
+    }
+
+    impl FailingTileSource {
+        fn request_count(&self) -> usize {
+            self.requests.load(Ordering::SeqCst)
+        }
+    }
+
+    impl TileSource for FailingTileSource {
+        fn request(&self, id: TileId) {
+            self.requests.fetch_add(1, Ordering::SeqCst);
+            self.queued.lock().unwrap().push(id);
+        }
+
+        fn poll(&self) -> Vec<(TileId, Result<TileResponse, TileError>)> {
+            std::mem::take(&mut *self.queued.lock().unwrap())
+                .into_iter()
+                .map(|id| (id, Err(TileError::Network("HTTP 403".into()))))
+                .collect()
+        }
+    }
+
+    #[test]
+    fn stationary_map_retries_failed_tiles_once_backoff_elapses() {
+        let source = FailingTileSource::default();
+        let mut state = MapState::new();
+        state.set_viewport(800, 600);
+        state.set_camera_target(GeoCoord::from_lat_lon(51.5, -0.12));
+        state.set_camera_distance(10_000.0);
+        state.push_layer(Box::new(TileLayer::new(
+            "raster",
+            Box::new(source.clone()),
+            256,
+        )));
+
+        for _ in 0..8 {
+            state.update();
+        }
+        let first_attempts = source.request_count();
+        assert!(first_attempts > 0);
+
+        // Every request failed, so nothing is in flight and the still map
+        // must not re-request while the backoff runs.
+        for _ in 0..4 {
+            state.update();
+        }
+        assert_eq!(source.request_count(), first_attempts);
+
+        std::thread::sleep(
+            crate::tile_retry::BASE_RETRY_DELAY + std::time::Duration::from_millis(50),
+        );
+        state.update();
+        assert!(
+            source.request_count() > first_attempts,
+            "a due retry must be issued without camera movement"
+        );
+
+        // The retry fails too and backs off again instead of storming.
+        for _ in 0..6 {
+            state.update();
+        }
+        let settled = source.request_count();
+        for _ in 0..4 {
+            state.update();
+        }
+        assert_eq!(source.request_count(), settled);
+    }
+
+    /// Records elevation requests and answers them only when told to.
+    #[derive(Clone, Default)]
+    struct DeferredElevationSource {
+        requested: Arc<Mutex<Vec<TileId>>>,
+        ready: Arc<Mutex<Vec<TileId>>>,
+    }
+
+    impl DeferredElevationSource {
+        fn request_count(&self) -> usize {
+            self.requested.lock().unwrap().len()
+        }
+
+        fn respond_to_requests(&self) {
+            let requested = self.requested.lock().unwrap().clone();
+            self.ready.lock().unwrap().extend(requested);
+        }
+    }
+
+    impl crate::terrain::ElevationSource for DeferredElevationSource {
+        fn request(&self, id: TileId) {
+            self.requested.lock().unwrap().push(id);
+        }
+
+        fn poll(
+            &self,
+        ) -> Vec<(
+            TileId,
+            Result<rustial_math::ElevationGrid, crate::terrain::TerrainError>,
+        )> {
+            std::mem::take(&mut *self.ready.lock().unwrap())
+                .into_iter()
+                .map(|id| (id, Ok(rustial_math::ElevationGrid::flat(id, 4, 4))))
+                .collect()
+        }
+    }
+
+    #[test]
+    fn stationary_map_builds_terrain_enabled_after_it_settled() {
+        let elevation = DeferredElevationSource::default();
+        let mut state = MapState::with_terrain(
+            TerrainConfig {
+                enabled: false,
+                source: Box::new(elevation.clone()),
+                ..TerrainConfig::default()
+            },
+            64,
+        );
+        state.set_viewport(800, 600);
+        state.set_camera_target(GeoCoord::from_lat_lon(51.5, -0.12));
+        state.set_camera_distance(10_000.0);
+        for _ in 0..8 {
+            state.update();
+        }
+
+        state.terrain_mut().set_enabled(true);
+        state.update();
+        assert!(
+            elevation.request_count() > 0,
+            "enabling terrain on a still camera must request elevation"
+        );
+
+        // The DEM answers only after the map has had time to go idle.
+        for _ in 0..8 {
+            state.update();
+        }
+        elevation.respond_to_requests();
+        state.update();
+        let meshes = state.terrain_meshes();
+        assert!(
+            !meshes.is_empty() && meshes.iter().all(|mesh| mesh.generation > 0),
+            "late elevation responses must reach the terrain meshes"
+        );
+    }
+
     fn tile_center_geo(tile: TileId) -> GeoCoord {
         let bounds = rustial_math::tile_bounds_world(&tile);
         let center = WorldCoord::new(

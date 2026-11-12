@@ -1627,6 +1627,21 @@ impl MapState {
         })
     }
 
+    /// Whether any visible tile layer has a failed tile of its current view
+    /// whose retry backoff has elapsed. Nothing is in flight while a backoff
+    /// runs, so without this the update loop would go idle on a stationary
+    /// camera and never re-request a tile that failed once.
+    pub(crate) fn has_due_tile_retries(&self, now: web_time::Instant) -> bool {
+        use crate::layers::TileLayer;
+        self.layers.iter().any(|layer| {
+            layer.visible()
+                && layer
+                    .as_any()
+                    .downcast_ref::<TileLayer>()
+                    .is_some_and(|tile_layer| tile_layer.has_due_retries(now))
+        })
+    }
+
     /// Compute the rolling request-churn rate (pending evictions per second)
     /// across the sample window.
     pub(crate) fn churn_rate_per_second(&self) -> f64 {

@@ -140,6 +140,11 @@ impl TileLayer {
         self.manager.desired_tiles()
     }
 
+    /// Whether a failed fetch for a desired tile has come due for retry.
+    pub(crate) fn has_due_retries(&self, now: web_time::Instant) -> bool {
+        self.manager.has_due_retries(now)
+    }
+
     /// Read-only access to the most recent tile-selection/update stats.
     pub fn last_selection_stats(&self) -> &TileSelectionStats {
         self.manager.last_selection_stats()

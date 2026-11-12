@@ -39,6 +39,9 @@
 //! key, rate limit) from receiving a request per visible tile per frame.
 //! The same backoff gates revalidation of expired tiles whose refresh
 //! failed.  Fallback tiles keep covering the failed tile in the meantime.
+//! Once a desired tile's retry comes due, [`TileManager::has_due_retries`]
+//! keeps the map's idle-gated selection running so a stationary view still
+//! issues it.
 //!
 //! ## Parent-tile fallback
 //!
@@ -1919,6 +1922,15 @@ impl TileManager {
         &self.last_desired_tiles
     }
 
+    /// Whether a failed fetch for a desired tile has come due for retry.
+    ///
+    /// Nothing is in flight while a backoff runs, so the map's idle gating
+    /// consults this to run tile selection again once a retry is due.
+    pub(crate) fn has_due_retries(&self, now: Instant) -> bool {
+        self.retry_backoff
+            .has_due_retry(now, |tile| self.last_desired_tiles.contains(tile))
+    }
+
     #[inline]
     /// Read-only access to cumulative tile-manager counters.
     pub fn counters(&self) -> &TileManagerCounters {
@@ -2553,6 +2565,7 @@ mod tests {
     use super::*;
     use crate::tile_cache::TileCacheEntry;
     use crate::tile_lifecycle::TileLifecycleEventKind;
+    use crate::tile_retry::BASE_RETRY_DELAY;
     use crate::tile_source::{
         DecodedImage, TileData, TileError, TileFreshness, TileResponse, TileSource,
     };
@@ -3085,6 +3098,22 @@ mod tests {
             mgr.cache.get(&TileId::new(0, 0, 0)),
             Some(TileCacheEntry::Pending)
         ));
+    }
+
+    #[test]
+    fn only_desired_failed_tiles_report_due_retries() {
+        let mut mgr = TileManager::new(Box::new(InvalidImageSource::new()), 100);
+
+        // The invalid payload fails the root tile on the second poll.
+        let _ = mgr.update(&full_world_bounds(), 0, (0.0, 0.0), 0.0);
+        let _ = mgr.update(&full_world_bounds(), 0, (0.0, 0.0), 0.0);
+        let failed_at = Instant::now();
+        assert!(!mgr.has_due_retries(failed_at));
+        assert!(mgr.has_due_retries(failed_at + BASE_RETRY_DELAY));
+
+        // Zooming in drops the failed root tile from the desired set.
+        let _ = mgr.update(&full_world_bounds(), 1, (0.0, 0.0), 0.0);
+        assert!(!mgr.has_due_retries(failed_at + BASE_RETRY_DELAY));
     }
 
     #[test]

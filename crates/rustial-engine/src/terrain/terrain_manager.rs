@@ -196,6 +196,9 @@ pub struct TerrainManager {
     elevation_data_version: u64,
     /// Exponential backoff for source tiles whose elevation fetch failed.
     retry_backoff: TileRetryBackoff,
+    /// Source tiles of the most recent update's view.  Only their due
+    /// retries count as outstanding work in [`needs_update`](Self::needs_update).
+    view_source_tiles: HashSet<TileId>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -328,15 +331,12 @@ impl TerrainManager {
         completed_count
     }
 
-    /// Request every source tile that is neither cached nor in flight and
-    /// whose retry backoff has elapsed.  Returns the number of new requests.
-    fn request_missing_source_tiles(
-        &mut self,
-        source_tiles: &HashSet<TileId>,
-        now: Instant,
-    ) -> usize {
+    /// Adopt `source_tiles` as the current view's source tiles and request
+    /// every one that is neither cached nor in flight and whose retry backoff
+    /// has elapsed.  Returns the number of new requests.
+    fn request_view_source_tiles(&mut self, source_tiles: HashSet<TileId>, now: Instant) -> usize {
         let mut requested = 0;
-        for source_tile in source_tiles {
+        for source_tile in &source_tiles {
             if !self.cache.contains_key(source_tile)
                 && !self.pending.contains(source_tile)
                 && self.retry_backoff.is_due(*source_tile, now)
@@ -346,6 +346,7 @@ impl TerrainManager {
                 requested += 1;
             }
         }
+        self.view_source_tiles = source_tiles;
         requested
     }
 
@@ -371,12 +372,29 @@ impl TerrainManager {
             hillshade_required: true,
             elevation_data_version: 0,
             retry_backoff: TileRetryBackoff::default(),
+            view_source_tiles: HashSet::new(),
         }
     }
 
     /// Whether terrain is enabled.
     pub fn enabled(&self) -> bool {
         self.config.enabled
+    }
+
+    /// Whether [`update_with_tiles`](Self::update_with_tiles) still has work
+    /// to do for an unchanged view: the mesh set must be rebuilt (terrain was
+    /// just enabled or reconfigured), elevation requests are in flight, or a
+    /// failed fetch for the current view has come due for retry.
+    ///
+    /// The map's synchronous pipeline only updates terrain while it is
+    /// active, and consults this to keep running until terrain settles.
+    pub(crate) fn needs_update(&self, now: Instant) -> bool {
+        self.config.enabled
+            && (self.last_frame_key.is_none()
+                || !self.pending.is_empty()
+                || self
+                    .retry_backoff
+                    .has_due_retry(now, |tile| self.view_source_tiles.contains(tile)))
     }
 
     /// Declare whether the renderer requires prepared hillshade rasters for
@@ -406,6 +424,7 @@ impl TerrainManager {
             self.last_frame_key = None;
             self.mesh_cache.clear();
             self.elevation_texture_data_cache.clear();
+            self.view_source_tiles.clear();
         }
     }
 
@@ -691,7 +710,7 @@ impl TerrainManager {
         // display zoom.  This ensures tiles beyond the source's max
         // zoom reuse parent elevation data instead of generating
         // failed/flat requests.
-        self.request_missing_source_tiles(&source_tiles, retry_now);
+        self.request_view_source_tiles(source_tiles, retry_now);
 
         let resolution = self.config.mesh_resolution;
         let placeholder_resolution = pending_placeholder_resolution(resolution);
@@ -912,7 +931,7 @@ impl TerrainManager {
         retain_set.extend(source_tiles.iter().copied());
         self.evict_outside(&retain_set);
 
-        self.request_missing_source_tiles(&source_tiles, retry_now);
+        self.request_view_source_tiles(source_tiles, retry_now);
 
         // NOTE: do NOT clone elevation grids here.  Per-frame cloning of
         // ~256 KB Vec<f32> grids for every visible tile was the dominant
@@ -995,7 +1014,7 @@ impl TerrainManager {
         let t_evict_ms = phase_evict_start.elapsed().as_secs_f32() * 1000.0;
 
         let phase_request_start = web_time::Instant::now();
-        let n_request = self.request_missing_source_tiles(&source_tiles, retry_now);
+        let n_request = self.request_view_source_tiles(source_tiles, retry_now);
         let t_request_ms = phase_request_start.elapsed().as_secs_f32() * 1000.0;
 
         let phase_build_start = web_time::Instant::now();
@@ -1199,6 +1218,7 @@ mod tests {
     use crate::camera_projection::CameraProjection;
     use crate::terrain::elevation_source::{ElevationSource, FlatElevationSource};
     use crate::terrain::error::TerrainError;
+    use crate::tile_retry::BASE_RETRY_DELAY;
     use rustial_math::{WebMercator, WorldCoord};
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Mutex;
@@ -1277,6 +1297,46 @@ mod tests {
         mgr.retry_backoff = TileRetryBackoff::with_delays(Duration::ZERO, Duration::ZERO);
         mgr.update_with_tiles(&desired, 0, CameraProjection::WebMercator);
         assert_eq!(source.requests.load(Ordering::Relaxed), 2);
+    }
+
+    #[test]
+    fn needs_update_until_terrain_settles() {
+        let source = FailingElevationSource::default();
+        let config = TerrainConfig {
+            enabled: false,
+            source: Box::new(source.clone()),
+            ..TerrainConfig::default()
+        };
+        let mut mgr = TerrainManager::new(config, 100);
+        let desired = [TileId::new(0, 0, 0)];
+        assert!(
+            !mgr.needs_update(Instant::now()),
+            "disabled terrain is idle"
+        );
+
+        mgr.set_enabled(true);
+        assert!(
+            mgr.needs_update(Instant::now()),
+            "enabling needs a mesh build"
+        );
+
+        mgr.update_with_tiles(&desired, 0, CameraProjection::WebMercator);
+        assert!(
+            mgr.needs_update(Instant::now()),
+            "elevation fetch in flight"
+        );
+
+        // The fetch fails on the next poll and backs off.
+        mgr.update_with_tiles(&desired, 0, CameraProjection::WebMercator);
+        let failed_at = Instant::now();
+        assert!(
+            !mgr.needs_update(failed_at),
+            "idle while the retry backs off"
+        );
+        assert!(
+            mgr.needs_update(failed_at + BASE_RETRY_DELAY),
+            "the retry came due"
+        );
     }
 
     #[test]

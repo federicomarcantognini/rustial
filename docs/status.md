@@ -70,7 +70,9 @@ stationary frame, leaving the map blank until the camera moved.
 - a short post-motion **settle window** (`PIPELINE_SETTLE_FRAMES`) is still open;
 - the async pipeline reports `has_pending_tasks()`;
 - **any visible tile layer still has queued or in-flight source requests**
-  (`has_tiles_in_flight()` via `TileSource::diagnostics()`); or
+  (`has_tiles_in_flight()` via `TileSource::diagnostics()`);
+- **a failed tile of a visible tile layer's current view has come due for
+  retry** (`has_due_tile_retries()`); or
 - streamed-symbol regeneration is still dirty.
 
 Raster tile downloads run on a fetch path that is **not** tracked by the async
@@ -79,9 +81,20 @@ responds. This closed the "blank basemap until you zoom" class of bug at the
 engine level, and the Bevy headless parity test (`bevy_headless_produces_non_trivial_output`)
 now passes for the stationary case.
 
+Failed fetches back off exponentially (`tile_retry.rs`), and nothing is in
+flight while a backoff runs, so the due-retry check is what lets a stationary
+map re-request a tile that failed once. The synchronous path (no task pool,
+e.g. wasm32 browsers) services terrain only in the heavy-layer pass, which also
+runs while `TerrainManager::needs_update()` reports work: a mesh rebuild after
+terrain was enabled or reconfigured, DEM requests in flight, or a due DEM
+retry. Regression tests: `stationary_map_retries_failed_tiles_once_backoff_elapses`,
+`stationary_map_builds_terrain_enabled_after_it_settled`.
+
 Files: `crates/rustial-engine/src/map_state/mod.rs`,
 `crates/rustial-engine/src/map_state/api.rs`,
-`crates/rustial-engine/src/async_data.rs`.
+`crates/rustial-engine/src/async_data.rs`,
+`crates/rustial-engine/src/tile_retry.rs`,
+`crates/rustial-engine/src/terrain/terrain_manager.rs`.
 
 ### Theme-swap blank basemap (rustapp integration)
 
