@@ -10,7 +10,7 @@
 > - `CHANGELOG.md` — released/unreleased change log.
 > - `docs/style-spec-compatibility.md` — MapLibre/Mapbox style parity matrix.
 
-_Last updated: 2026-09-12_
+_Last updated: 2026-11-12_
 
 ---
 
@@ -108,6 +108,22 @@ Files: `rustapp` `ui/map.rs` (`sync_tile_source_theme`),
 `rustial-renderer-bevy` `systems/tile_fetch.rs` (source rebuild + reselection),
 engine gate.
 
+### WebGPU browsers: drape sampling in uniform control flow (Bevy renderer)
+
+Showing the basemap in a WebGPU browser failed pipeline creation for the tile
+material, which invalidated every later command buffer and turned the whole
+canvas black. `tile_fog.wgsl` sampled the drape atlas inside the per-fragment
+bounds test, and Tint (Chrome/Edge) rejects implicit-derivative operations
+(`textureSample`, `textureSampleCompare`, `dpdx`/`dpdy`/`fwidth`) outside
+uniform control flow. naga turns this fragment-stage rule off, so native builds
+never report it. The sample now runs before the bounds test, still inside the
+uniform `drape.options` branch. Mip selection is unchanged, and quad derivatives
+at the atlas edge are now well defined. Verified by compiling the composed module
+with Tint in Edge: the old module fails with the browser's error, the new one
+compiles cleanly.
+
+Files: `crates/rustial-renderer-bevy/src/shaders/tile_fog.wgsl`.
+
 ### Validation
 
 - `cargo test -p rustial-engine --lib` — 1424 passed / 0 failed.
@@ -156,5 +172,13 @@ Ordered by priority. These refine the roadmap's Phase 10 hardening track.
   neither reports diagnostics nor completes within the settle window, it could
   re-expose idle-gating blanks — prefer implementing `TileSource::diagnostics()`
   for any new fetching source.
+- **WGSL uniformity is browser-only.** naga does not enforce the fragment-stage
+  derivative-uniformity rule, so a shader that passes native validation can
+  still fail pipeline creation in Chrome/Edge (Tint). Keep implicit-derivative
+  operations out of branches that depend on varyings or texture reads. The WGPU
+  renderer has not been browser-validated: `textureSampleCompare` runs inside
+  the per-fragment shadow-cascade bounds tests (`shadow_prelude.wgsl`,
+  `fill_extrusion.wgsl`, `model.wgsl`) and needs a fix before that renderer
+  ships to browsers.
 - **Visual realism parity (roadmap Phases 7–9):** sky, shadows, lighting,
   transitions, weather remain product work beyond the current hardening track.

@@ -294,8 +294,12 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         var drape_uv = (world_xy - bounds_min) / extent;
         // Orthographic atlas is authored with +Y up; flip V for sampling.
         drape_uv.y = 1.0 - drape_uv.y;
+        // Sample before the per-fragment bounds test: implicit-derivative
+        // sampling must happen in uniform control flow. naga does not enforce
+        // this for fragment shaders, but WebGPU browsers (Tint) reject the
+        // pipeline.
+        let drape_color = textureSample(drape_texture, drape_sampler, drape_uv);
         if all(drape_uv >= vec2<f32>(0.0)) && all(drape_uv <= vec2<f32>(1.0)) {
-            let drape_color = textureSample(drape_texture, drape_sampler, drape_uv);
             base = vec4<f32>(
                 mix(base.rgb, drape_color.rgb, drape_color.a),
                 max(base.a, drape_color.a),
