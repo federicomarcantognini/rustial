@@ -73,7 +73,7 @@ use bevy::render::renderer::{RenderDevice, RenderQueue};
 use bevy::render::sync_component::SyncComponent;
 use bevy::render::sync_world::MainEntity;
 use bevy::render::view::ExtractedView;
-use bevy::render::{Render, RenderApp, RenderStartup, RenderSystems};
+use bevy::render::{GpuResourceAppExt, Render, RenderApp, RenderStartup, RenderSystems};
 use bevy::shader::Shader;
 use bytemuck::{Pod, Zeroable};
 use glam::DVec3;
@@ -643,7 +643,13 @@ fn init_agents_pipeline(
     mut commands: Commands,
     asset_server: Res<AssetServer>,
     mesh_pipeline: Res<MeshPipeline>,
+    buffers: Query<Entity, With<AgentInstanceBuffer>>,
 ) {
+    // Source versions do not change when the GPU changes. Removing the old
+    // buffers forces even static buckets through the fresh upload path.
+    for entity in &buffers {
+        commands.entity(entity).remove::<AgentInstanceBuffer>();
+    }
     let shader: Handle<Shader> =
         load_embedded_asset!(asset_server.as_ref(), "../shaders/instanced_agents.wgsl");
     commands.insert_resource(AgentsPipeline {
@@ -903,7 +909,7 @@ pub(crate) fn build(app: &mut App) {
     render_app
         .add_render_command::<Opaque3d, DrawAgentsInstanced>()
         .add_render_command::<Transparent3d, DrawAgentsInstanced>()
-        .init_resource::<SpecializedMeshPipelines<AgentsPipeline>>()
+        .init_gpu_resource::<SpecializedMeshPipelines<AgentsPipeline>>()
         .add_systems(
             RenderStartup,
             init_agents_pipeline.after(MeshPipelineSystems),

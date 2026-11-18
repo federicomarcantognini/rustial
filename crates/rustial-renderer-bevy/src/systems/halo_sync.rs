@@ -34,7 +34,7 @@ use bevy::render::renderer::{RenderDevice, RenderQueue};
 use bevy::render::sync_component::SyncComponent;
 use bevy::render::sync_world::MainEntity;
 use bevy::render::view::ExtractedView;
-use bevy::render::{Render, RenderApp, RenderStartup, RenderSystems};
+use bevy::render::{GpuResourceAppExt, Render, RenderApp, RenderStartup, RenderSystems};
 use bevy::shader::Shader;
 use bytemuck::{Pod, Zeroable};
 use glam::DVec3;
@@ -510,7 +510,11 @@ fn init_halos_pipeline(
     mut commands: Commands,
     asset_server: Res<AssetServer>,
     mesh_pipeline: Res<MeshPipeline>,
+    buffers: Query<Entity, With<HaloInstanceBuffer>>,
 ) {
+    for entity in &buffers {
+        commands.entity(entity).remove::<HaloInstanceBuffer>();
+    }
     let shader: Handle<Shader> =
         load_embedded_asset!(asset_server.as_ref(), "../shaders/instanced_halos.wgsl");
     commands.insert_resource(HalosPipeline {
@@ -743,7 +747,7 @@ pub(crate) fn build(app: &mut App) {
     };
     render_app
         .add_render_command::<Transparent3d, DrawHalosInstanced>()
-        .init_resource::<SpecializedMeshPipelines<HalosPipeline>>()
+        .init_gpu_resource::<SpecializedMeshPipelines<HalosPipeline>>()
         .add_systems(
             RenderStartup,
             init_halos_pipeline.after(MeshPipelineSystems),

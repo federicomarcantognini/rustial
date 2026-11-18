@@ -135,7 +135,7 @@ use bevy::render::renderer::{RenderDevice, RenderQueue};
 use bevy::render::sync_component::SyncComponent;
 use bevy::render::sync_world::MainEntity;
 use bevy::render::view::{ExtractedView, NoIndirectDrawing};
-use bevy::render::{Render, RenderApp, RenderStartup, RenderSystems};
+use bevy::render::{GpuResourceAppExt, Render, RenderApp, RenderStartup, RenderSystems};
 use bevy::shader::Shader;
 use bytemuck::{Pod, Zeroable};
 
@@ -596,7 +596,7 @@ impl Plugin for BarsRendererPlugin {
             .insert_resource(BarsRendererConfigResource(self.config))
             .add_render_command::<Opaque3d, DrawBarsInstanced>()
             .add_render_command::<Transparent3d, DrawBarsInstanced>()
-            .init_resource::<SpecializedMeshPipelines<BarsPipeline>>()
+            .init_gpu_resource::<SpecializedMeshPipelines<BarsPipeline>>()
             .add_systems(RenderStartup, init_bars_pipeline.after(MeshPipelineSystems))
             .add_systems(
                 Render,
@@ -948,7 +948,11 @@ fn init_bars_pipeline(
     mut commands: Commands,
     asset_server: Res<AssetServer>,
     mesh_pipeline: Res<MeshPipeline>,
+    buffers: Query<Entity, With<BarInstanceBuffer>>,
 ) {
+    for entity in &buffers {
+        commands.entity(entity).remove::<BarInstanceBuffer>();
+    }
     let shader: Handle<Shader> =
         load_embedded_asset!(asset_server.as_ref(), "../shaders/instanced_bars.wgsl");
     commands.insert_resource(BarsPipeline {

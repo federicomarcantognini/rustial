@@ -38,12 +38,11 @@
 //! [`TileFogMaterial`](crate::tile_fog_material::TileFogMaterial)
 //! samples the atlas and composites it in `tile_fog.wgsl`.
 
-use bevy::asset::RenderAssetUsages;
 use bevy::camera::visibility::RenderLayers;
 use bevy::camera::{ImageRenderTarget, RenderTarget, ScalingMode};
 use bevy::image::{Image, ImageSampler};
 use bevy::prelude::*;
-use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat, TextureUsages};
+use bevy::render::render_resource::{TextureFormat, TextureUsages};
 use rustial_engine::WebMercator;
 
 use crate::plugin::MapStateResource;
@@ -105,19 +104,10 @@ pub fn init_drape_atlas(
     mut images: ResMut<Assets<Image>>,
     mut atlas: ResMut<DrapeAtlas>,
 ) {
-    // Create the drape atlas image: RGBA8, RENDER_ATTACHMENT | TEXTURE_BINDING.
-    let size = Extent3d {
-        width: DRAPE_ATLAS_SIZE,
-        height: DRAPE_ATLAS_SIZE,
-        depth_or_array_layers: 1,
-    };
-    let mut image = Image::new_fill(
-        size,
-        TextureDimension::D2,
-        &[0u8, 0, 0, 0],
-        DRAPE_ATLAS_FORMAT,
-        RenderAssetUsages::RENDER_WORLD,
-    );
+    // Retain the descriptor for device recovery, without a 16 MiB CPU fill.
+    // The drape camera clears and redraws the atlas whenever it is active.
+    let mut image =
+        Image::new_target_texture(DRAPE_ATLAS_SIZE, DRAPE_ATLAS_SIZE, DRAPE_ATLAS_FORMAT, None);
     image.texture_descriptor.usage =
         TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_SRC;
     image.sampler = ImageSampler::linear();
