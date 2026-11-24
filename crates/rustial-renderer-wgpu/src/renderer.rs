@@ -123,6 +123,9 @@ use rustial_engine::{
     MarkerGlyph, MarkerSizeMode, ModelInstance, OverlayDepthPolicy, PbrMaterial, TerrainMeshData,
     TextureImage, TileData, VectorMeshData, VectorRenderMode, VisibleTile, VisualizationOverlay,
 };
+use std::collections::hash_map::DefaultHasher;
+use std::collections::BTreeSet;
+use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 use wgpu::util::DeviceExt;
 
@@ -841,28 +844,276 @@ impl TileBatchCacheKey {
     }
 }
 
-/// Cache key for vector batch buffers.  Captures a fingerprint of the
-/// vector mesh data so that unchanged layers reuse their GPU buffers.
-#[derive(Debug, Clone, PartialEq)]
+/// Cache identity for vector GPU batches.
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct VectorBatchCacheKey {
-    /// Per-layer fingerprint: (vertex_count, index_count).
-    layers: Vec<(usize, usize)>,
+    layers: Vec<u64>,
     /// Camera origin quantised to avoid float drift invalidation.
     origin: [i64; 3],
 }
 
 impl VectorBatchCacheKey {
     fn new(vector_meshes: &[VectorMeshData], camera_origin: DVec3) -> Self {
-        let layers: Vec<(usize, usize)> = vector_meshes
-            .iter()
-            .map(|m| (m.positions.len(), m.indices.len()))
-            .collect();
+        let layers = vector_meshes.iter().map(vector_mesh_fingerprint).collect();
         let origin = [
             (camera_origin.x * 100.0) as i64,
             (camera_origin.y * 100.0) as i64,
             (camera_origin.z * 100.0) as i64,
         ];
         Self { layers, origin }
+    }
+}
+
+fn vector_mesh_fingerprint(mesh: &VectorMeshData) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    mesh.layer_name.hash(&mut hasher);
+    mesh.data_generation.hash(&mut hasher);
+    mesh.batch_index.hash(&mut hasher);
+    vector_render_mode_tag(mesh.render_mode).hash(&mut hasher);
+    hash_f64_vec3_slice(&mesh.positions, &mut hasher);
+    hash_f32_array_slice(&mesh.colors, &mut hasher);
+    hash_f32_array_slice(&mesh.normals, &mut hasher);
+    mesh.indices.hash(&mut hasher);
+    hash_f32_slice(&mesh.line_distances, &mut hasher);
+    hash_f32_array_slice(&mesh.line_normals, &mut hasher);
+    hash_f32_slice(&mesh.line_cap_joins, &mut hasher);
+    mesh.line_params.map(f32::to_bits).hash(&mut hasher);
+    mesh.circle_instances.len().hash(&mut hasher);
+    for circle in &mesh.circle_instances {
+        circle.center.map(f64::to_bits).hash(&mut hasher);
+        circle.radius.to_bits().hash(&mut hasher);
+        circle.color.map(f32::to_bits).hash(&mut hasher);
+        circle.stroke_color.map(f32::to_bits).hash(&mut hasher);
+        circle.stroke_width.to_bits().hash(&mut hasher);
+        circle.blur.to_bits().hash(&mut hasher);
+    }
+    hash_f64_array4_slice(&mesh.heatmap_points, &mut hasher);
+    mesh.heatmap_intensity.to_bits().hash(&mut hasher);
+    mesh.fill_translate.map(f32::to_bits).hash(&mut hasher);
+    mesh.fill_opacity.to_bits().hash(&mut hasher);
+    mesh.fill_antialias.hash(&mut hasher);
+    mesh.fill_outline_color.map(f32::to_bits).hash(&mut hasher);
+    hash_pattern_image(mesh.fill_pattern.as_deref(), &mut hasher);
+    hash_f32_array_slice(&mesh.fill_pattern_uvs, &mut hasher);
+    hash_pattern_image(mesh.line_pattern.as_deref(), &mut hasher);
+    hash_f32_array_slice(&mesh.line_pattern_uvs, &mut hasher);
+    hasher.finish()
+}
+
+fn hash_pattern_image(image: Option<&rustial_engine::PatternImage>, hasher: &mut DefaultHasher) {
+    if let Some(image) = image {
+        true.hash(hasher);
+        image.width.hash(hasher);
+        image.height.hash(hasher);
+        image.data.hash(hasher);
+    } else {
+        false.hash(hasher);
+    }
+}
+
+fn hash_f32_array_slice<const N: usize>(values: &[[f32; N]], hasher: &mut DefaultHasher) {
+    values.len().hash(hasher);
+    for item in values {
+        for value in item {
+            value.to_bits().hash(hasher);
+        }
+    }
+}
+
+fn hash_f64_array4_slice(values: &[[f64; 4]], hasher: &mut DefaultHasher) {
+    values.len().hash(hasher);
+    for item in values {
+        for value in item {
+            value.to_bits().hash(hasher);
+        }
+    }
+}
+
+fn vector_render_mode_tag(mode: VectorRenderMode) -> u8 {
+    match mode {
+        VectorRenderMode::Generic => 0,
+        VectorRenderMode::Line => 1,
+        VectorRenderMode::Fill => 2,
+        VectorRenderMode::Circle => 3,
+        VectorRenderMode::Heatmap => 4,
+        VectorRenderMode::FillExtrusion => 5,
+        VectorRenderMode::Symbol => 6,
+    }
+}
+
+fn hash_f32_slice(values: &[f32], hasher: &mut DefaultHasher) {
+    values.len().hash(hasher);
+    for value in values {
+        value.to_bits().hash(hasher);
+    }
+}
+
+fn hash_f64_vec3_slice(values: &[[f64; 3]], hasher: &mut DefaultHasher) {
+    values.len().hash(hasher);
+    for item in values {
+        for value in item {
+            value.to_bits().hash(hasher);
+        }
+    }
+}
+
+/// Cache key for symbol glyph-atlas uploads.  Only glyph dependencies are
+/// tracked here so we can reuse the atlas across frames when symbol geometry
+/// changes but requested glyphs do not.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SymbolAtlasCacheKey {
+    glyphs: Vec<(String, char)>,
+}
+
+impl SymbolAtlasCacheKey {
+    fn new(symbols: &[rustial_engine::symbols::PlacedSymbol]) -> Self {
+        let mut glyphs = BTreeSet::new();
+        for symbol in symbols {
+            if !symbol.visible || symbol.opacity <= 0.0 {
+                continue;
+            }
+            let Some(text) = symbol.text.as_deref() else {
+                continue;
+            };
+            if text.is_empty() {
+                continue;
+            }
+            for codepoint in text.chars() {
+                glyphs.insert((symbol.font_stack.clone(), codepoint));
+            }
+        }
+        Self {
+            glyphs: glyphs.into_iter().collect(),
+        }
+    }
+
+    fn fingerprint(&self) -> u64 {
+        let mut hasher = DefaultHasher::new();
+        self.glyphs.hash(&mut hasher);
+        hasher.finish()
+    }
+}
+
+/// Cache key for symbol vertex/index batches.  Includes full symbol-layout
+/// inputs plus camera-relative inputs so symbol GPU buffers are reused only
+/// when their final geometry would be identical.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SymbolBatchCacheKey {
+    symbols_fingerprint: u64,
+    atlas_fingerprint: u64,
+    origin: [i64; 3],
+    projection: rustial_engine::CameraProjection,
+}
+
+impl SymbolBatchCacheKey {
+    fn new(
+        symbols: &[rustial_engine::symbols::PlacedSymbol],
+        camera_origin: DVec3,
+        projection: rustial_engine::CameraProjection,
+        atlas_fingerprint: u64,
+    ) -> Self {
+        let mut hasher = DefaultHasher::new();
+        hash_placed_symbols(symbols, &mut hasher);
+        let symbols_fingerprint = hasher.finish();
+        let origin = [
+            (camera_origin.x * 100.0) as i64,
+            (camera_origin.y * 100.0) as i64,
+            (camera_origin.z * 100.0) as i64,
+        ];
+        Self {
+            symbols_fingerprint,
+            atlas_fingerprint,
+            origin,
+            projection,
+        }
+    }
+}
+
+fn hash_placed_symbols(
+    symbols: &[rustial_engine::symbols::PlacedSymbol],
+    hasher: &mut DefaultHasher,
+) {
+    symbols.len().hash(hasher);
+    for symbol in symbols {
+        symbol.id.hash(hasher);
+        symbol.layer_id.hash(hasher);
+        symbol.source_id.hash(hasher);
+        symbol.source_layer.hash(hasher);
+        symbol.source_tile.hash(hasher);
+        symbol.feature_id.hash(hasher);
+        symbol.feature_index.hash(hasher);
+        symbol_placement_tag(symbol.placement).hash(hasher);
+        symbol.anchor.lat.to_bits().hash(hasher);
+        symbol.anchor.lon.to_bits().hash(hasher);
+        symbol.anchor.alt.to_bits().hash(hasher);
+        hash_f64_vec3_slice(&[symbol.world_anchor], hasher);
+        symbol.text.hash(hasher);
+        symbol.icon_image.hash(hasher);
+        symbol.font_stack.hash(hasher);
+        symbol.cross_tile_id.hash(hasher);
+        symbol.rotation_rad.to_bits().hash(hasher);
+        hash_f64_vec2_slice(&[symbol.collision_box.min], hasher);
+        hash_f64_vec2_slice(&[symbol.collision_box.max], hasher);
+        symbol_anchor_tag(symbol.anchor_mode).hash(hasher);
+        symbol_writing_mode_tag(symbol.writing_mode).hash(hasher);
+        hash_f32_slice(&symbol.offset_px, hasher);
+        symbol.radial_offset.map(f32::to_bits).hash(hasher);
+        symbol.text_max_width.map(f32::to_bits).hash(hasher);
+        symbol.text_line_height.map(f32::to_bits).hash(hasher);
+        symbol.text_letter_spacing.map(f32::to_bits).hash(hasher);
+        symbol_icon_text_fit_tag(symbol.icon_text_fit).hash(hasher);
+        hash_f32_slice(&symbol.icon_text_fit_padding, hasher);
+        symbol.size_px.to_bits().hash(hasher);
+        hash_f32_slice(&symbol.fill_color, hasher);
+        hash_f32_slice(&symbol.halo_color, hasher);
+        symbol.opacity.to_bits().hash(hasher);
+        symbol.visible.hash(hasher);
+    }
+}
+
+fn hash_f64_vec2_slice(values: &[[f64; 2]], hasher: &mut DefaultHasher) {
+    values.len().hash(hasher);
+    for item in values {
+        for value in item {
+            value.to_bits().hash(hasher);
+        }
+    }
+}
+
+fn symbol_placement_tag(mode: rustial_engine::symbols::SymbolPlacement) -> u8 {
+    match mode {
+        rustial_engine::symbols::SymbolPlacement::Point => 0,
+        rustial_engine::symbols::SymbolPlacement::Line => 1,
+    }
+}
+
+fn symbol_anchor_tag(anchor: rustial_engine::symbols::SymbolAnchor) -> u8 {
+    match anchor {
+        rustial_engine::symbols::SymbolAnchor::Center => 0,
+        rustial_engine::symbols::SymbolAnchor::Top => 1,
+        rustial_engine::symbols::SymbolAnchor::Bottom => 2,
+        rustial_engine::symbols::SymbolAnchor::Left => 3,
+        rustial_engine::symbols::SymbolAnchor::Right => 4,
+        rustial_engine::symbols::SymbolAnchor::TopLeft => 5,
+        rustial_engine::symbols::SymbolAnchor::TopRight => 6,
+        rustial_engine::symbols::SymbolAnchor::BottomLeft => 7,
+        rustial_engine::symbols::SymbolAnchor::BottomRight => 8,
+    }
+}
+
+fn symbol_writing_mode_tag(mode: rustial_engine::symbols::SymbolWritingMode) -> u8 {
+    match mode {
+        rustial_engine::symbols::SymbolWritingMode::Horizontal => 0,
+        rustial_engine::symbols::SymbolWritingMode::Vertical => 1,
+    }
+}
+
+fn symbol_icon_text_fit_tag(mode: rustial_engine::symbols::SymbolIconTextFit) -> u8 {
+    match mode {
+        rustial_engine::symbols::SymbolIconTextFit::None => 0,
+        rustial_engine::symbols::SymbolIconTextFit::Width => 1,
+        rustial_engine::symbols::SymbolIconTextFit::Height => 2,
+        rustial_engine::symbols::SymbolIconTextFit::Both => 3,
     }
 }
 
@@ -1192,6 +1443,10 @@ pub struct WgpuMapRenderer {
     symbol_atlas_texture: Option<(wgpu::Texture, wgpu::TextureView)>,
     /// Symbol atlas bind group (group 1: texture + sampler).
     symbol_atlas_bind_group: Option<wgpu::BindGroup>,
+    /// Cache key for glyph dependencies currently uploaded to the symbol atlas.
+    symbol_atlas_cache_key: Option<SymbolAtlasCacheKey>,
+    /// Cache key for the current symbol vertex/index GPU batch.
+    symbol_batch_cache_key: Option<SymbolBatchCacheKey>,
     /// Engine-side glyph atlas used for symbol rendering.
     symbol_glyph_atlas: rustial_engine::symbols::GlyphAtlas,
     /// Glyph provider for symbol rendering (font-based or procedural).
@@ -2082,6 +2337,8 @@ impl WgpuMapRenderer {
             cached_symbol_batch: None,
             symbol_atlas_texture: None,
             symbol_atlas_bind_group: None,
+            symbol_atlas_cache_key: None,
+            symbol_batch_cache_key: None,
             symbol_glyph_atlas: rustial_engine::symbols::GlyphAtlas::new(),
             symbol_glyph_provider: Box::new(rustial_engine::symbols::ProceduralGlyphProvider::new()),
             terrain_tile_bind_cache: std::collections::HashMap::new(),
@@ -2133,6 +2390,14 @@ impl WgpuMapRenderer {
         provider: Box<dyn rustial_engine::symbols::GlyphProvider>,
     ) {
         self.symbol_glyph_provider = provider;
+        // The provider defines glyph bitmaps/metrics, so both atlas texture and
+        // symbol batch geometry must be rebuilt against the new source.
+        self.symbol_glyph_atlas = rustial_engine::symbols::GlyphAtlas::new();
+        self.symbol_atlas_texture = None;
+        self.symbol_atlas_bind_group = None;
+        self.cached_symbol_batch = None;
+        self.symbol_atlas_cache_key = None;
+        self.symbol_batch_cache_key = None;
     }
 
     // -- Tile upload ------------------------------------------------------
@@ -3441,96 +3706,112 @@ impl WgpuMapRenderer {
         // Build symbol batch from placed symbols.
         {
             let symbols = &frame.symbols;
-            if !symbols.is_empty() {
-                // Request glyphs for all visible symbols.
-                self.symbol_glyph_atlas = rustial_engine::symbols::GlyphAtlas::new();
-                for symbol in symbols.iter() {
-                    if symbol.visible && symbol.opacity > 0.0 {
-                        if let Some(text) = &symbol.text {
-                            self.symbol_glyph_atlas
-                                .request_text(&symbol.font_stack, text);
-                        }
-                    }
-                }
-                // Rasterize requested glyphs.
-                self.symbol_glyph_atlas
-                    .load_requested(&*self.symbol_glyph_provider);
-
-                let dims = self.symbol_glyph_atlas.dimensions();
-                if dims[0] > 0 && dims[1] > 0 {
-                    // Upload atlas texture.
-                    let tex = params.device.create_texture(&wgpu::TextureDescriptor {
-                        label: Some("symbol_atlas_tex"),
-                        size: wgpu::Extent3d {
-                            width: dims[0] as u32,
-                            height: dims[1] as u32,
-                            depth_or_array_layers: 1,
-                        },
-                        mip_level_count: 1,
-                        sample_count: 1,
-                        dimension: wgpu::TextureDimension::D2,
-                        format: wgpu::TextureFormat::R8Unorm,
-                        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-                        view_formats: &[],
-                    });
-                    params.queue.write_texture(
-                        wgpu::TexelCopyTextureInfo {
-                            texture: &tex,
-                            mip_level: 0,
-                            origin: wgpu::Origin3d::ZERO,
-                            aspect: wgpu::TextureAspect::All,
-                        },
-                        self.symbol_glyph_atlas.alpha(),
-                        wgpu::TexelCopyBufferLayout {
-                            offset: 0,
-                            bytes_per_row: Some(dims[0] as u32),
-                            rows_per_image: Some(dims[1] as u32),
-                        },
-                        wgpu::Extent3d {
-                            width: dims[0] as u32,
-                            height: dims[1] as u32,
-                            depth_or_array_layers: 1,
-                        },
-                    );
-                    let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
-                    let atlas_bg = params.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                        label: Some("symbol_atlas_bg"),
-                        layout: &self.symbol_pipeline.atlas_bind_group_layout,
-                        entries: &[
-                            wgpu::BindGroupEntry {
-                                binding: 0,
-                                resource: wgpu::BindingResource::TextureView(&view),
-                            },
-                            wgpu::BindGroupEntry {
-                                binding: 1,
-                                resource: wgpu::BindingResource::Sampler(&self.sampler),
-                            },
-                        ],
-                    });
-                    self.symbol_atlas_texture = Some((tex, view));
-                    self.symbol_atlas_bind_group = Some(atlas_bg);
-                }
-
-                // Lay out glyph positions using atlas metrics.
-                let mut laid_out_symbols: Vec<rustial_engine::symbols::PlacedSymbol> =
-                    symbols.to_vec();
-                rustial_engine::symbols::layout_symbol_glyphs(
-                    &mut laid_out_symbols,
-                    &self.symbol_glyph_atlas,
-                );
-
-                // Build the symbol geometry batch.
-                self.cached_symbol_batch = build_symbol_batch(
-                    params.device,
-                    &laid_out_symbols,
-                    &self.symbol_glyph_atlas,
-                    scene_camera_origin,
-                    self.symbol_glyph_atlas.render_em_px(),
-                );
-            } else {
+            if symbols.is_empty() {
+                // Keep atlas resources alive for reuse, but drop draw buffers for
+                // this frame because there is no symbol geometry to render.
                 self.cached_symbol_batch = None;
-                self.symbol_atlas_bind_group = None;
-                self.symbol_atlas_texture = None;
+                self.symbol_batch_cache_key = None;
+            } else {
+                let atlas_cache_key = SymbolAtlasCacheKey::new(symbols);
+                if self.symbol_atlas_cache_key.as_ref() != Some(&atlas_cache_key) {
+                    // Rebuild and upload the glyph atlas only when glyph
+                    // dependencies (font stack + codepoints) change.
+                    self.symbol_glyph_atlas = rustial_engine::symbols::GlyphAtlas::new();
+                    for (font_stack, codepoint) in atlas_cache_key.glyphs.iter() {
+                        self.symbol_glyph_atlas
+                            .request_text(font_stack, &codepoint.to_string());
+                    }
+                    self.symbol_glyph_atlas
+                        .load_requested(&*self.symbol_glyph_provider);
+
+                    let dims = self.symbol_glyph_atlas.dimensions();
+                    if dims[0] > 0 && dims[1] > 0 {
+                        let tex = params.device.create_texture(&wgpu::TextureDescriptor {
+                            label: Some("symbol_atlas_tex"),
+                            size: wgpu::Extent3d {
+                                width: dims[0] as u32,
+                                height: dims[1] as u32,
+                                depth_or_array_layers: 1,
+                            },
+                            mip_level_count: 1,
+                            sample_count: 1,
+                            dimension: wgpu::TextureDimension::D2,
+                            format: wgpu::TextureFormat::R8Unorm,
+                            usage: wgpu::TextureUsages::TEXTURE_BINDING
+                                | wgpu::TextureUsages::COPY_DST,
+                            view_formats: &[],
+                        });
+                        params.queue.write_texture(
+                            wgpu::TexelCopyTextureInfo {
+                                texture: &tex,
+                                mip_level: 0,
+                                origin: wgpu::Origin3d::ZERO,
+                                aspect: wgpu::TextureAspect::All,
+                            },
+                            self.symbol_glyph_atlas.alpha(),
+                            wgpu::TexelCopyBufferLayout {
+                                offset: 0,
+                                bytes_per_row: Some(dims[0] as u32),
+                                rows_per_image: Some(dims[1] as u32),
+                            },
+                            wgpu::Extent3d {
+                                width: dims[0] as u32,
+                                height: dims[1] as u32,
+                                depth_or_array_layers: 1,
+                            },
+                        );
+                        let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
+                        let atlas_bg =
+                            params.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                                label: Some("symbol_atlas_bg"),
+                                layout: &self.symbol_pipeline.atlas_bind_group_layout,
+                                entries: &[
+                                    wgpu::BindGroupEntry {
+                                        binding: 0,
+                                        resource: wgpu::BindingResource::TextureView(&view),
+                                    },
+                                    wgpu::BindGroupEntry {
+                                        binding: 1,
+                                        resource: wgpu::BindingResource::Sampler(&self.sampler),
+                                    },
+                                ],
+                            });
+                        self.symbol_atlas_texture = Some((tex, view));
+                        self.symbol_atlas_bind_group = Some(atlas_bg);
+                    } else {
+                        self.symbol_atlas_texture = None;
+                        self.symbol_atlas_bind_group = None;
+                    }
+                    self.symbol_atlas_cache_key = Some(atlas_cache_key.clone());
+                    // Atlas metrics feed glyph layout, so batch geometry must be
+                    // recomputed whenever atlas content changes.
+                    self.symbol_batch_cache_key = None;
+                }
+
+                let batch_cache_key = SymbolBatchCacheKey::new(
+                    symbols,
+                    scene_camera_origin,
+                    params.state.camera().projection(),
+                    atlas_cache_key.fingerprint(),
+                );
+                if self.symbol_batch_cache_key.as_ref() != Some(&batch_cache_key) {
+                    // Layout and batch upload are expensive; rebuild only when
+                    // symbol content/layout inputs or camera-relative inputs change.
+                    let mut laid_out_symbols: Vec<rustial_engine::symbols::PlacedSymbol> =
+                        symbols.to_vec();
+                    rustial_engine::symbols::layout_symbol_glyphs(
+                        &mut laid_out_symbols,
+                        &self.symbol_glyph_atlas,
+                    );
+                    self.cached_symbol_batch = build_symbol_batch(
+                        params.device,
+                        &laid_out_symbols,
+                        &self.symbol_glyph_atlas,
+                        scene_camera_origin,
+                        self.symbol_glyph_atlas.render_em_px(),
+                    );
+                    self.symbol_batch_cache_key = Some(batch_cache_key);
+                }
             }
         }
 
@@ -8055,6 +8336,10 @@ fn build_model_vertices(mesh: &rustial_engine::ModelMesh) -> Vec<ModelVertex> {
 mod tests {
     use super::*;
     use rustial_engine::{
+        symbols::{
+            PlacedSymbol, SymbolAnchor, SymbolCollisionBox, SymbolIconTextFit, SymbolPlacement,
+            SymbolWritingMode,
+        },
         ColorRamp, ColorStop, ColumnInstance, ColumnInstanceSet, GeoCoord, GeoGrid,
         MapMarkerInstance, MapMarkerInstanceSet, PointInstance, PointInstanceSet,
         VisualizationOverlay,
@@ -8122,6 +8407,130 @@ mod tests {
         );
 
         assert_eq!(key_a, key_b);
+    }
+
+    fn test_symbol(id: &str, text: &str, font_stack: &str) -> PlacedSymbol {
+        PlacedSymbol {
+            id: id.to_owned(),
+            layer_id: None,
+            source_id: None,
+            source_layer: None,
+            source_tile: None,
+            feature_id: format!("feature-{id}"),
+            feature_index: 0,
+            placement: SymbolPlacement::Point,
+            anchor: GeoCoord::from_lat_lon(0.0, 0.0),
+            world_anchor: [0.0, 0.0, 0.0],
+            text: Some(text.to_owned()),
+            icon_image: None,
+            font_stack: font_stack.to_owned(),
+            cross_tile_id: format!("cross-{id}"),
+            rotation_rad: 0.0,
+            collision_box: SymbolCollisionBox {
+                min: [-8.0, -8.0],
+                max: [8.0, 8.0],
+            },
+            anchor_mode: SymbolAnchor::Center,
+            writing_mode: SymbolWritingMode::Horizontal,
+            offset_px: [0.0, 0.0],
+            radial_offset: None,
+            text_max_width: None,
+            text_line_height: None,
+            text_letter_spacing: None,
+            icon_text_fit: SymbolIconTextFit::None,
+            icon_text_fit_padding: [0.0; 4],
+            size_px: 16.0,
+            fill_color: [1.0, 1.0, 1.0, 1.0],
+            halo_color: [0.0, 0.0, 0.0, 1.0],
+            opacity: 1.0,
+            visible: true,
+            glyph_quads: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn symbol_atlas_cache_key_ignores_symbol_order_for_same_glyph_set() {
+        let a = vec![
+            test_symbol("a", "AB", "Inter"),
+            test_symbol("b", "C", "Inter"),
+        ];
+        let b = vec![
+            test_symbol("b", "C", "Inter"),
+            test_symbol("a", "AB", "Inter"),
+        ];
+
+        let key_a = SymbolAtlasCacheKey::new(&a);
+        let key_b = SymbolAtlasCacheKey::new(&b);
+
+        assert_eq!(key_a, key_b);
+    }
+
+    #[test]
+    fn symbol_batch_cache_key_changes_for_same_size_symbol_opacity_update() {
+        let a = vec![test_symbol("a", "Main St", "Inter")];
+        let mut b = a.clone();
+        b[0].opacity = 0.4;
+
+        let key_a = SymbolBatchCacheKey::new(
+            &a,
+            DVec3::ZERO,
+            rustial_engine::CameraProjection::WebMercator,
+            SymbolAtlasCacheKey::new(&a).fingerprint(),
+        );
+        let key_b = SymbolBatchCacheKey::new(
+            &b,
+            DVec3::ZERO,
+            rustial_engine::CameraProjection::WebMercator,
+            SymbolAtlasCacheKey::new(&b).fingerprint(),
+        );
+
+        assert_ne!(key_a, key_b);
+    }
+
+    fn simple_vector_mesh() -> VectorMeshData {
+        VectorMeshData {
+            layer_name: "roads".to_owned(),
+            data_generation: 1,
+            batch_index: 0,
+            positions: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+            colors: vec![
+                [1.0, 0.0, 0.0, 1.0],
+                [0.0, 1.0, 0.0, 1.0],
+                [0.0, 0.0, 1.0, 1.0],
+            ],
+            indices: vec![0, 1, 2],
+            ..VectorMeshData::default()
+        }
+    }
+
+    #[test]
+    fn vector_batch_cache_key_changes_on_same_size_data_generation_update() {
+        let a = vec![simple_vector_mesh()];
+        let mut b = a.clone();
+        b[0].data_generation = 2;
+        // Keep mesh sizes unchanged to guard the prior stale-cache failure.
+        assert_eq!(a[0].positions.len(), b[0].positions.len());
+        assert_eq!(a[0].indices.len(), b[0].indices.len());
+
+        let key_a = VectorBatchCacheKey::new(&a, DVec3::ZERO);
+        let key_b = VectorBatchCacheKey::new(&b, DVec3::ZERO);
+
+        assert_ne!(key_a, key_b);
+    }
+
+    #[test]
+    fn vector_batch_cache_key_changes_on_same_size_vertex_content_update() {
+        let a = vec![simple_vector_mesh()];
+        let mut b = a.clone();
+        b[0].positions[0][0] = 2.0;
+        assert_eq!(a[0].positions.len(), b[0].positions.len());
+        assert_eq!(a[0].indices.len(), b[0].indices.len());
+        assert_eq!(a[0].data_generation, b[0].data_generation);
+
+        let key_a = VectorBatchCacheKey::new(&a, DVec3::ZERO);
+        let key_b = VectorBatchCacheKey::new(&b, DVec3::ZERO);
+
+        assert_ne!(key_a, key_b);
     }
 
     #[test]

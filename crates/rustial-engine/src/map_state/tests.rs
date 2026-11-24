@@ -2130,6 +2130,66 @@ mod tests {
     }
 
     #[test]
+    fn query_rendered_features_at_geo_handles_antimeridian_index_shortlist() {
+        let mut state = MapState::new();
+        state.set_viewport(800, 600);
+        state.set_camera_target(GeoCoord::from_lat_lon(0.0, 180.0));
+        state.set_camera_distance(20_000.0);
+
+        let mut west_props = StdHashMap::new();
+        west_props.insert("id".to_owned(), PropertyValue::String("west".to_owned()));
+        let mut east_props = StdHashMap::new();
+        east_props.insert("id".to_owned(), PropertyValue::String("east".to_owned()));
+        let features = FeatureCollection {
+            features: vec![
+                Feature {
+                    geometry: Geometry::Point(Point {
+                        coord: GeoCoord::from_lat_lon(0.0, -179.95),
+                    }),
+                    properties: west_props,
+                },
+                Feature {
+                    geometry: Geometry::Point(Point {
+                        coord: GeoCoord::from_lat_lon(0.0, 179.95),
+                    }),
+                    properties: east_props,
+                },
+            ],
+        };
+        state.push_layer(Box::new(VectorLayer::new(
+            "points",
+            features,
+            VectorStyle::default(),
+        )));
+        state.update();
+
+        let mut options = QueryOptions::new();
+        options.tolerance_meters = 8_000.0;
+        let east_query = state
+            .query_rendered_features_at_geo(GeoCoord::from_lat_lon(0.0, 179.98), options.clone());
+        let west_query =
+            state.query_rendered_features_at_geo(GeoCoord::from_lat_lon(0.0, -179.98), options);
+
+        let east_ids: std::collections::BTreeSet<_> = east_query
+            .iter()
+            .map(|feature| feature.feature_id.clone())
+            .collect();
+        let west_ids: std::collections::BTreeSet<_> = west_query
+            .iter()
+            .map(|feature| feature.feature_id.clone())
+            .collect();
+
+        assert_eq!(
+            east_ids,
+            std::collections::BTreeSet::from(["east".to_owned(), "west".to_owned()])
+        );
+        assert_eq!(
+            west_ids,
+            std::collections::BTreeSet::from(["east".to_owned(), "west".to_owned()])
+        );
+    }
+
+    #[test]
     fn query_rendered_features_along_ray_matches_pick_query_ray() {
         let mut state = MapState::new();
         state.set_viewport(800, 600);
@@ -2520,18 +2580,35 @@ mod tests {
         for tile in &terrain_tiles {
             let mut current = *tile;
             let mut found = raster_actuals.contains(&current);
-            for _ in 0..8u8 {
-                if found {
+            while let Some(parent) = current.parent() {
+                if raster_actuals.contains(&parent) {
+                    found = true;
                     break;
                 }
-                let Some(parent) = current.parent() else {
-                    break;
-                };
-                found = raster_actuals.contains(&parent);
                 current = parent;
             }
             assert!(found, "terrain tile {tile:?} should have a raster ancestor");
         }
+    }
+
+    #[test]
+    fn terrain_ancestor_search_reaches_zoom_zero_at_max_zoom() {
+        let fine = TileId::new(rustial_math::MAX_ZOOM, 2u32.pow(22) - 1, 2u32.pow(22) - 1);
+        let root = TileId::new(0, 0, 0);
+        let raster_actuals = HashSet::from([root]);
+
+        // A zoom-22 tile may have a zoom-0 ancestor, a 22-level gap that
+        // is impossible for a fixed eight-level ancestor walk to cover.
+        let mut current = fine;
+        let mut found = raster_actuals.contains(&current);
+        while let Some(parent) = current.parent() {
+            if raster_actuals.contains(&parent) {
+                found = true;
+                break;
+            }
+            current = parent;
+        }
+        assert!(found);
     }
 
     #[test]
@@ -2708,14 +2785,11 @@ mod tests {
         for tile in &terrain_tiles {
             let mut current = *tile;
             let mut found = raster_actuals.contains(&current);
-            for _ in 0..8u8 {
-                if found {
+            while let Some(parent) = current.parent() {
+                if raster_actuals.contains(&parent) {
+                    found = true;
                     break;
                 }
-                let Some(parent) = current.parent() else {
-                    break;
-                };
-                found = raster_actuals.contains(&parent);
                 current = parent;
             }
             assert!(
@@ -2794,14 +2868,11 @@ mod tests {
         for tile in &terrain_tiles {
             let mut current = *tile;
             let mut found = raster_actuals.contains(&current);
-            for _ in 0..8u8 {
-                if found {
+            while let Some(parent) = current.parent() {
+                if raster_actuals.contains(&parent) {
+                    found = true;
                     break;
                 }
-                let Some(parent) = current.parent() else {
-                    break;
-                };
-                found = raster_actuals.contains(&parent);
                 current = parent;
             }
             assert!(found, "terrain tile {tile:?} should have a raster ancestor");
@@ -2868,14 +2939,11 @@ mod tests {
         for mesh in state.terrain_meshes() {
             let mut current = mesh.tile;
             let mut found = raster_actuals.contains(&current);
-            for _ in 0..8u8 {
-                if found {
+            while let Some(parent) = current.parent() {
+                if raster_actuals.contains(&parent) {
+                    found = true;
                     break;
                 }
-                let Some(parent) = current.parent() else {
-                    break;
-                };
-                found = raster_actuals.contains(&parent);
                 current = parent;
             }
             assert!(
@@ -3121,20 +3189,12 @@ mod tests {
         for layer in state.layers.iter_mut() {
             if let Some(vl) = layer.as_any_mut().downcast_mut::<VectorLayer>() {
                 let new_fc = FeatureCollection {
-                    features: vec![
-                        Feature {
-                            geometry: Geometry::Point(crate::geometry::Point {
-                                coord: GeoCoord::from_lat_lon(0.0, 0.0),
-                            }),
-                            properties: Default::default(),
-                        },
-                        Feature {
-                            geometry: Geometry::Point(crate::geometry::Point {
-                                coord: GeoCoord::from_lat_lon(0.001, 0.001),
-                            }),
-                            properties: Default::default(),
-                        },
-                    ],
+                    features: vec![Feature {
+                        geometry: Geometry::Point(crate::geometry::Point {
+                            coord: GeoCoord::from_lat_lon(0.001, 0.001),
+                        }),
+                        properties: Default::default(),
+                    }],
                 };
                 vl.set_features_with_provenance(new_fc, Vec::new());
             }
@@ -3304,6 +3364,29 @@ mod tests {
 
         state.dispatch_data_requests(true);
         assert!(!source.requested_ids().is_empty());
+    }
+
+    #[test]
+    fn async_covering_bootstrap_uses_view_fallback_before_first_covering_result() {
+        let source = RecordingTileSource::default();
+        let mut state = MapState::new();
+        state.set_task_pool(Arc::new(ThreadDataTaskPool::new()));
+        state.set_viewport(1280, 720);
+        state.set_camera_target(GeoCoord::from_lat_lon(46.4182, 7.9210));
+        state.set_camera_distance(19_132.0);
+        state.set_camera_pitch(68.0_f64.to_radians());
+        state.push_layer(Box::new(TileLayer::new("raster", Box::new(source), 128)));
+
+        // First frame: covering traversal is dispatched asynchronously. The
+        // tile-selection path must still return a safe visible set via the
+        // cheap view fallback instead of selecting from an empty covering set.
+        state.update();
+
+        assert!(state.covering_tiles_task.is_some());
+        assert!(
+            !state.visible_tiles().is_empty(),
+            "async covering bootstrap should keep raster coverage populated"
+        );
     }
 
     #[test]

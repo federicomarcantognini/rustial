@@ -2,7 +2,7 @@ use crate::expression::BoolExpression;
 use crate::geometry::{Feature, FeatureCollection, Geometry, PropertyValue};
 use crate::layer::LayerId;
 use crate::layers::FeatureProvenance;
-use crate::query::intrinsic_feature_id;
+use crate::query::feature_id_for_feature;
 use crate::style::{feature_matches_filter, StyleEvalContext};
 use crate::symbols::{PlacedSymbol, SymbolAssetDependencies};
 use crate::tile_manager::VisibleTile;
@@ -264,7 +264,7 @@ pub(crate) fn build_streamed_vector_layer_payload(
                     .iter()
                     .filter(|feature| streamed_feature_matches_filter(feature, filter, zoom))
                 {
-                    let feature_id = streamed_feature_id(feature, visible.actual, local_index);
+                    let feature_id = streamed_feature_id(feature, local_index);
                     let feature_provenance = FeatureProvenance {
                         source_layer: Some(source_layer_name.to_owned()),
                         source_tile: Some(visible.actual),
@@ -317,7 +317,7 @@ pub(crate) fn build_streamed_vector_layer_payload(
                         .iter()
                         .filter(|feature| streamed_feature_matches_filter(feature, filter, zoom))
                     {
-                        let feature_id = streamed_feature_id(feature, visible.actual, local_index);
+                        let feature_id = streamed_feature_id(feature, local_index);
                         let feature_provenance = FeatureProvenance {
                             source_layer: Some(name.to_owned()),
                             source_tile: Some(visible.actual),
@@ -354,13 +354,10 @@ pub(crate) fn build_streamed_vector_layer_payload(
 
 /// Derive the feature id for a streamed vector feature.
 ///
-/// Features that carry an intrinsic `id`/`feature_id` property keep it. For
-/// features without one, a bare per-tile index would collide across tiles
-/// (every tile starts at `0`), so the id is qualified with the owning tile —
-/// `"{zoom}/{x}/{y}:{local_index}"` — keeping it globally unique and stable for
-/// the tile-reuse cache and feature-state lookups.
-fn streamed_feature_id(feature: &Feature, tile: TileId, local_index: usize) -> String {
-    intrinsic_feature_id(feature).unwrap_or_else(|| format!("{tile}:{local_index}"))
+/// Use the same stable id contract as general query paths so streamed tiles
+/// deduplicate identical features consistently across tile boundaries.
+fn streamed_feature_id(feature: &Feature, local_index: usize) -> String {
+    feature_id_for_feature(feature, local_index)
 }
 
 pub(crate) fn fingerprint_tile_query_features(features: &[TileQueryFeature]) -> u64 {

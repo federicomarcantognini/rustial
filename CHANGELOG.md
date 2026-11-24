@@ -7,6 +7,85 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- **BREAKING:** replaced `VincentyConvergenceError` with `GeodesicError`
+  (`NonFiniteInput`, `DidNotConverge { iterations }`). `geodesic_distance*` and
+  `geodesic_destination*` now reject NaN/infinite inputs up front instead of
+  reporting them as convergence failures.
+
+### Fixed
+- Geodesic longitude wrapping is now O(1) (`rem_euclid`) instead of iterative
+  ±360° loops, so very large finite longitudes no longer stall the solvers.
+- Feature picking hit tolerances now use a local ground-meter frame, and planar
+  ring/box tests unwrap longitude around the query or antimeridian. Queries
+  outside the supported Web Mercator latitude range return no hit.
+- Terrain raster-ancestor lookup now walks the quadtree parent chain to zoom 0,
+  so zoom-22 terrain tiles can correctly find loaded zoom-0 raster ancestors.
+- Streamed feature queries now deduplicate with source/layer and stable feature
+  IDs instead of formatting geometry debug strings. Multi-geometry hit testing
+  matches component references without temporary geometry allocations.
+- Fallback feature IDs now use an explicitly versioned FNV-1a encoding over
+  length-delimited little-endian bytes. Intrinsic `id`/`feature_id` properties
+  remain preferred; fallback 64-bit hashes can collide and callers must treat
+  them as identifiers rather than uniqueness guarantees.
+- Fetch-pool force cancellation now keeps cancelled transports counted as
+  in-flight until their real completion. Ghost responses are discarded, queued
+  work cannot exceed the physical concurrency limit, and re-enqueuing the same
+  URL restores the existing logical request without a duplicate transport.
+- Fetch-pool queues are now bounded. `new` uses a 1024-request pending capacity;
+  `new_bounded` defines an explicit capacity. `enqueue` returns `false` and
+  leaves existing work unchanged when overload is reached, while a capacity of
+  zero rejects all pending admissions.
+- docs.rs now builds the `rustial` facade using the supported WGPU feature
+  column instead of incompatible `all-features` unification. Bevy and Scena
+  retain separate dedicated renderer documentation crates.
+- Polygon antimeridian box broad-phases now retain crossing longitude ranges,
+  preventing wrapped `min_lon > max_lon` rings from rejecting real hits.
+- Fetch-pool lock acquisition no longer permits a known/cancelled lock-order
+  cycle. Queue rejection is propagated through pooled tile sources, which clear
+  rejected pending markers so tiles remain retryable.
+- Geometry validation now uses segment AABB rejection and sweep-line candidate
+  phases for ring self-intersections and ring-to-ring checks. The sweep active
+  set is now also ordered by min-latitude so each edge probes only overlapping
+  latitude intervals before exact tests. This reduces typical candidate checks,
+  but highly overlapping inputs can still approach quadratic behavior.
+- Vector-layer feature payloads are no longer publicly mutable. Feature updates
+  now go through layer APIs that rebuild the geographic shortlist grid, and
+  point/box picking uses that grid before exact predicates.
+- WGPU vector-batch caching now fingerprints render-affecting mesh content
+  (including data generation) plus projection/origin, preventing stale cached
+  batches when geometry/style changes keep vertex/index counts unchanged.
+- WGPU symbol rendering now retains glyph atlas uploads and symbol GPU batches
+  across frames. Atlas uploads are invalidated only when glyph dependencies
+  change; symbol batch rebuilds are keyed to symbol/layout/camera inputs.
+- Async covering-tile recompute now keeps raster/vector tile selection on a
+  safe view-based fallback while the first (or next) covering result is still
+  in flight, instead of selecting from an empty bootstrap covering set.
+- Geodesic inverse/direct solvers now fall back to a robust spherical path
+  when Vincenty does not converge (notably near antipodes), avoiding hard
+  convergence failures on finite global-coordinate inputs.
+- Polygon point-in-ring hit tests now stream ring edges directly in a reusable
+  local ground frame, removing per-query projected-ring allocations while
+  preserving antimeridian-aware local distance semantics.
+- Async vector dispatch now memoizes per-source feature-state snapshots within
+  a frame, avoiding repeated HashMap filtering/cloning when multiple layers
+  share the same feature-state source.
+- Async decoded-tile promotion now avoids cloning the full decoded response
+  vector when only one tile layer is active, and moves the original payload
+  into the final layer when multiple tile layers are present.
+- Streamed vector dispatch now skips per-payload bucket-miss scans when layer
+  data is already dirty/changed, and hoists stable key fields out of payload
+  loops to reduce repeated work in async dispatch hot paths.
+- Async vector dispatch/collection now memoizes per-source feature-state
+  generation values per frame, avoiding repeated source-generation lookups
+  when multiple layers share the same feature-state source.
+- Streamed vector payload fallback feature ids now use the same stable
+  query-time fingerprinting contract as non-streamed features, restoring
+  cross-tile deduplication for rendered/source feature queries.
+- Removed unused Cargo patch overrides for `bevy_egui` and
+  `bevy_mod_outline`, eliminating persistent "patch not used" warnings during
+  workspace validation.
+
 ## [0.1.0] - 2026-09-14
 
 ### Changed

@@ -24,11 +24,13 @@
 //! - **Accuracy:** sub-millimeter for all well-conditioned pairs on WGS-84.
 //! - **Convergence:** up to [`MAX_ITERATIONS`] (200) iterations with a
 //!   tolerance of 1 × 10⁻¹² radians (~0.006 mm on Earth).
-//! - **Near-antipodal failure:** Vincenty can fail to converge when the two
-//!   points are nearly diametrically opposite.  In those cases a
-//!   [`VincentyConvergenceError`] is returned instead of panicking.
-//!   Callers needing guaranteed convergence for arbitrary inputs should
-//!   consider a Karney-class algorithm as a future enhancement.
+//! - **Near-antipodal robustness:** when Vincenty does not converge (typically
+//!   near antipodes), the inverse/direct solvers fall back to a robust
+//!   spherical geodesic approximation on the ellipsoid's mean radius.
+//!   This avoids hard failures for global datasets while preserving the
+//!   high-accuracy Vincenty path for the well-conditioned majority.
+//! - **Non-finite input:** NaN/infinite latitude, longitude, azimuth, or
+//!   distance is rejected up front with [`GeodesicError::NonFiniteInput`].
 //! - **Coincident points:** detected early (sin σ < 10⁻¹⁵) and return
 //!   distance = 0, azimuths = 0.
 //! - **Equatorial paths:** the cos²α ≈ 0 guard prevents division-by-zero
@@ -48,20 +50,31 @@ use thiserror::Error;
 // Error and result types
 // ---------------------------------------------------------------------------
 
-/// Error returned when a geodesic computation fails to converge.
+/// Error returned by the geodesic solvers.
 ///
-/// This typically occurs for near-antipodal point pairs where the Vincenty
-/// iteration oscillates without settling.
-#[derive(Debug, Clone, PartialEq, Eq, Error)]
-#[error("Vincenty iteration did not converge after {0} iterations (near-antipodal points)")]
-pub struct VincentyConvergenceError(u32);
-
-impl VincentyConvergenceError {
-    /// Number of iterations that were attempted before giving up.
-    #[inline]
-    pub fn iterations(&self) -> u32 {
-        self.0
-    }
+/// The two failure causes are kept distinct on purpose: invalid input is a
+/// caller bug and must never be reported as the (legitimate, data-dependent)
+/// near-antipodal convergence failure.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+pub enum GeodesicError {
+    /// A latitude, longitude, azimuth, or distance was NaN or infinite.
+    ///
+    /// Rejected up front so non-finite values never enter the Vincenty loop,
+    /// where they would burn all [`MAX_ITERATIONS`] and masquerade as a
+    /// convergence failure.
+    #[error("geodesic input must be finite (got NaN or infinity)")]
+    NonFiniteInput,
+    /// The Vincenty iteration did not settle within the iteration budget.
+    ///
+    /// Typically occurs for near-antipodal point pairs where the iteration
+    /// oscillates.
+    #[error(
+        "Vincenty iteration did not converge after {iterations} iterations (near-antipodal points)"
+    )]
+    DidNotConverge {
+        /// Number of iterations attempted before giving up.
+        iterations: u32,
+    },
 }
 
 /// Result of the inverse geodesic problem.
@@ -86,6 +99,9 @@ const MAX_ITERATIONS: u32 = 200;
 /// Convergence threshold in radians (~0.006 mm on Earth's surface).
 const CONVERGENCE: f64 = 1e-12;
 
+/// Tiny angular threshold used to detect bearing singularities.
+const ANGULAR_EPSILON: f64 = 1e-15;
+
 // ---------------------------------------------------------------------------
 // Longitude normalization helpers
 // ---------------------------------------------------------------------------
@@ -94,30 +110,115 @@ const CONVERGENCE: f64 = 1e-12;
 ///
 /// Ensures the inverse solve always follows the shortest (antimeridian-aware)
 /// great-elliptic path between the two points.
+///
+/// Callers guarantee finite input (validated in the public solvers). The
+/// previous `while` loops ran O(|lambda| / 2π) iterations, so a huge finite
+/// longitude could stall; `rem_euclid` is O(1) for any finite value.
 #[inline]
-fn normalize_delta_lon_radians(mut lambda: f64) -> f64 {
-    while lambda > PI {
-        lambda -= 2.0 * PI;
+fn normalize_delta_lon_radians(lambda: f64) -> f64 {
+    // Shift so the target range starts at 0, wrap into [0, 2π), shift back.
+    let wrapped = (lambda + PI).rem_euclid(2.0 * PI) - PI;
+    // rem_euclid yields the half-open [-π, π); fold -π onto +π so the
+    // antimeridian has a single canonical representation.
+    if wrapped == -PI {
+        PI
+    } else {
+        wrapped
     }
-    while lambda < -PI {
-        lambda += 2.0 * PI;
-    }
-    lambda
 }
 
 /// Wrap a degree longitude into `[-180, 180]`.
 ///
 /// Used by the direct solver to keep the output coordinate in the canonical
 /// geographic range.
+///
+/// Callers guarantee finite input (validated in the public solvers), so this
+/// is O(1) bounded arithmetic instead of the previous unbounded `while` loops.
 #[inline]
-fn wrap_lon_degrees(mut lon: f64) -> f64 {
-    while lon > 180.0 {
-        lon -= 360.0;
+fn wrap_lon_degrees(lon: f64) -> f64 {
+    // Same shift/wrap/shift scheme as `normalize_delta_lon_radians`.
+    let wrapped = (lon + 180.0).rem_euclid(360.0) - 180.0;
+    // Fold -180 onto +180 so the antimeridian has one canonical value.
+    if wrapped == -180.0 {
+        180.0
+    } else {
+        wrapped
     }
-    while lon < -180.0 {
-        lon += 360.0;
+}
+
+#[inline]
+fn normalize_azimuth_radians(azimuth: f64) -> f64 {
+    azimuth.rem_euclid(2.0 * PI)
+}
+
+#[inline]
+fn mean_ellipsoid_radius_m(ellipsoid: &Ellipsoid) -> f64 {
+    // Mean-radius fallback keeps the robust path ellipsoid-aware without
+    // introducing an additional heavy geodesic solver dependency.
+    (2.0 * ellipsoid.a + ellipsoid.b) / 3.0
+}
+
+fn inverse_spherical_fallback(
+    from: &GeoCoord,
+    to: &GeoCoord,
+    ellipsoid: &Ellipsoid,
+) -> GeodesicResult {
+    let phi1 = from.lat.to_radians();
+    let phi2 = to.lat.to_radians();
+    let lambda = normalize_delta_lon_radians((to.lon - from.lon).to_radians());
+    let radius = mean_ellipsoid_radius_m(ellipsoid);
+
+    let dphi = phi2 - phi1;
+    // Haversine stays well-conditioned for short and near-antipodal arcs.
+    let hav = (dphi * 0.5).sin().powi(2) + phi1.cos() * phi2.cos() * (lambda * 0.5).sin().powi(2);
+    let central = 2.0 * hav.sqrt().atan2((1.0 - hav).max(0.0).sqrt());
+    let distance = radius * central;
+
+    let y1 = lambda.sin() * phi2.cos();
+    let x1 = phi1.cos() * phi2.sin() - phi1.sin() * phi2.cos() * lambda.cos();
+    let azimuth_start = if y1.abs() < ANGULAR_EPSILON && x1.abs() < ANGULAR_EPSILON {
+        0.0
+    } else {
+        normalize_azimuth_radians(y1.atan2(x1))
+    };
+
+    let y2 = (-lambda).sin() * phi1.cos();
+    let x2 = phi2.cos() * phi1.sin() - phi2.sin() * phi1.cos() * (-lambda).cos();
+    let reverse_at_end = if y2.abs() < ANGULAR_EPSILON && x2.abs() < ANGULAR_EPSILON {
+        PI
+    } else {
+        y2.atan2(x2)
+    };
+    let azimuth_end = normalize_azimuth_radians(reverse_at_end + PI);
+
+    GeodesicResult {
+        distance,
+        azimuth_start,
+        azimuth_end,
     }
-    lon
+}
+
+fn destination_spherical_fallback(
+    from: &GeoCoord,
+    azimuth: f64,
+    distance: f64,
+    ellipsoid: &Ellipsoid,
+) -> GeoCoord {
+    let radius = mean_ellipsoid_radius_m(ellipsoid).max(f64::EPSILON);
+    let phi1 = from.lat.to_radians();
+    let lambda1 = from.lon.to_radians();
+    let delta = distance / radius;
+    let (sin_delta, cos_delta) = delta.sin_cos();
+    let (sin_phi1, cos_phi1) = phi1.sin_cos();
+    let (sin_az, cos_az) = azimuth.sin_cos();
+
+    // Great-circle direct formulas; stable for very long distances.
+    let sin_phi2 = (sin_phi1 * cos_delta + cos_phi1 * sin_delta * cos_az).clamp(-1.0, 1.0);
+    let phi2 = sin_phi2.asin();
+    let lambda_delta = (sin_az * sin_delta * cos_phi1).atan2(cos_delta - sin_phi1 * sin_phi2);
+    let lon2 = wrap_lon_degrees((lambda1 + lambda_delta).to_degrees());
+
+    GeoCoord::new(phi2.to_degrees(), lon2, from.alt)
 }
 
 // ---------------------------------------------------------------------------
@@ -127,12 +228,13 @@ fn wrap_lon_degrees(mut lon: f64) -> f64 {
 /// Compute the geodesic distance and azimuths between two geographic
 /// coordinates on the WGS-84 ellipsoid using the Vincenty inverse formula.
 ///
-/// Returns [`Err`] only for near-antipodal pairs where the iteration
-/// fails to converge.
-pub fn geodesic_distance(
-    from: &GeoCoord,
-    to: &GeoCoord,
-) -> Result<GeodesicResult, VincentyConvergenceError> {
+/// # Errors
+///
+/// - [`GeodesicError::NonFiniteInput`] if any latitude/longitude is NaN or infinite.
+///
+/// For finite inputs this function now returns a robust fallback result when
+/// Vincenty does not converge near antipodes.
+pub fn geodesic_distance(from: &GeoCoord, to: &GeoCoord) -> Result<GeodesicResult, GeodesicError> {
     geodesic_distance_on(from, to, &Ellipsoid::WGS84)
 }
 
@@ -143,7 +245,13 @@ pub fn geodesic_distance_on(
     from: &GeoCoord,
     to: &GeoCoord,
     ellipsoid: &Ellipsoid,
-) -> Result<GeodesicResult, VincentyConvergenceError> {
+) -> Result<GeodesicResult, GeodesicError> {
+    // Validate at the trust boundary: everything below assumes finite input,
+    // so longitude normalization can stay pure arithmetic.
+    if !(from.lat.is_finite() && from.lon.is_finite() && to.lat.is_finite() && to.lon.is_finite()) {
+        return Err(GeodesicError::NonFiniteInput);
+    }
+
     let a = ellipsoid.a;
     let f = ellipsoid.f;
     let b = ellipsoid.b;
@@ -174,13 +282,12 @@ pub fn geodesic_distance_on(
             + (cos_u1 * sin_u2 - sin_u1 * cos_u2 * cos_lambda).powi(2))
         .sqrt();
 
-        // Coincident-point fast path.
+        // Vincenty's `sin_sigma` can underflow both for truly coincident
+        // points and for degenerate antipodal configurations (e.g. equatorial
+        // points separated by 180°). Delegate this singular case to the
+        // robust fallback instead of forcing a zero-distance return.
         if sin_sigma < 1e-15 {
-            return Ok(GeodesicResult {
-                distance: 0.0,
-                azimuth_start: 0.0,
-                azimuth_end: 0.0,
-            });
+            return Ok(inverse_spherical_fallback(from, to, ellipsoid));
         }
 
         // Eq. (15): cos σ
@@ -251,11 +358,13 @@ pub fn geodesic_distance_on(
         }
 
         if i == MAX_ITERATIONS - 1 {
-            return Err(VincentyConvergenceError(MAX_ITERATIONS));
+            // Vincenty failed (usually near antipodes). Switch to a robust
+            // spherical fallback so queries stay usable for global datasets.
+            return Ok(inverse_spherical_fallback(from, to, ellipsoid));
         }
     }
 
-    Err(VincentyConvergenceError(MAX_ITERATIONS))
+    Ok(inverse_spherical_fallback(from, to, ellipsoid))
 }
 
 // ---------------------------------------------------------------------------
@@ -266,13 +375,18 @@ pub fn geodesic_distance_on(
 /// 0 = north, clockwise), and distance (meters), compute the destination
 /// point on the WGS-84 ellipsoid.
 ///
-/// Returns [`Err`] only if the iteration fails to converge (extremely rare
-/// for the direct problem).
+/// # Errors
+///
+/// - [`GeodesicError::NonFiniteInput`] if the start latitude/longitude,
+///   `azimuth`, or `distance` is NaN or infinite.
+///
+/// For finite inputs this function now returns a robust fallback result when
+/// Vincenty's direct iteration fails to converge.
 pub fn geodesic_destination(
     from: &GeoCoord,
     azimuth: f64,
     distance: f64,
-) -> Result<GeoCoord, VincentyConvergenceError> {
+) -> Result<GeoCoord, GeodesicError> {
     geodesic_destination_on(from, azimuth, distance, &Ellipsoid::WGS84)
 }
 
@@ -284,7 +398,17 @@ pub fn geodesic_destination_on(
     azimuth: f64,
     distance: f64,
     ellipsoid: &Ellipsoid,
-) -> Result<GeoCoord, VincentyConvergenceError> {
+) -> Result<GeoCoord, GeodesicError> {
+    // Validate before the zero-distance fast path so a NaN start point is
+    // never echoed back as a "successful" destination.
+    if !(from.lat.is_finite()
+        && from.lon.is_finite()
+        && azimuth.is_finite()
+        && distance.is_finite())
+    {
+        return Err(GeodesicError::NonFiniteInput);
+    }
+
     // Zero-distance fast path: return the start point unchanged.
     if distance.abs() < 1e-15 {
         return Ok(*from);
@@ -362,11 +486,17 @@ pub fn geodesic_destination_on(
         }
 
         if i == MAX_ITERATIONS - 1 {
-            return Err(VincentyConvergenceError(MAX_ITERATIONS));
+            // Direct Vincenty non-convergence is rare, but we still provide a
+            // robust fallback so long-haul routes never fail hard.
+            return Ok(destination_spherical_fallback(
+                from, azimuth, distance, ellipsoid,
+            ));
         }
     }
 
-    Err(VincentyConvergenceError(MAX_ITERATIONS))
+    Ok(destination_spherical_fallback(
+        from, azimuth, distance, ellipsoid,
+    ))
 }
 
 // ---------------------------------------------------------------------------
@@ -428,19 +558,34 @@ mod tests {
         assert!(result.distance < 500_000.0);
     }
 
-    // -- Inverse: near-antipodal convergence failure ----------------------
+    // -- Inverse: near-antipodal robustness -------------------------------
 
     #[test]
-    fn near_antipodal_returns_error() {
+    fn near_antipodal_returns_robust_result() {
         let a = GeoCoord::from_lat_lon(0.0, 0.0);
         let b = GeoCoord::from_lat_lon(0.5, 179.7);
-        // Near-antipodal on the equator: Vincenty may fail to converge.
         let result = geodesic_distance(&a, &b);
-        // We accept either a converged result or a convergence error --
-        // the important contract is that we never panic.
-        if let Ok(r) = result {
-            assert!(r.distance > 1e7);
-        }
+        assert!(result.is_ok());
+        let r = result.unwrap();
+        assert!(r.distance > 1e7);
+        assert!(r.azimuth_start.is_finite());
+        assert!(r.azimuth_end.is_finite());
+    }
+
+    #[test]
+    fn exact_antipodal_returns_robust_result() {
+        let a = GeoCoord::from_lat_lon(0.0, 0.0);
+        let b = GeoCoord::from_lat_lon(0.0, 180.0);
+        let result = geodesic_distance(&a, &b).unwrap();
+        // Half circumference on mean Earth radius is about 20,015 km.
+        assert!(
+            result.distance > 19_000_000.0,
+            "antipodal fallback distance unexpectedly small: {}",
+            result.distance
+        );
+        assert!(result.distance < 21_000_000.0);
+        assert!(result.azimuth_start.is_finite());
+        assert!(result.azimuth_end.is_finite());
     }
 
     // -- Direct: basic cases ----------------------------------------------
@@ -503,5 +648,79 @@ mod tests {
         let start = GeoCoord::new(0.0, 0.0, 500.0);
         let dest = geodesic_destination(&start, 0.0, 100_000.0).unwrap();
         assert!((dest.alt - 500.0).abs() < 1e-12);
+    }
+
+    // -- Input validation -------------------------------------------------
+
+    /// Bypasses `GeoCoord::new`'s debug range asserts so tests can feed the
+    /// solvers the same unvalidated values a release build could receive
+    /// through the public fields.
+    fn raw(lat: f64, lon: f64) -> GeoCoord {
+        GeoCoord { lat, lon, alt: 0.0 }
+    }
+
+    #[test]
+    fn inverse_rejects_non_finite_input() {
+        let ok = GeoCoord::from_lat_lon(0.0, 0.0);
+        for bad in [raw(f64::NAN, 0.0), raw(0.0, f64::INFINITY)] {
+            assert_eq!(
+                geodesic_distance(&ok, &bad),
+                Err(GeodesicError::NonFiniteInput)
+            );
+            assert_eq!(
+                geodesic_distance(&bad, &ok),
+                Err(GeodesicError::NonFiniteInput)
+            );
+        }
+    }
+
+    #[test]
+    fn direct_rejects_non_finite_input() {
+        let ok = GeoCoord::from_lat_lon(0.0, 0.0);
+        // Zero distance must not bypass validation via the fast path.
+        let nan_start = raw(f64::NAN, 0.0);
+        assert_eq!(
+            geodesic_destination(&nan_start, 0.0, 0.0),
+            Err(GeodesicError::NonFiniteInput)
+        );
+        assert_eq!(
+            geodesic_destination(&ok, f64::NAN, 1.0),
+            Err(GeodesicError::NonFiniteInput)
+        );
+        assert_eq!(
+            geodesic_destination(&ok, 0.0, f64::INFINITY),
+            Err(GeodesicError::NonFiniteInput)
+        );
+    }
+
+    // -- Bounded longitude wrapping ---------------------------------------
+
+    #[test]
+    fn huge_finite_longitude_wraps_in_constant_time() {
+        // The old while-loop wrapping would effectively never terminate here.
+        let lon = wrap_lon_degrees(1e300);
+        assert!((-180.0..=180.0).contains(&lon));
+        let d = normalize_delta_lon_radians(1e300);
+        assert!(d > -PI - 1e-12 && d <= PI + 1e-12);
+
+        let a = raw(10.0, 1e300);
+        let b = GeoCoord::from_lat_lon(10.0, 0.0);
+        assert!(geodesic_distance(&a, &b).is_ok());
+    }
+
+    #[test]
+    fn wrapping_folds_lower_bound_to_upper() {
+        assert!((normalize_delta_lon_radians(3.0 * PI) - PI).abs() < 1e-12);
+        assert!((normalize_delta_lon_radians(-PI) - PI).abs() < 1e-12);
+        assert!((wrap_lon_degrees(-180.0) - 180.0).abs() < 1e-12);
+        assert!((wrap_lon_degrees(540.0) - 180.0).abs() < 1e-12);
+        assert!((wrap_lon_degrees(-190.0) - 170.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn direct_across_antimeridian_lands_on_other_side() {
+        let start = GeoCoord::from_lat_lon(0.0, 179.9);
+        let dest = geodesic_destination(&start, PI / 2.0, 50_000.0).unwrap();
+        assert!(dest.lon < -179.0 && dest.lon >= -180.0);
     }
 }

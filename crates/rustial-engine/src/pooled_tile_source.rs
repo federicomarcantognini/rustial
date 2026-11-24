@@ -224,7 +224,13 @@ impl TileSource for PooledTileSource {
             request = request.with_header(name.clone(), value.clone());
         }
 
-        self.pool.enqueue(request, Self::tile_priority(&id));
+        if !self.pool.enqueue(request, Self::tile_priority(&id)) {
+            // Queue admission failure is terminal for this attempt. Remove the
+            // pending marker so the tile can be requested again on a later update.
+            if let Ok(mut pending) = self.pending.lock() {
+                pending.remove(&url);
+            }
+        }
         self.pool.flush();
     }
 
@@ -261,7 +267,14 @@ impl TileSource for PooledTileSource {
         // batch (instead of once per request) keeps the contended pool
         // mutexes off the engine-update thread's hot path.
         for (request, priority) in prepared {
-            self.pool.enqueue(request, priority);
+            let url = request.url.clone();
+            if !self.pool.enqueue(request, priority) {
+                // No queued work was evicted. This tile remains retryable:
+                // clear only its pending marker and leave other admissions intact.
+                if let Ok(mut pending) = self.pending.lock() {
+                    pending.remove(&url);
+                }
+            }
         }
         self.pool.flush();
     }
@@ -284,7 +297,11 @@ impl TileSource for PooledTileSource {
             request = request.with_header("If-Modified-Since", last_modified.clone());
         }
 
-        self.pool.enqueue(request, Self::tile_priority(&id));
+        if !self.pool.enqueue(request, Self::tile_priority(&id)) {
+            if let Ok(mut pending) = self.pending.lock() {
+                pending.remove(&url);
+            }
+        }
         self.pool.flush();
     }
 
@@ -318,7 +335,12 @@ impl TileSource for PooledTileSource {
         }
 
         for (request, priority) in prepared {
-            self.pool.enqueue(request, priority);
+            let url = request.url.clone();
+            if !self.pool.enqueue(request, priority) {
+                if let Ok(mut pending) = self.pending.lock() {
+                    pending.remove(&url);
+                }
+            }
         }
         self.pool.flush();
     }
@@ -558,6 +580,20 @@ mod tests {
         // The HTTP mock still returns a response, but we removed the
         // pending entry so the result is discarded.
         assert!(results.is_empty());
+    }
+
+    #[test]
+    fn queue_overflow_removes_tile_pending_marker() {
+        let mut source = PooledTileSource::new(
+            "https://example.com/{z}/{x}/{y}.png",
+            Box::new(InstantMock::new()),
+            1,
+        );
+        source.pool = FetchPool::new_bounded(Box::new(InstantMock::new()), 1, 0);
+
+        source.request(TileId::new(5, 10, 20));
+        assert!(source.pending.lock().unwrap().is_empty());
+        assert_eq!(source.pool.queued_count(), 0);
     }
 
     #[test]

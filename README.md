@@ -81,6 +81,22 @@ Do not use `--workspace --all-features`. The [CI workflow](.github/workflows/ci.
 covers all optional engine features, examples, renderer tests, and Clippy
 in renderer-disjoint columns.
 
+### Documentation feature matrix
+
+docs.rs builds the `rustial` facade with the WGPU renderer and its supported
+optional engine features. It does not enable `bevy-renderer`,
+`scena-renderer`, or `cross-parity`, because feature unification conflicts
+with the renderer-disjoint glam requirements.
+
+Dedicated published documentation is available separately:
+
+- `rustial-renderer-wgpu`: WGPU-only renderer crate.
+- `rustial-renderer-bevy`: Bevy renderer crate.
+- `rustial-renderer-scena`: Scena renderer crate.
+
+Do not build facade docs or CI checks with `--all-features`; use one of the
+renderer-disjoint feature columns shown above.
+
 CI sets `CARGO_PROFILE_DEV_DEBUG=0`, `CARGO_PROFILE_TEST_DEBUG=0`, and
 `CARGO_INCREMENTAL=0` so the full example matrix fits hosted-runner disks.
 This removes debug symbols and incremental state, not assertions or tests.

@@ -98,10 +98,10 @@ pub mod math {
     pub use rustial_engine::{
         geodesic_destination, geodesic_destination_on, geodesic_distance, geodesic_distance_on,
         tile_bounds_world, AlbersEqualAreaConic, ElevationGrid, Ellipsoid, EqualEarth,
-        Equirectangular, Frustum, GeoBounds, GeoCoord, GeodesicResult, Globe,
+        Equirectangular, Frustum, GeoBounds, GeoCoord, GeodesicError, GeodesicResult, Globe,
         LambertConformalConic, NaturalEarth, Plane, Projection, TileCoord, TileId,
-        VerticalPerspective, VincentyConvergenceError, WebMercator, WinkelTripel, WorldBounds,
-        WorldCoord, EARTH_RADIUS_M, MAX_ZOOM,
+        VerticalPerspective, WebMercator, WinkelTripel, WorldBounds, WorldCoord, EARTH_RADIUS_M,
+        MAX_ZOOM,
     };
 }
 

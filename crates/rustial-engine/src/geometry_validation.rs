@@ -221,27 +221,39 @@ fn validate_ring(
             expected,
         });
     }
-    for first in 0..effective.len() {
-        for second in (first + 1)..effective.len() {
-            if first == second
-                || (first + 1) % effective.len() == second
-                || (second + 1) % effective.len() == first
+    let mut edges = Vec::with_capacity(effective.len());
+    for edge_index in 0..effective.len() {
+        edges.push(SegmentCandidate::new(
+            0,
+            edge_index,
+            effective[edge_index],
+            effective[(edge_index + 1) % effective.len()],
+        ));
+    }
+    edges.sort_by(|left, right| left.min_lon.total_cmp(&right.min_lon));
+    let mut active = SweepActiveSet::default();
+    for candidate in &edges {
+        let candidate = *candidate;
+        active.retain_lon_overlap(candidate.min_lon);
+        // Probe only active segments whose latitude interval can overlap the
+        // current edge before running exact AABB/intersection predicates.
+        for previous in active.candidates_with_lat_overlap(candidate.min_lat, candidate.max_lat) {
+            let previous_index = previous.edge_index;
+            let adjacent = previous_index == candidate.edge_index
+                || (previous_index + 1) % effective.len() == candidate.edge_index
+                || (candidate.edge_index + 1) % effective.len() == previous_index;
+            if !adjacent
+                && segment_aabbs_overlap(&previous.a, &previous.b, &candidate.a, &candidate.b)
+                && segments_intersect(&previous.a, &previous.b, &candidate.a, &candidate.b)
             {
-                continue;
-            }
-            if segments_intersect(
-                &effective[first],
-                &effective[(first + 1) % effective.len()],
-                &effective[second],
-                &effective[(second + 1) % effective.len()],
-            ) {
                 return Err(GeometryValidationError::SelfIntersection {
                     path: path.to_owned(),
-                    first_edge: first,
-                    second_edge: second,
+                    first_edge: previous_index,
+                    second_edge: candidate.edge_index,
                 });
             }
         }
+        active.insert(candidate);
     }
     Ok(())
 }
@@ -289,20 +301,137 @@ fn effective_ring(ring: &[GeoCoord]) -> Vec<GeoCoord> {
     }
 }
 
+#[derive(Clone, Copy)]
+struct SegmentCandidate {
+    ring_side: u8,
+    edge_index: usize,
+    a: GeoCoord,
+    b: GeoCoord,
+    min_lon: f64,
+    max_lon: f64,
+    min_lat: f64,
+    max_lat: f64,
+}
+
+impl SegmentCandidate {
+    fn new(ring_side: u8, edge_index: usize, a: GeoCoord, b: GeoCoord) -> Self {
+        let min_lon = a.lon.min(b.lon);
+        let max_lon = a.lon.max(b.lon);
+        let min_lat = a.lat.min(b.lat);
+        let max_lat = a.lat.max(b.lat);
+        Self {
+            ring_side,
+            edge_index,
+            a,
+            b,
+            min_lon,
+            max_lon,
+            min_lat,
+            max_lat,
+        }
+    }
+}
+
+#[derive(Default)]
+struct SweepActiveSet {
+    by_min_lat: Vec<SegmentCandidate>,
+}
+
+impl SweepActiveSet {
+    fn retain_lon_overlap(&mut self, min_lon: f64) {
+        self.by_min_lat.retain(|segment| segment.max_lon >= min_lon);
+    }
+
+    fn candidates_with_lat_overlap(
+        &self,
+        min_lat: f64,
+        max_lat: f64,
+    ) -> impl Iterator<Item = &SegmentCandidate> {
+        let end = self
+            .by_min_lat
+            .partition_point(|segment| segment.min_lat <= max_lat);
+        self.by_min_lat[..end]
+            .iter()
+            .filter(move |segment| segment.max_lat >= min_lat)
+    }
+
+    fn insert(&mut self, segment: SegmentCandidate) {
+        // Keep active segments sorted by minimum latitude so range probes can
+        // stop early once min_lat rises above the candidate max latitude.
+        let insert_at = self
+            .by_min_lat
+            .partition_point(|existing| existing.min_lat <= segment.min_lat);
+        self.by_min_lat.insert(insert_at, segment);
+    }
+}
+
+fn ring_aabbs_overlap(first: &[GeoCoord], second: &[GeoCoord]) -> bool {
+    let Some((first_min_lon, first_max_lon, first_min_lat, first_max_lat)) = ring_aabb(first)
+    else {
+        return false;
+    };
+    let Some((second_min_lon, second_max_lon, second_min_lat, second_max_lat)) = ring_aabb(second)
+    else {
+        return false;
+    };
+    first_min_lon <= second_max_lon
+        && first_max_lon >= second_min_lon
+        && first_min_lat <= second_max_lat
+        && first_max_lat >= second_min_lat
+}
+
+fn ring_aabb(ring: &[GeoCoord]) -> Option<(f64, f64, f64, f64)> {
+    let first = *ring.first()?;
+    let mut min_lon = first.lon;
+    let mut max_lon = first.lon;
+    let mut min_lat = first.lat;
+    let mut max_lat = first.lat;
+    for coord in ring.iter().skip(1) {
+        min_lon = min_lon.min(coord.lon);
+        max_lon = max_lon.max(coord.lon);
+        min_lat = min_lat.min(coord.lat);
+        max_lat = max_lat.max(coord.lat);
+    }
+    Some((min_lon, max_lon, min_lat, max_lat))
+}
+
+fn segment_aabbs_overlap(a: &GeoCoord, b: &GeoCoord, c: &GeoCoord, d: &GeoCoord) -> bool {
+    a.lon.min(b.lon) <= c.lon.max(d.lon)
+        && a.lon.max(b.lon) >= c.lon.min(d.lon)
+        && a.lat.min(b.lat) <= c.lat.max(d.lat)
+        && a.lat.max(b.lat) >= c.lat.min(d.lat)
+}
+
 fn ring_intersects(first: &[GeoCoord], second: &[GeoCoord]) -> bool {
     let first = effective_ring(first);
     let second = effective_ring(second);
-    for first_index in 0..first.len() {
-        for second_index in 0..second.len() {
-            if segments_intersect(
-                &first[first_index],
-                &first[(first_index + 1) % first.len()],
-                &second[second_index],
-                &second[(second_index + 1) % second.len()],
-            ) {
+    if !ring_aabbs_overlap(&first, &second) {
+        return false;
+    }
+    let mut edges = Vec::with_capacity(first.len() + second.len());
+    for (ring_side, ring) in [(0u8, &first), (1u8, &second)] {
+        for edge_index in 0..ring.len() {
+            let a = ring[edge_index];
+            let b = ring[(edge_index + 1) % ring.len()];
+            edges.push(SegmentCandidate::new(ring_side, edge_index, a, b));
+        }
+    }
+    edges.sort_by(|left, right| left.min_lon.total_cmp(&right.min_lon));
+
+    let mut active = SweepActiveSet::default();
+    for candidate in edges {
+        active.retain_lon_overlap(candidate.min_lon);
+        for previous in active.candidates_with_lat_overlap(candidate.min_lat, candidate.max_lat) {
+            if previous.ring_side == candidate.ring_side {
+                continue;
+            }
+            if segment_aabbs_overlap(&previous.a, &previous.b, &candidate.a, &candidate.b)
+                && segments_intersect(&previous.a, &previous.b, &candidate.a, &candidate.b)
+            {
                 return true;
             }
         }
+        active.insert(candidate);
     }
     false
 }

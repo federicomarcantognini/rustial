@@ -195,7 +195,7 @@ pub use frustum::{
 };
 pub use geodesic::{
     geodesic_destination, geodesic_destination_on, geodesic_distance, geodesic_distance_on,
-    GeodesicResult, VincentyConvergenceError,
+    GeodesicError, GeodesicResult,
 };
 pub use globe::Globe;
 pub use lambert_conformal::LambertConformalConic;
@@ -563,7 +563,7 @@ const _: () = {
         assert_send_sync::<CoveringTilesOptions>();
         assert_send_sync::<GeodesicResult>();
         assert_send_sync::<ElevationGrid>();
-        assert_send_sync::<VincentyConvergenceError>();
+        assert_send_sync::<GeodesicError>();
         assert_send_sync::<WebMercator>();
         assert_send_sync::<Equirectangular>();
         assert_send_sync::<Globe>();

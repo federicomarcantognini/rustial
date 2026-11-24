@@ -216,7 +216,7 @@ impl MapState {
 
                     let seen_key = (
                         feature_source_layer.map(str::to_owned),
-                        format!("{:?}", entry.feature.geometry),
+                        entry.feature.feature_id.clone(),
                     );
                     if !seen.insert(seen_key) {
                         continue;
@@ -258,10 +258,7 @@ impl MapState {
                 }
 
                 let feature_id = feature_id_for_feature(feature, idx);
-                let seen_key = (
-                    feature_source_layer.map(str::to_owned),
-                    format!("{:?}", feature.geometry),
-                );
+                let seen_key = (feature_source_layer.map(str::to_owned), feature_id.clone());
                 if !seen.insert(seen_key) {
                     continue;
                 }
@@ -430,7 +427,7 @@ impl MapState {
                         let seen_key = (
                             source_id.to_owned(),
                             feature_source_layer.clone(),
-                            format!("{:?}", entry.feature.geometry),
+                            entry.feature.feature_id.clone(),
                         );
                         if !seen_streamed.insert(seen_key) {
                             continue;
@@ -458,7 +455,10 @@ impl MapState {
                 continue;
             }
 
-            for (idx, feature) in vector_layer.features.features.iter().enumerate() {
+            let candidate_bounds =
+                rustial_math::GeoBounds::from_center_radius(*coord, tolerance_meters);
+            for idx in vector_layer.feature_candidates(candidate_bounds) {
+                let feature = &vector_layer.features.features[idx];
                 if let Some(distance_meters) =
                     geometry_hit_distance(&feature.geometry, coord, tolerance_meters)
                 {
@@ -570,7 +570,7 @@ impl MapState {
                         let seen_key = (
                             source_id.to_owned(),
                             feature_source_layer.clone(),
-                            format!("{:?}", entry.feature.geometry),
+                            entry.feature.feature_id.clone(),
                         );
                         if !seen_streamed.insert(seen_key) {
                             continue;
@@ -599,7 +599,12 @@ impl MapState {
             }
 
             // Local features on the runtime layer.
-            for (idx, feature) in vector_layer.features.features.iter().enumerate() {
+            let candidate_bounds = rustial_math::GeoBounds::new(
+                rustial_math::GeoCoord::from_lat_lon(a.lat.min(b.lat), a.lon),
+                rustial_math::GeoCoord::from_lat_lon(a.lat.max(b.lat), b.lon),
+            );
+            for idx in vector_layer.feature_candidates(candidate_bounds) {
+                let feature = &vector_layer.features.features[idx];
                 if geometry_intersects_bbox(&feature.geometry, &bbox) {
                     let feature_id = feature_id_for_feature(feature, idx);
                     let provenance = vector_layer

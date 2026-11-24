@@ -102,5 +102,3 @@ wgpu = { path = "patches/wgpu" }
 naga = { path = "patches/naga" }
 bevy_render = { path = "patches/bevy_render" }
 bevy_pbr = { path = "patches/bevy_pbr" }
-bevy_egui = { path = "patches/bevy_egui" }
-bevy_mod_outline = { path = "patches/bevy_mod_outline" }

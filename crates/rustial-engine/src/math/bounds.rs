@@ -115,11 +115,29 @@ impl GeoBounds {
     pub fn from_center_radius(center: GeoCoord, radius_m: f64) -> Self {
         const EARTH_CIRCUMFERENCE_M: f64 = 40_075_017.0;
         let lat_accuracy = 360.0 * radius_m / EARTH_CIRCUMFERENCE_M;
-        let lon_accuracy = lat_accuracy / (std::f64::consts::PI / 180.0 * center.lat).cos();
+        let south = (center.lat - lat_accuracy).clamp(-90.0, 90.0);
+        let north = (center.lat + lat_accuracy).clamp(-90.0, 90.0);
+        let cos_lat = (std::f64::consts::PI / 180.0 * center.lat).cos().abs();
+        let lon_accuracy = if cos_lat <= f64::EPSILON {
+            180.0
+        } else {
+            (lat_accuracy / cos_lat).min(180.0)
+        };
+
+        // Keep longitudes inside GeoCoord's canonical [-180, 180] contract,
+        // while still representing wrapped antimeridian bounds via west > east.
+        let (west, east) = if lon_accuracy >= 180.0 {
+            (-180.0, 180.0)
+        } else {
+            (
+                ((center.lon - lon_accuracy + 180.0).rem_euclid(360.0)) - 180.0,
+                ((center.lon + lon_accuracy + 180.0).rem_euclid(360.0)) - 180.0,
+            )
+        };
 
         Self {
-            sw: GeoCoord::from_lat_lon(center.lat - lat_accuracy, center.lon - lon_accuracy),
-            ne: GeoCoord::from_lat_lon(center.lat + lat_accuracy, center.lon + lon_accuracy),
+            sw: GeoCoord::from_lat_lon(south, west),
+            ne: GeoCoord::from_lat_lon(north, east),
         }
     }
 

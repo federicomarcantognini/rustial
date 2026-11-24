@@ -128,6 +128,10 @@ pub struct FetchPool {
     /// Maximum number of requests that may be in-flight simultaneously.
     max_concurrent: usize,
 
+    /// Maximum number of requests retained in the pending priority queue.
+    /// A full queue rejects new work instead of evicting existing work.
+    queue_capacity: usize,
+
     /// Requests waiting to be dispatched, ordered by priority.
     queue: Mutex<BinaryHeap<PrioritizedRequest>>,
 
@@ -144,16 +148,15 @@ pub struct FetchPool {
     /// wrapper (e.g. [`SharedHttpClient`](crate::SharedHttpClient))
     /// silently coalesces a re-sent URL with an existing in-flight
     /// request.  With a set, `flush` inserts the URL (idempotent if
-    /// already present), `poll` removes it, and `force_cancel` removes
-    /// it immediately -- the set length is always accurate.
+    /// already present), `poll` removes it, and `force_cancel` leaves
+    /// it counted until transport completion -- the set length always
+    /// reflects real physical requests.
     in_flight_urls: Mutex<HashSet<String>>,
 
     /// URLs that were force-cancelled while already in-flight.
     ///
-    /// When the HTTP response for such a URL arrives in [`poll`], it
-    /// is silently discarded (the URL was already removed from
-    /// `in_flight_urls` by `force_cancel`).  This set exists so that
-    /// `poll` can distinguish ghost responses from real completions.
+    /// When the transport response arrives in [`poll`], it is silently
+    /// discarded and the URL is released from `in_flight_urls`.
     cancelled_in_flight: Mutex<HashSet<String>>,
 
     /// Monotonic insertion counter used to preserve FIFO ordering among
@@ -162,14 +165,32 @@ pub struct FetchPool {
 }
 
 impl FetchPool {
+    /// Default pending queue capacity for [`FetchPool::new`].
+    pub const DEFAULT_QUEUE_CAPACITY: usize = 1_024;
+
     /// Create a new pool wrapping `client` with at most `max_concurrent`
     /// simultaneous downloads.
     ///
     /// A `max_concurrent` of 0 is silently clamped to 1.
     pub fn new(client: Box<dyn HttpClient>, max_concurrent: usize) -> Self {
+        Self::new_bounded(client, max_concurrent, Self::DEFAULT_QUEUE_CAPACITY)
+    }
+
+    /// Create a pool with an explicit pending-queue capacity.
+    ///
+    /// When the queue is full, [`enqueue`](Self::enqueue) rejects the new
+    /// request and returns `false`; existing queued work is never evicted.
+    /// A capacity of zero disables queued admissions while still allowing
+    /// in-flight re-enqueue restoration.
+    pub fn new_bounded(
+        client: Box<dyn HttpClient>,
+        max_concurrent: usize,
+        queue_capacity: usize,
+    ) -> Self {
         Self {
             client,
             max_concurrent: max_concurrent.max(1),
+            queue_capacity,
             queue: Mutex::new(BinaryHeap::new()),
             known_urls: Mutex::new(HashSet::new()),
             in_flight_urls: Mutex::new(HashSet::new()),
@@ -187,31 +208,57 @@ impl FetchPool {
     /// (or implicitly via [`poll`](Self::poll)).  This allows the caller
     /// to batch-enqueue a frame's worth of tiles before dispatching, so
     /// the priority heap can sort them correctly.
-    pub fn enqueue(&self, request: HttpRequest, priority: f64) {
+    /// Returns `true` when the request was admitted or already restores an
+    /// existing in-flight logical request. Returns `false` when the queue is
+    /// full or the request could not be registered; existing queue entries are
+    /// never evicted.
+    pub fn enqueue(&self, request: HttpRequest, priority: f64) -> bool {
         let url = request.url.clone();
         let mut known = match self.known_urls.lock() {
             Ok(u) => u,
-            Err(_) => return,
+            Err(_) => return false,
         };
         if !known.insert(url.clone()) {
-            return;
+            drop(known);
+            return true;
         }
         drop(known);
 
-        // If this URL was previously force-cancelled while in-flight but is
-        // now being re-enqueued, the eventual response should satisfy the new
-        // logical request rather than being discarded as a ghost.  Clear the
-        // ghost marker here so `poll` treats the next completion as real.
-        if let Ok(mut cancelled) = self.cancelled_in_flight.lock() {
-            cancelled.remove(&url);
+        // Re-enqueueing an URL whose original transport is still in-flight
+        // restores that logical request.  The existing transport remains the
+        // sole network operation and can satisfy the new request on completion.
+        let restores_existing = if let Ok(mut cancelled) = self.cancelled_in_flight.lock() {
+            let restores = cancelled.remove(&url);
+            drop(cancelled);
+            restores
+                && self
+                    .in_flight_urls
+                    .lock()
+                    .is_ok_and(|in_flight| in_flight.contains(&url))
+        } else {
+            false
+        };
+        if restores_existing {
+            return true;
         }
 
         if let Ok(mut queue) = self.queue.lock() {
+            if queue.len() >= self.queue_capacity {
+                // Reject overload without replacing existing work. Remove the
+                // dedup reservation without holding known_urls and queue together.
+                if let Ok(mut known) = self.known_urls.lock() {
+                    known.remove(&url);
+                }
+                return false;
+            }
             queue.push(PrioritizedRequest {
                 request,
                 priority,
                 sequence: self.sequence.fetch_add(1, AtomicOrdering::Relaxed),
             });
+            true
+        } else {
+            false
         }
     }
 
@@ -285,16 +332,11 @@ impl FetchPool {
     /// queued or in-flight.
     ///
     /// If the URL is still in the queue it is also removed from the
-    /// heap.  If it is already in-flight, the concurrency slot is
-    /// reclaimed immediately so that new requests can be dispatched
-    /// without waiting for the ghost HTTP response to arrive.  The
-    /// URL is recorded in an internal set so that [`poll`](Self::poll)
-    /// does not double-decrement `in_flight` when the ghost response
-    /// eventually completes.
-    ///
-    /// This allows the same URL to be re-enqueued immediately, which
-    /// is essential when the tile manager cancels a pending tile and
-    /// then re-requests it on a subsequent frame.
+    /// heap.  If it is already in-flight, it remains counted in
+    /// `in_flight_urls` until the transport completes.  This preserves
+    /// the real network concurrency limit while marking the logical
+    /// request cancelled; a later re-enqueue restores the same transport
+    /// result instead of starting a duplicate request.
     pub fn force_cancel(&self, url: &str) {
         // Check whether the URL is still in the queue (not yet sent).
         let was_queued = self
@@ -318,14 +360,8 @@ impl FetchPool {
                 }
             }
         } else {
-            // The URL is in-flight.  Immediately reclaim the concurrency
-            // slot so new requests can be dispatched without waiting for
-            // the ghost HTTP response to arrive.
-            if let Ok(mut in_flight) = self.in_flight_urls.lock() {
-                in_flight.remove(url);
-            }
-            // Record the ghost so `poll` knows the eventual response is
-            // orphaned and should not be forwarded to the caller.
+            // Keep the original transport counted in `in_flight_urls`.  A
+            // slot is released only when `poll` observes its completion.
             if let Ok(mut cancelled) = self.cancelled_in_flight.lock() {
                 cancelled.insert(url.to_owned());
             }
@@ -365,18 +401,14 @@ impl FetchPool {
             }
         }
 
-        if let Ok(mut in_flight) = self.in_flight_urls.lock() {
-            for url in urls {
-                if !queued_cancelled.contains(url) {
-                    in_flight.remove(url);
-                }
-            }
-        }
-
+        // Only mark URLs that are genuinely in-flight as cancelled.  Keep
+        // them in `in_flight_urls` until `poll` sees the real transport finish.
         if let Ok(mut cancelled) = self.cancelled_in_flight.lock() {
-            for url in urls {
-                if !queued_cancelled.contains(url) {
-                    cancelled.insert(url.clone());
+            if let Ok(in_flight) = self.in_flight_urls.lock() {
+                for url in urls {
+                    if !queued_cancelled.contains(url) && in_flight.contains(url) {
+                        cancelled.insert(url.clone());
+                    }
                 }
             }
         }
@@ -402,6 +434,11 @@ impl FetchPool {
     /// Number of requests waiting in the queue (not yet sent).
     pub fn queued_count(&self) -> usize {
         self.queue.lock().map(|q| q.len()).unwrap_or(0)
+    }
+
+    /// Maximum number of requests retained in the pending queue.
+    pub fn queue_capacity(&self) -> usize {
+        self.queue_capacity
     }
 
     /// Maximum number of concurrent in-flight requests.
@@ -443,42 +480,49 @@ impl FetchPool {
     /// request.
     pub fn poll(&self) -> Vec<(String, Result<HttpResponse, String>)> {
         let results = self.client.poll();
+        let mut delivered = Vec::with_capacity(results.len());
+        if results.is_empty() {
+            self.flush();
+            return delivered;
+        }
 
-        if !results.is_empty() {
-            // Clean up ghost responses (force-cancelled while in-flight)
-            // and release concurrency slots for real completions.
-            let mut cancelled = self.cancelled_in_flight.lock().ok();
-            let mut in_flight = self.in_flight_urls.lock().ok();
-
+        // Snapshot cancelled URLs under one lock and drop it before touching
+        // any other mutex.  This fixed lock order avoids a cycle with enqueue,
+        // which similarly never holds known_urls while acquiring cancellation
+        // or in-flight state.
+        let cancelled_urls = if let Ok(mut cancelled) = self.cancelled_in_flight.lock() {
+            let mut ghost = HashSet::new();
             for (url, _) in &results {
-                // If this URL was force-cancelled, it is a ghost -- the
-                // slot was already freed in force_cancel.  Just clean up
-                // the tracking set.
-                if let Some(ref mut set) = cancelled {
-                    if set.remove(url.as_str()) {
-                        continue;
-                    }
-                }
-                // Real completion: free the concurrency slot.
-                if let Some(ref mut urls) = in_flight {
-                    urls.remove(url.as_str());
+                if cancelled.remove(url) {
+                    ghost.insert(url.clone());
                 }
             }
-            drop(cancelled);
-            drop(in_flight);
+            ghost
+        } else {
+            HashSet::new()
+        };
 
-            // Remove completed URLs from the dedup set.
-            if let Ok(mut known) = self.known_urls.lock() {
-                for (url, _) in &results {
-                    known.remove(url);
-                }
+        if let Ok(mut in_flight) = self.in_flight_urls.lock() {
+            for (url, _) in &results {
+                in_flight.remove(url);
+            }
+        }
+        if let Ok(mut known) = self.known_urls.lock() {
+            for (url, _) in &results {
+                known.remove(url);
+            }
+        }
+
+        for (url, result) in results {
+            if !cancelled_urls.contains(&url) {
+                delivered.push((url, result));
             }
         }
 
         // Fill any freed slots from the queue.
         self.flush();
 
-        results
+        delivered
     }
 }
 
@@ -614,6 +658,34 @@ mod tests {
         // Only 2 sent, 1 remains queued.
         assert_eq!(pool.in_flight_count(), 2);
         assert_eq!(pool.queued_count(), 1);
+    }
+
+    #[test]
+    fn bounded_queue_rejects_overflow_without_evicting() {
+        let pool = FetchPool::new_bounded(Box::new(DeferredMockClient::new()), 1, 2);
+        assert!(pool.enqueue(HttpRequest::get("a"), 1.0));
+        assert!(pool.enqueue(HttpRequest::get("b"), 2.0));
+        assert!(!pool.enqueue(HttpRequest::get("c"), 3.0));
+        assert!(!pool.enqueue(HttpRequest::get("d"), 4.0));
+
+        // Existing priority work remains; overload is rejected rather than
+        // replacing the lowest-priority request.
+        assert_eq!(pool.queue_capacity(), 2);
+        assert_eq!(pool.queued_count(), 2);
+        assert_eq!(pool.known_count(), 2);
+
+        assert!(pool.cancel("b"));
+        assert!(pool.enqueue(HttpRequest::get("d"), 4.0));
+        assert_eq!(pool.queued_count(), 2);
+    }
+
+    #[test]
+    fn zero_capacity_rejects_pending_admission() {
+        let pool = FetchPool::new_bounded(Box::new(DeferredMockClient::new()), 1, 0);
+        assert_eq!(pool.queue_capacity(), 0);
+        assert!(!pool.enqueue(HttpRequest::get("a"), 1.0));
+        assert_eq!(pool.queued_count(), 0);
+        assert_eq!(pool.known_count(), 0);
     }
 
     #[test]
@@ -802,7 +874,7 @@ mod tests {
     // -- Force-cancel ghost slot reclamation ------------------------------
 
     #[test]
-    fn force_cancel_immediately_reclaims_in_flight_slot() {
+    fn force_cancel_preserves_in_flight_slot_until_completion() {
         let pool = FetchPool::new(Box::new(DeferredMockClient::new()), 2);
 
         pool.enqueue(HttpRequest::get("a"), 1.0);
@@ -817,46 +889,45 @@ mod tests {
         // Force-cancel 'a' while it is in-flight.
         pool.force_cancel("a");
 
-        // The slot should be reclaimed immediately.
+        // The cancelled transport still occupies the physical slot.
         assert_eq!(
             pool.in_flight_count(),
-            1,
-            "ghost slot must be reclaimed immediately"
+            2,
+            "cancelled transport must remain counted until poll"
         );
         assert_eq!(pool.cancelled_in_flight_count(), 1);
 
-        // Flush should now dispatch 'c' into the freed slot.
+        // No slot is available, so 'c' remains queued.
         pool.flush();
         assert_eq!(
             pool.in_flight_count(),
             2,
-            "freed slot should accept queued request"
+            "flush must not exceed the physical concurrency limit"
         );
-        assert_eq!(pool.queued_count(), 0);
+        assert_eq!(pool.queued_count(), 1);
     }
 
     #[test]
     fn ghost_response_does_not_double_decrement_in_flight() {
-        let pool = FetchPool::new(Box::new(DeferredMockClient::new()), 2);
+        let inner = RecordingClient::default();
+        let pool = FetchPool::new(Box::new(inner.clone()), 2);
 
         pool.enqueue(HttpRequest::get("a"), 1.0);
         pool.enqueue(HttpRequest::get("b"), 2.0);
         pool.flush();
         assert_eq!(pool.in_flight_count(), 2);
 
-        // Force-cancel 'a': slot reclaimed immediately.
+        // Force-cancel 'a': transport remains counted.
         pool.force_cancel("a");
-        assert_eq!(pool.in_flight_count(), 1);
+        assert_eq!(pool.in_flight_count(), 2);
         assert_eq!(pool.cancelled_in_flight_count(), 1);
 
-        // poll returns nothing (DeferredMockClient), so ghost persists.
-        let _ = pool.poll();
+        // Completing the transport releases exactly one real slot and
+        // discards the logically cancelled response.
+        inner.complete("a");
+        assert!(pool.poll().is_empty());
         assert_eq!(pool.in_flight_count(), 1);
-        assert_eq!(
-            pool.cancelled_in_flight_count(),
-            1,
-            "ghost persists until response arrives"
-        );
+        assert_eq!(pool.cancelled_in_flight_count(), 0);
     }
 
     #[test]
@@ -867,16 +938,19 @@ mod tests {
         assert_eq!(pool.in_flight_count(), 1);
 
         pool.force_cancel("a");
-        assert_eq!(pool.in_flight_count(), 0);
+        assert_eq!(pool.in_flight_count(), 1);
 
-        // Should be able to re-enqueue immediately.
+        // Re-enqueue restores the logical request without queueing a second
+        // transport for the URL.
         pool.enqueue(HttpRequest::get("a"), 1.0);
         pool.flush();
         assert_eq!(pool.in_flight_count(), 1);
+        assert_eq!(pool.cancelled_in_flight_count(), 0);
+        assert_eq!(pool.queued_count(), 0);
     }
 
     #[test]
-    fn force_cancel_many_reclaims_in_flight_and_queued_requests() {
+    fn force_cancel_many_preserves_in_flight_and_removes_queued_requests() {
         let pool = FetchPool::new(Box::new(DeferredMockClient::new()), 2);
         pool.enqueue(HttpRequest::get("a"), 1.0);
         pool.enqueue(HttpRequest::get("b"), 2.0);
@@ -889,13 +963,13 @@ mod tests {
 
         pool.force_cancel_many(&["a".to_owned(), "c".to_owned()]);
 
-        assert_eq!(pool.in_flight_count(), 1);
+        assert_eq!(pool.in_flight_count(), 2);
         assert_eq!(pool.queued_count(), 1);
         assert_eq!(pool.cancelled_in_flight_count(), 1);
 
         pool.enqueue(HttpRequest::get("a"), 1.0);
         pool.enqueue(HttpRequest::get("c"), 3.0);
-        assert_eq!(pool.queued_count(), 3);
+        assert_eq!(pool.queued_count(), 2);
     }
 
     #[test]
@@ -912,7 +986,7 @@ mod tests {
 
         // Cancel the in-flight request and immediately re-enqueue the same URL.
         pool.force_cancel("a");
-        assert_eq!(pool.in_flight_count(), 1);
+        assert_eq!(pool.in_flight_count(), 2);
         assert_eq!(pool.cancelled_in_flight_count(), 1);
 
         pool.enqueue(HttpRequest::get("a"), 0.5);

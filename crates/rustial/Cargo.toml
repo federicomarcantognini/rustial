@@ -12,7 +12,21 @@ description = "A geospatial map library for Rust"
 documentation = "https://docs.rs/rustial"
 
 [package.metadata.docs.rs]
-all-features = true
+# docs.rs cannot unify Bevy and Scena glam features safely. Publish the
+# facade with the supported WGPU column; Bevy/Scena each publish from their
+# dedicated renderer crates.
+no-default-features = true
+features = [
+    "wgpu-renderer",
+    "geojson",
+    "geopackage",
+    "shapefile",
+    "style-json",
+    "disk-cache",
+    "terrain-rgb",
+    "gltf",
+    "obj",
+]
 rustdoc-args = ["--cfg", "docsrs"]
 
 [lib]

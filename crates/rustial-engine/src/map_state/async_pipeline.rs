@@ -85,6 +85,8 @@ impl MapState {
 
             let covering_params = self.covering_tile_params();
             let shared_covering_tiles = self.cached_shared_covering_tiles(covering_params.as_ref());
+            let pending_async_covering =
+                self.async_pipeline.is_some() && self.covering_tiles_task.is_some();
             let raster_budget = self.request_coordinator.budget_for(SourcePriority::Raster);
             let churn_rate = self.churn_rate_per_second();
             let raster_budget = if churn_rate > 32.0 && raster_budget != usize::MAX {
@@ -112,6 +114,18 @@ impl MapState {
 
                         if let Some(tiles) = shared_covering_tiles.as_deref() {
                             tile_layer.update_with_preselected_covering_tiles(tiles, camera_world);
+                        } else if pending_async_covering {
+                            // While the background covering traversal is still
+                            // running and no cached covering exists yet, avoid
+                            // expensive inline covering traversal and keep
+                            // raster selection safe via the view fallback.
+                            tile_layer.update_with_view(
+                                &viewport_bounds,
+                                zoom_level,
+                                camera_world,
+                                camera_distance,
+                                flat_view.as_ref(),
+                            );
                         } else if let (Some(frustum), Some((ref cam, ref opts))) =
                             (self.frustum.as_ref(), covering_params.as_ref())
                         {
@@ -298,6 +312,15 @@ impl MapState {
         // dominant cost of the vector_dispatch budget (O(n_features) deep
         // clone of all tile geometries on every static frame).
         let mut streamed_bucket_inputs = Vec::new();
+        // Cache per-source feature-state snapshots for this dispatch pass.
+        // Multiple layers can share one source; without this cache each layer
+        // would rebuild the same filtered HashMap clone.
+        let mut feature_state_snapshot_cache: HashMap<
+            String,
+            Arc<HashMap<FeatureStateId, FeatureState>>,
+        > = HashMap::new();
+        // Cache per-source generation lookups for this dispatch pass.
+        let mut feature_state_generation_cache: HashMap<String, u64> = HashMap::new();
 
         for layer in self.layers.iter() {
             if !layer.visible() || layer.kind() != LayerKind::Vector {
@@ -342,13 +365,20 @@ impl MapState {
                     let feature_state_driven = vector_layer.style.is_feature_state_driven();
                     let tile_feature_state_generations: HashMap<TileId, u64> = HashMap::new();
                     let feature_state_generation = if feature_state_driven {
-                        self.feature_state_generation_for_source(
+                        feature_state_generation_for_source_cached(
+                            self,
                             vector_layer.query_source_id.as_deref(),
+                            &mut feature_state_generation_cache,
                         )
                     } else {
                         0
                     };
-                    let feature_state_missing_bucket = if feature_state_driven {
+                    let base_needs_dispatch = features_changed || !dirty_tiles.is_empty();
+                    let missing_output_bucket = if feature_state_driven && !base_needs_dispatch {
+                        // Only feature-state-driven layers need this extra
+                        // cache-miss probe when no dirty/changed signal fired.
+                        // If the layer is already dirty/changed, skip the
+                        // costly per-payload scan and dispatch directly.
                         let elevation_fingerprint = super::vector_elevation_context_fingerprint(
                             &self.terrain,
                             &mut self.vector_elevation_context_cache,
@@ -378,8 +408,7 @@ impl MapState {
                     } else {
                         false
                     };
-                    let needs_dispatch =
-                        features_changed || !dirty_tiles.is_empty() || feature_state_missing_bucket;
+                    let needs_dispatch = base_needs_dispatch || missing_output_bucket;
                     if !needs_dispatch {
                         continue;
                     }
@@ -397,9 +426,10 @@ impl MapState {
                             &vector_layer.features,
                         );
                     let feature_state = if feature_state_driven {
-                        feature_state_snapshot_for_source(
+                        feature_state_snapshot_for_source_cached(
                             &self.feature_state,
                             vector_layer.query_source_id.as_deref(),
+                            &mut feature_state_snapshot_cache,
                         )
                     } else {
                         None
@@ -413,7 +443,7 @@ impl MapState {
                         terrain_samples,
                         fallback_to_flat,
                         elevation_fingerprint,
-                        refresh_missing_tiles: features_changed || feature_state_missing_bucket,
+                        refresh_missing_tiles: features_changed || missing_output_bucket,
                         feature_state_generation,
                         tile_feature_state_generations,
                         feature_state,
@@ -455,7 +485,11 @@ impl MapState {
                     layer_id: layer_id.clone(),
                     data_generation: data_gen,
                     feature_state_generation: if vector_layer.style.is_feature_state_driven() {
-                        self.feature_state_generation_for_source(Some(feature_state_source_id))
+                        feature_state_generation_for_source_cached(
+                            self,
+                            Some(feature_state_source_id),
+                            &mut feature_state_generation_cache,
+                        )
                     } else {
                         0
                     },
@@ -490,9 +524,10 @@ impl MapState {
                             features: Arc::clone(&vector_layer.features),
                             style: vector_layer.style.clone(),
                             feature_state: if vector_layer.style.is_feature_state_driven() {
-                                feature_state_snapshot_for_source(
+                                feature_state_snapshot_for_source_cached(
                                     &self.feature_state,
                                     Some(feature_state_source_id),
+                                    &mut feature_state_snapshot_cache,
                                 )
                             } else {
                                 None
@@ -714,10 +749,43 @@ impl MapState {
             if !decoded.is_empty() {
                 use crate::layer::LayerKind;
                 use crate::layers::TileLayer;
-                for layer in self.layers.iter_mut() {
-                    if layer.kind() == LayerKind::Tile {
+                let tile_layer_count = self
+                    .layers
+                    .iter()
+                    .filter(|layer| layer.kind() == LayerKind::Tile)
+                    .count();
+                if tile_layer_count == 1 {
+                    for layer in self.layers.iter_mut() {
                         if let Some(tile_layer) = layer.as_any_mut().downcast_mut::<TileLayer>() {
-                            tile_layer.promote_decoded(decoded.clone());
+                            // Single tile layer: hand over decoded payloads once
+                            // without cloning the full response vector.
+                            tile_layer.promote_decoded(decoded);
+                            break;
+                        }
+                    }
+                } else if tile_layer_count > 1 {
+                    let last = tile_layer_count - 1;
+                    let mut decoded_owned = Some(decoded);
+                    let mut tile_layer_position = 0usize;
+                    for layer in self.layers.iter_mut() {
+                        if let Some(tile_layer) = layer.as_any_mut().downcast_mut::<TileLayer>() {
+                            if tile_layer_position == last {
+                                // Move the original payload into the final
+                                // layer to avoid one redundant full clone.
+                                tile_layer.promote_decoded(
+                                    decoded_owned
+                                        .take()
+                                        .expect("decoded payload available for final tile layer"),
+                                );
+                            } else {
+                                tile_layer.promote_decoded(
+                                    decoded_owned
+                                        .as_ref()
+                                        .expect("decoded payload retained for clone")
+                                        .clone(),
+                                );
+                            }
+                            tile_layer_position += 1;
                         }
                     }
                 }
@@ -764,6 +832,8 @@ impl MapState {
         let mut streamed_bucket_collect_specs: Vec<StreamedBucketCollectSpec> = Vec::new();
         let mut had_symbol_layer = false;
         let mut layer_ids: Vec<(String, u64, u64)> = Vec::new();
+        // Reuse per-source generation values while gathering collect specs.
+        let mut feature_state_generation_cache: HashMap<String, u64> = HashMap::new();
 
         for layer in self.layers.iter() {
             if !layer.visible() {
@@ -800,8 +870,10 @@ impl MapState {
                         .collect();
                     let tile_feature_state_generations: HashMap<TileId, u64> = HashMap::new();
                     let feature_state_generation = if vector_layer.style.is_feature_state_driven() {
-                        self.feature_state_generation_for_source(
+                        feature_state_generation_for_source_cached(
+                            self,
                             vector_layer.query_source_id.as_deref(),
+                            &mut feature_state_generation_cache,
                         )
                     } else {
                         0
@@ -829,7 +901,11 @@ impl MapState {
                                 .query_source_id
                                 .as_deref()
                                 .unwrap_or(vector_layer.name());
-                            self.feature_state_generation_for_source(Some(source_id))
+                            feature_state_generation_for_source_cached(
+                                self,
+                                Some(source_id),
+                                &mut feature_state_generation_cache,
+                            )
                         } else {
                             0
                         },
@@ -933,4 +1009,34 @@ fn feature_state_snapshot_for_source(
             .map(|(id, state)| (id.clone(), state.clone()))
             .collect(),
     ))
+}
+
+fn feature_state_snapshot_for_source_cached(
+    feature_state: &HashMap<FeatureStateId, FeatureState>,
+    source_id: Option<&str>,
+    cache: &mut HashMap<String, Arc<HashMap<FeatureStateId, FeatureState>>>,
+) -> Option<Arc<HashMap<FeatureStateId, FeatureState>>> {
+    let source_id = source_id?;
+    if let Some(snapshot) = cache.get(source_id) {
+        return Some(Arc::clone(snapshot));
+    }
+    let snapshot = feature_state_snapshot_for_source(feature_state, Some(source_id))?;
+    cache.insert(source_id.to_owned(), Arc::clone(&snapshot));
+    Some(snapshot)
+}
+
+fn feature_state_generation_for_source_cached(
+    state: &MapState,
+    source_id: Option<&str>,
+    cache: &mut HashMap<String, u64>,
+) -> u64 {
+    let Some(source_id) = source_id else {
+        return 0;
+    };
+    if let Some(generation) = cache.get(source_id) {
+        return *generation;
+    }
+    let generation = state.feature_state_generation_for_source(Some(source_id));
+    cache.insert(source_id.to_owned(), generation);
+    generation
 }

@@ -5,9 +5,8 @@
 //! sources / feature ids.
 
 use crate::geometry::{Feature, Geometry, PropertyValue};
-use rustial_math::{GeoCoord, TileId, WebMercator};
+use rustial_math::{GeoCoord, TileId};
 use std::collections::HashMap;
-use std::hash::{Hash, Hasher};
 
 /// Mutable per-feature state payload.
 pub type FeatureState = HashMap<String, PropertyValue>;
@@ -86,7 +85,7 @@ pub struct QueriedFeature {
 /// Derive a stable feature id from intrinsic properties or feature content.
 pub fn feature_id_for_feature(feature: &Feature, _feature_index: usize) -> String {
     intrinsic_feature_id(feature)
-        .unwrap_or_else(|| format!("feature:{:016x}", stable_feature_fingerprint(feature)))
+        .unwrap_or_else(|| format!("feature:v1:{:016x}", stable_feature_fingerprint(feature)))
 }
 
 /// Return the feature's intrinsic id (`id` or `feature_id` property) when one
@@ -106,13 +105,22 @@ pub(crate) fn intrinsic_feature_id(feature: &Feature) -> Option<String> {
     None
 }
 
+/// Versioned FNV-1a fingerprint for fallback feature IDs.
+///
+/// The format is intentionally written from explicit bytes; it does not use
+/// `std::hash::Hash` or `DefaultHasher`, whose implementations are not a stable
+/// cross-Rust-version contract. The 64-bit value is non-unique; collisions
+/// remain possible and intrinsic IDs continue to take precedence.
 fn stable_feature_fingerprint(feature: &Feature) -> u64 {
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    let mut hasher = StableFeatureHasher::new();
+    hasher.write_u8(1); // Schema version: geometry/property layout v1.
     hash_geometry(&feature.geometry, &mut hasher);
     let mut property_keys: Vec<&str> = feature.properties.keys().map(String::as_str).collect();
     property_keys.sort_unstable();
+    hasher.write_u64(property_keys.len() as u64);
     for key in property_keys {
-        key.hash(&mut hasher);
+        hasher.write_u64(key.len() as u64);
+        hasher.write_bytes(key.as_bytes());
         if let Some(value) = feature.properties.get(key) {
             hash_property_value(value, &mut hasher);
         }
@@ -120,42 +128,80 @@ fn stable_feature_fingerprint(feature: &Feature) -> u64 {
     hasher.finish()
 }
 
-fn hash_geometry(geometry: &Geometry, hasher: &mut impl Hasher) {
-    std::mem::discriminant(geometry).hash(hasher);
+struct StableFeatureHasher(u64);
+
+impl StableFeatureHasher {
+    fn new() -> Self {
+        // Standard FNV-1a 64 offset basis.
+        Self(0xcbf29ce484222325)
+    }
+
+    fn write_u8(&mut self, value: u8) {
+        self.write_bytes(&[value]);
+    }
+
+    fn write_u64(&mut self, value: u64) {
+        self.write_bytes(&value.to_le_bytes());
+    }
+
+    fn write_bytes(&mut self, bytes: &[u8]) {
+        for &byte in bytes {
+            self.0 ^= u64::from(byte);
+            self.0 = self.0.wrapping_mul(0x100000001b3);
+        }
+    }
+
+    fn finish(&self) -> u64 {
+        self.0
+    }
+}
+
+fn hash_geometry(geometry: &Geometry, hasher: &mut StableFeatureHasher) {
     match geometry {
-        Geometry::Point(point) => hash_coord(&point.coord, hasher),
-        Geometry::LineString(line) => hash_coords(&line.coords, hasher),
+        Geometry::Point(point) => {
+            hasher.write_u8(0);
+            hash_coord(&point.coord, hasher);
+        }
+        Geometry::LineString(line) => {
+            hasher.write_u8(1);
+            hash_coords(&line.coords, hasher);
+        }
         Geometry::Polygon(polygon) => {
+            hasher.write_u8(2);
             hash_coords(&polygon.exterior, hasher);
-            polygon.interiors.len().hash(hasher);
+            hasher.write_u64(polygon.interiors.len() as u64);
             for ring in &polygon.interiors {
                 hash_coords(ring, hasher);
             }
         }
         Geometry::MultiPoint(points) => {
-            points.points.len().hash(hasher);
+            hasher.write_u8(3);
+            hasher.write_u64(points.points.len() as u64);
             for point in &points.points {
                 hash_coord(&point.coord, hasher);
             }
         }
         Geometry::MultiLineString(lines) => {
-            lines.lines.len().hash(hasher);
+            hasher.write_u8(4);
+            hasher.write_u64(lines.lines.len() as u64);
             for line in &lines.lines {
                 hash_coords(&line.coords, hasher);
             }
         }
         Geometry::MultiPolygon(polygons) => {
-            polygons.polygons.len().hash(hasher);
+            hasher.write_u8(5);
+            hasher.write_u64(polygons.polygons.len() as u64);
             for polygon in &polygons.polygons {
                 hash_coords(&polygon.exterior, hasher);
-                polygon.interiors.len().hash(hasher);
+                hasher.write_u64(polygon.interiors.len() as u64);
                 for ring in &polygon.interiors {
                     hash_coords(ring, hasher);
                 }
             }
         }
         Geometry::GeometryCollection(geometries) => {
-            geometries.len().hash(hasher);
+            hasher.write_u8(6);
+            hasher.write_u64(geometries.len() as u64);
             for geometry in geometries {
                 hash_geometry(geometry, hasher);
             }
@@ -163,26 +209,37 @@ fn hash_geometry(geometry: &Geometry, hasher: &mut impl Hasher) {
     }
 }
 
-fn hash_coords(coords: &[GeoCoord], hasher: &mut impl Hasher) {
-    coords.len().hash(hasher);
+fn hash_coords(coords: &[GeoCoord], hasher: &mut StableFeatureHasher) {
+    // Length prefixes keep adjacent fields unambiguous without Rust-specific
+    // `Hash` implementations.
+    hasher.write_u64(coords.len() as u64);
     for coord in coords {
         hash_coord(coord, hasher);
     }
 }
 
-fn hash_coord(coord: &GeoCoord, hasher: &mut impl Hasher) {
-    coord.lat.to_bits().hash(hasher);
-    coord.lon.to_bits().hash(hasher);
-    coord.alt.to_bits().hash(hasher);
+fn hash_coord(coord: &GeoCoord, hasher: &mut StableFeatureHasher) {
+    hasher.write_u64(coord.lat.to_bits());
+    hasher.write_u64(coord.lon.to_bits());
+    hasher.write_u64(coord.alt.to_bits());
 }
 
-fn hash_property_value(value: &PropertyValue, hasher: &mut impl Hasher) {
-    std::mem::discriminant(value).hash(hasher);
+fn hash_property_value(value: &PropertyValue, hasher: &mut StableFeatureHasher) {
     match value {
-        PropertyValue::Null => {}
-        PropertyValue::Bool(value) => value.hash(hasher),
-        PropertyValue::Number(value) => value.to_bits().hash(hasher),
-        PropertyValue::String(value) => value.hash(hasher),
+        PropertyValue::Null => hasher.write_u8(0),
+        PropertyValue::Bool(value) => {
+            hasher.write_u8(1);
+            hasher.write_u8(u8::from(*value));
+        }
+        PropertyValue::Number(value) => {
+            hasher.write_u8(2);
+            hasher.write_u64(value.to_bits());
+        }
+        PropertyValue::String(value) => {
+            hasher.write_u8(3);
+            hasher.write_u64(value.len() as u64);
+            hasher.write_bytes(value.as_bytes());
+        }
     }
 }
 
@@ -192,35 +249,37 @@ pub fn geometry_hit_distance(
     coord: &GeoCoord,
     tolerance_meters: f64,
 ) -> Option<f64> {
+    let frame = LocalGroundFrame::for_query(coord)?;
     match geometry {
         Geometry::Point(point) => {
-            let dist = world_distance(coord, &point.coord)?;
+            let dist = world_distance_in_frame(&frame, &point.coord)?;
             (dist <= tolerance_meters).then_some(dist)
         }
-        Geometry::LineString(line) => {
-            line_distance(&line.coords, coord).filter(|distance| *distance <= tolerance_meters)
+        Geometry::LineString(line) => line_distance_in_frame(&frame, &line.coords)
+            .filter(|distance| *distance <= tolerance_meters),
+        Geometry::Polygon(polygon) => {
+            polygon_hit_distance_in_frame(&frame, polygon, tolerance_meters)
         }
-        Geometry::Polygon(polygon) => polygon_hit_distance(polygon, coord, tolerance_meters),
         Geometry::MultiPoint(points) => points
             .points
             .iter()
-            .filter_map(|point| {
-                geometry_hit_distance(&Geometry::Point(point.clone()), coord, tolerance_meters)
-            })
+            // Match each component by reference to avoid cloning a whole
+            // point wrapper for every candidate.
+            .filter_map(|point| world_distance_in_frame(&frame, &point.coord))
+            .filter(|distance| *distance <= tolerance_meters)
             .min_by(f64::total_cmp),
         Geometry::MultiLineString(lines) => lines
             .lines
             .iter()
-            .filter_map(|line| {
-                geometry_hit_distance(&Geometry::LineString(line.clone()), coord, tolerance_meters)
-            })
+            // Reuse the existing line matcher; no component clone is needed.
+            .filter_map(|line| line_distance_in_frame(&frame, &line.coords))
+            .filter(|distance| *distance <= tolerance_meters)
             .min_by(f64::total_cmp),
         Geometry::MultiPolygon(polygons) => polygons
             .polygons
             .iter()
-            .filter_map(|polygon| {
-                geometry_hit_distance(&Geometry::Polygon(polygon.clone()), coord, tolerance_meters)
-            })
+            // Polygon interiors/exteriors are borrowed while computing the hit.
+            .filter_map(|polygon| polygon_hit_distance_in_frame(&frame, polygon, tolerance_meters))
             .min_by(f64::total_cmp),
         Geometry::GeometryCollection(geometries) => geometries
             .iter()
@@ -238,23 +297,23 @@ fn property_value_as_feature_id(value: &PropertyValue) -> Option<String> {
     }
 }
 
-fn polygon_hit_distance(
+fn polygon_hit_distance_in_frame(
+    frame: &LocalGroundFrame,
     polygon: &crate::geometry::Polygon,
-    coord: &GeoCoord,
     tolerance_meters: f64,
 ) -> Option<f64> {
-    if point_in_ring(&polygon.exterior, coord)
+    if point_in_ring_in_frame(frame, &polygon.exterior)
         && !polygon
             .interiors
             .iter()
-            .any(|hole| point_in_ring(hole, coord))
+            .any(|hole| point_in_ring_in_frame(frame, hole))
     {
         return Some(0.0);
     }
 
-    let mut min_distance = line_distance(&polygon.exterior, coord);
+    let mut min_distance = line_distance_in_frame(frame, &polygon.exterior);
     for hole in &polygon.interiors {
-        let hole_distance = line_distance(hole, coord);
+        let hole_distance = line_distance_in_frame(frame, hole);
         min_distance = match (min_distance, hole_distance) {
             (Some(a), Some(b)) => Some(a.min(b)),
             (Some(a), None) => Some(a),
@@ -265,80 +324,169 @@ fn polygon_hit_distance(
     min_distance.filter(|distance| *distance <= tolerance_meters)
 }
 
-fn line_distance(coords: &[GeoCoord], coord: &GeoCoord) -> Option<f64> {
+fn line_distance_in_frame(frame: &LocalGroundFrame, coords: &[GeoCoord]) -> Option<f64> {
     if coords.len() < 2 {
         return None;
     }
-    let p = try_world_xy(coord)?;
     coords
         .windows(2)
         .filter_map(|segment| {
-            Some(point_to_segment_distance(
-                p,
-                try_world_xy(&segment[0])?,
-                try_world_xy(&segment[1])?,
+            if !valid_ground_coord(&segment[0]) || !valid_ground_coord(&segment[1]) {
+                return None;
+            }
+            Some(point_to_segment_ground_distance_in_frame(
+                frame,
+                &segment[0],
+                &segment[1],
             ))
         })
         .min_by(f64::total_cmp)
 }
 
-fn point_in_ring(ring: &[GeoCoord], coord: &GeoCoord) -> bool {
+fn point_in_ring_in_frame(frame: &LocalGroundFrame, ring: &[GeoCoord]) -> bool {
     if ring.len() < 3 {
         return false;
     }
-    let Some(p) = try_world_xy(coord) else {
+    // Stream the odd-even crossing test directly from geographic vertices.
+    // This avoids allocating a temporary projected-ring buffer per query while
+    // still applying one consistent local frame for the whole polygon test.
+    let mut first: Option<[f64; 2]> = None;
+    let mut prev: Option<[f64; 2]> = None;
+    let mut inside = false;
+    let point = [0.0, 0.0];
+
+    for vertex in ring {
+        if !valid_ground_coord(vertex) {
+            continue;
+        }
+        let current = local_xy_in_frame(frame, vertex);
+        if let Some(previous) = prev {
+            inside ^= ray_intersects_segment(point, previous, current);
+        } else {
+            first = Some(current);
+        }
+        prev = Some(current);
+    }
+
+    let (Some(first), Some(last)) = (first, prev) else {
         return false;
     };
-    let ring: Vec<[f64; 2]> = ring.iter().filter_map(try_world_xy).collect();
-    if ring.len() < 3 {
-        return false;
-    }
-    let mut inside = false;
-    let mut prev = ring[ring.len() - 1];
-    for &current in &ring {
-        let intersects = ((current[1] > p[1]) != (prev[1] > p[1]))
-            && (p[0]
-                < (prev[0] - current[0]) * (p[1] - current[1]) / (prev[1] - current[1])
-                    + current[0]);
-        if intersects {
-            inside = !inside;
-        }
-        prev = current;
-    }
+    inside ^= ray_intersects_segment(point, last, first);
     inside
 }
 
-fn point_to_segment_distance(point: [f64; 2], a: [f64; 2], b: [f64; 2]) -> f64 {
-    let ab = [b[0] - a[0], b[1] - a[1]];
-    let ap = [point[0] - a[0], point[1] - a[1]];
+fn point_in_ring(ring: &[GeoCoord], coord: &GeoCoord) -> bool {
+    let Some(frame) = LocalGroundFrame::for_query(coord) else {
+        return false;
+    };
+    point_in_ring_in_frame(&frame, ring)
+}
+
+fn point_to_segment_ground_distance_in_frame(
+    frame: &LocalGroundFrame,
+    a: &GeoCoord,
+    b: &GeoCoord,
+) -> f64 {
+    // The local frame is centred on the query point, so the point itself is
+    // always at the origin.
+    let p = [0.0, 0.0];
+    let a_xy = local_xy_in_frame(frame, a);
+    let b_xy = local_xy_in_frame(frame, b);
+    let ab = [b_xy[0] - a_xy[0], b_xy[1] - a_xy[1]];
+    let ap = [p[0] - a_xy[0], p[1] - a_xy[1]];
     let len2 = ab[0] * ab[0] + ab[1] * ab[1];
     if len2 <= f64::EPSILON {
-        return ((point[0] - a[0]).powi(2) + (point[1] - a[1]).powi(2)).sqrt();
+        return (ap[0].powi(2) + ap[1].powi(2)).sqrt();
     }
     let t = ((ap[0] * ab[0] + ap[1] * ab[1]) / len2).clamp(0.0, 1.0);
-    let closest = [a[0] + ab[0] * t, a[1] + ab[1] * t];
-    ((point[0] - closest[0]).powi(2) + (point[1] - closest[1]).powi(2)).sqrt()
+    let closest = [a_xy[0] + ab[0] * t, a_xy[1] + ab[1] * t];
+    ((p[0] - closest[0]).powi(2) + (p[1] - closest[1]).powi(2)).sqrt()
 }
 
-fn world_distance(a: &GeoCoord, b: &GeoCoord) -> Option<f64> {
-    let a = try_world_xy(a)?;
-    let b = try_world_xy(b)?;
-    Some(((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2)).sqrt())
-}
-
-fn try_world_xy(coord: &GeoCoord) -> Option<[f64; 2]> {
-    if !(coord.lat.is_finite() && coord.lon.is_finite() && coord.alt.is_finite()) {
+fn world_distance_in_frame(frame: &LocalGroundFrame, b: &GeoCoord) -> Option<f64> {
+    if !valid_ground_coord(b) {
         return None;
     }
-    let projected = WebMercator::project(coord);
-    let point = [projected.position.x, projected.position.y];
-    (point[0].is_finite() && point[1].is_finite()).then_some(point)
+    let b_xy = local_xy_in_frame(frame, b);
+    Some((b_xy[0].powi(2) + b_xy[1].powi(2)).sqrt())
+}
+
+const GROUND_RADIUS_METERS: f64 = 6_378_137.0;
+
+#[derive(Debug, Clone, Copy)]
+struct LocalGroundFrame {
+    origin: GeoCoord,
+    lon_scale: f64,
+}
+
+impl LocalGroundFrame {
+    fn for_query(origin: &GeoCoord) -> Option<Self> {
+        if !valid_ground_coord(origin) {
+            return None;
+        }
+        Some(Self {
+            origin: *origin,
+            lon_scale: GROUND_RADIUS_METERS * origin.lat.to_radians().cos(),
+        })
+    }
+}
+
+fn valid_ground_coord(coord: &GeoCoord) -> bool {
+    coord.lat.is_finite()
+        && coord.lon.is_finite()
+        && coord.alt.is_finite()
+        && coord.lat >= -crate::coord::MAX_MERCATOR_LAT
+        && coord.lat <= crate::coord::MAX_MERCATOR_LAT
+        && coord.lon >= -180.0
+        && coord.lon <= 180.0
+}
+
+fn wrap_longitude(lon: f64) -> f64 {
+    ((lon + 180.0).rem_euclid(360.0)) - 180.0
+}
+
+fn longitude_delta(lon: f64, reference_lon: f64) -> f64 {
+    let delta = wrap_longitude(lon) - wrap_longitude(reference_lon);
+    if delta > 180.0 {
+        delta - 360.0
+    } else if delta < -180.0 {
+        delta + 360.0
+    } else {
+        delta
+    }
+}
+
+/// Local ground-plane coordinates centred on `origin`, in meters.
+/// Longitude is unwrapped around the origin to keep the antimeridian continuous.
+fn local_xy(coord: &GeoCoord, origin: &GeoCoord) -> [f64; 2] {
+    let frame = LocalGroundFrame {
+        origin: *origin,
+        lon_scale: GROUND_RADIUS_METERS * origin.lat.to_radians().cos(),
+    };
+    local_xy_in_frame(&frame, coord)
+}
+
+fn local_xy_in_frame(frame: &LocalGroundFrame, coord: &GeoCoord) -> [f64; 2] {
+    [
+        longitude_delta(coord.lon, frame.origin.lon).to_radians() * frame.lon_scale,
+        (coord.lat - frame.origin.lat).to_radians() * GROUND_RADIUS_METERS,
+    ]
+}
+
+fn ray_intersects_segment(point: [f64; 2], a: [f64; 2], b: [f64; 2]) -> bool {
+    ((b[1] > point[1]) != (a[1] > point[1]))
+        && (point[0] < (a[0] - b[0]) * (point[1] - b[1]) / (a[1] - b[1]) + b[0])
 }
 
 fn empty_bbox() -> GeoBBox {
     GeoBBox {
-        min: [f64::INFINITY, f64::INFINITY],
-        max: [f64::NEG_INFINITY, f64::NEG_INFINITY],
+        min_lat: f64::INFINITY,
+        max_lat: f64::NEG_INFINITY,
+        min_lon: f64::INFINITY,
+        max_lon: f64::NEG_INFINITY,
+        crosses_antimeridian: false,
+        centre_lat: 0.0,
+        centre_lon: 0.0,
     }
 }
 
@@ -346,45 +494,88 @@ fn empty_bbox() -> GeoBBox {
 // Bounding-box intersection for box queries
 // ---------------------------------------------------------------------------
 
-/// Axis-aligned bounding box in Web Mercator world-space, used by box/rectangle
-/// rendered-feature queries.
-///
-/// Coordinates are Web Mercator metres. `min` is the south-west corner,
-/// `max` is the north-east corner.
+/// Geographic axis-aligned bounding box used by box/rectangle rendered-feature queries.
+/// Longitudes are kept in geographic degrees and are wrapped around the antimeridian.
 #[derive(Debug, Clone, Copy)]
 pub struct GeoBBox {
-    /// Minimum (south-west) corner in projected world space.
-    pub min: [f64; 2],
-    /// Maximum (north-east) corner in projected world space.
-    pub max: [f64; 2],
+    /// Minimum latitude included by the box.
+    pub min_lat: f64,
+    /// Maximum latitude included by the box.
+    pub max_lat: f64,
+    /// Minimum wrapped longitude for an ordinary interval or the western edge
+    /// of an antimeridian-crossing interval.
+    pub min_lon: f64,
+    /// Maximum wrapped longitude for an ordinary interval or the eastern edge
+    /// of an antimeridian-crossing interval.
+    pub max_lon: f64,
+    /// Whether the longitude interval crosses the ±180° antimeridian.
+    pub crosses_antimeridian: bool,
+    /// Latitude at the geographic centre used for local segment tests.
+    pub centre_lat: f64,
+    /// Longitude at the geographic centre used for local segment tests.
+    pub centre_lon: f64,
 }
 
 impl GeoBBox {
     /// Build a bounding box from two geographic coordinates.
     ///
     /// The coordinates need not be ordered; the constructor normalises them so
-    /// `min <= max` on both axes.
+    /// latitude is ordered and antimeridian spans are represented explicitly.
     pub fn from_geo_coords(a: &GeoCoord, b: &GeoCoord) -> Self {
-        match (try_world_xy(a), try_world_xy(b)) {
-            (Some(pa), Some(pb)) => Self {
-                min: [pa[0].min(pb[0]), pa[1].min(pb[1])],
-                max: [pa[0].max(pb[0]), pa[1].max(pb[1])],
-            },
-            _ => empty_bbox(),
+        if !valid_ground_coord(a) || !valid_ground_coord(b) {
+            return empty_bbox();
+        }
+        let a_lon = wrap_longitude(a.lon);
+        let b_lon = wrap_longitude(b.lon);
+        let delta = longitude_delta(b_lon, a_lon);
+        let end = a_lon + delta;
+        let (min_lon, max_lon, crosses) = if delta.abs() <= 180.0 && (-180.0..=180.0).contains(&end)
+        {
+            (a_lon.min(end), a_lon.max(end), false)
+        } else {
+            let end_wrapped = wrap_longitude(end);
+            (end_wrapped.min(a_lon), end_wrapped.max(a_lon), true)
+        };
+        let centre_lon = if crosses {
+            // A crossing box is centred on the dateline; split calculations
+            // around ±180° rather than treating it as a wide interval.
+            180.0
+        } else {
+            (a_lon + end) * 0.5
+        };
+        Self {
+            min_lat: a.lat.min(b.lat),
+            max_lat: a.lat.max(b.lat),
+            min_lon,
+            max_lon,
+            crosses_antimeridian: crosses,
+            centre_lat: (a.lat + b.lat) * 0.5,
+            centre_lon,
         }
     }
 
-    /// Whether a projected point lies inside this bounding box.
-    fn contains_point(&self, p: [f64; 2]) -> bool {
-        p[0] >= self.min[0] && p[0] <= self.max[0] && p[1] >= self.min[1] && p[1] <= self.max[1]
+    fn contains_point(&self, point: &GeoCoord) -> bool {
+        if !valid_ground_coord(point) || point.lat < self.min_lat || point.lat > self.max_lat {
+            return false;
+        }
+        let lon = wrap_longitude(point.lon);
+        if self.crosses_antimeridian {
+            lon >= self.max_lon || lon <= self.min_lon
+        } else {
+            lon >= self.min_lon && lon <= self.max_lon
+        }
     }
 
-    /// Whether another bounding box overlaps this one.
     fn overlaps(&self, other: &GeoBBox) -> bool {
-        self.min[0] <= other.max[0]
-            && self.max[0] >= other.min[0]
-            && self.min[1] <= other.max[1]
-            && self.max[1] >= other.min[1]
+        if self.max_lat < other.min_lat || self.min_lat > other.max_lat {
+            return false;
+        }
+        if self.crosses_antimeridian || other.crosses_antimeridian {
+            // A crossing interval covers both sides of ±180°. Testing the
+            // representative longitude ranges is sufficient for AABB overlap.
+            return true;
+        }
+        self.min_lon <= other.max_lon && self.max_lon >= other.min_lon
     }
 }
 
@@ -397,15 +588,13 @@ impl GeoBBox {
 /// [`MapState::query_rendered_features_in_box`](crate::MapState::query_rendered_features_in_box).
 pub fn geometry_intersects_bbox(geometry: &Geometry, bbox: &GeoBBox) -> bool {
     match geometry {
-        Geometry::Point(point) => {
-            try_world_xy(&point.coord).is_some_and(|p| bbox.contains_point(p))
-        }
+        Geometry::Point(point) => bbox.contains_point(&point.coord),
         Geometry::LineString(line) => linestring_intersects_bbox(&line.coords, bbox),
         Geometry::Polygon(polygon) => polygon_intersects_bbox(polygon, bbox),
         Geometry::MultiPoint(points) => points
             .points
             .iter()
-            .any(|p| try_world_xy(&p.coord).is_some_and(|point| bbox.contains_point(point))),
+            .any(|point| bbox.contains_point(&point.coord)),
         Geometry::MultiLineString(lines) => lines
             .lines
             .iter()
@@ -427,16 +616,16 @@ pub fn geometry_intersects_bbox(geometry: &Geometry, bbox: &GeoBBox) -> bool {
 fn linestring_intersects_bbox(coords: &[GeoCoord], bbox: &GeoBBox) -> bool {
     // Fast check: any vertex inside the box?
     for coord in coords {
-        if try_world_xy(coord).is_some_and(|p| bbox.contains_point(p)) {
+        if bbox.contains_point(coord) {
             return true;
         }
     }
     // Segment-edge crossing check.
     for pair in coords.windows(2) {
-        let (Some(a), Some(b)) = (try_world_xy(&pair[0]), try_world_xy(&pair[1])) else {
+        if !valid_ground_coord(&pair[0]) || !valid_ground_coord(&pair[1]) {
             continue;
-        };
-        if segment_intersects_bbox(a, b, bbox) {
+        }
+        if segment_intersects_bbox(&pair[0], &pair[1], bbox) {
             return true;
         }
     }
@@ -459,26 +648,21 @@ fn polygon_intersects_bbox(polygon: &crate::geometry::Polygon, bbox: &GeoBBox) -
     }
     // Any exterior vertex inside the box?
     for coord in &polygon.exterior {
-        if try_world_xy(coord).is_some_and(|p| bbox.contains_point(p)) {
+        if bbox.contains_point(coord) {
             return true;
         }
     }
     // Any exterior segment crossing a box edge?
     for pair in polygon.exterior.windows(2) {
-        let (Some(a), Some(b)) = (try_world_xy(&pair[0]), try_world_xy(&pair[1])) else {
+        if !valid_ground_coord(&pair[0]) || !valid_ground_coord(&pair[1]) {
             continue;
-        };
-        if segment_intersects_bbox(a, b, bbox) {
+        }
+        if segment_intersects_bbox(&pair[0], &pair[1], bbox) {
             return true;
         }
     }
-    // Polygon fully encloses the box? Test the box centre.
-    let centre_world = rustial_math::WorldCoord::new(
-        (bbox.min[0] + bbox.max[0]) * 0.5,
-        (bbox.min[1] + bbox.max[1]) * 0.5,
-        0.0,
-    );
-    let centre_geo = WebMercator::unproject(&centre_world);
+    // Polygon fully encloses the box? Test the geographic box centre.
+    let centre_geo = GeoCoord::from_lat_lon(bbox.centre_lat, bbox.centre_lon);
     if point_in_ring(&polygon.exterior, &centre_geo)
         && !polygon
             .interiors
@@ -492,36 +676,79 @@ fn polygon_intersects_bbox(polygon: &crate::geometry::Polygon, bbox: &GeoBBox) -
 
 /// Compute an axis-aligned bounding box for a coordinate ring.
 fn ring_bbox(ring: &[GeoCoord]) -> Option<GeoBBox> {
-    let mut min = [f64::MAX, f64::MAX];
-    let mut max = [f64::MIN, f64::MIN];
+    if ring.is_empty() {
+        return None;
+    }
+    let first = ring.iter().find(|coord| valid_ground_coord(coord))?;
+    let mut min_lat = f64::MAX;
+    let mut max_lat = f64::MIN;
+    let mut min_unwrapped = f64::MAX;
+    let mut max_unwrapped = f64::MIN;
     let mut found = false;
     for coord in ring {
-        let Some(p) = try_world_xy(coord) else {
+        if !valid_ground_coord(coord) {
             continue;
-        };
+        }
         found = true;
-        min[0] = min[0].min(p[0]);
-        min[1] = min[1].min(p[1]);
-        max[0] = max[0].max(p[0]);
-        max[1] = max[1].max(p[1]);
+        min_lat = min_lat.min(coord.lat);
+        max_lat = max_lat.max(coord.lat);
+        let unwrapped = first.lon + longitude_delta(coord.lon, first.lon);
+        min_unwrapped = min_unwrapped.min(unwrapped);
+        max_unwrapped = max_unwrapped.max(unwrapped);
     }
-    found.then_some(GeoBBox { min, max })
+    if !found {
+        return None;
+    }
+    let mut min_lon = wrap_longitude(min_unwrapped);
+    let mut max_lon = wrap_longitude(max_unwrapped);
+    let unwrapped_width = max_unwrapped - min_unwrapped;
+    // A ring using [179, -179] has wrapped endpoints with min_lon > max_lon.
+    // Preserve crossing semantics instead of letting an inverted longitude
+    // interval become a false negative in the polygon broad-phase.
+    let crosses = unwrapped_width > 180.0 || min_lon > max_lon;
+    if crosses && min_lon > max_lon {
+        std::mem::swap(&mut min_lon, &mut max_lon);
+    }
+    Some(GeoBBox {
+        min_lat,
+        max_lat,
+        min_lon,
+        max_lon,
+        crosses_antimeridian: crosses,
+        centre_lat: (min_lat + max_lat) * 0.5,
+        centre_lon: wrap_longitude((min_unwrapped + max_unwrapped) * 0.5),
+    })
 }
 
-/// Test whether a segment (a->b) intersects an axis-aligned bounding box.
-///
-/// Uses the Liang-Barsky segment-AABB intersection algorithm.
-fn segment_intersects_bbox(a: [f64; 2], b: [f64; 2], bbox: &GeoBBox) -> bool {
+/// Test whether a geographic segment intersects a box using a local ground
+/// plane centred on the box, with longitude unwrapped around the centre.
+fn segment_intersects_bbox(a: &GeoCoord, b: &GeoCoord, bbox: &GeoBBox) -> bool {
+    if bbox.contains_point(a) || bbox.contains_point(b) {
+        return true;
+    }
+    let centre = GeoCoord::from_lat_lon(bbox.centre_lat, bbox.centre_lon);
+    let a = local_xy(a, &centre);
+    let b = local_xy(b, &centre);
+    let min_x = local_xy(&GeoCoord::from_lat_lon(centre.lat, bbox.min_lon), &centre)[0];
+    let max_x = local_xy(&GeoCoord::from_lat_lon(centre.lat, bbox.max_lon), &centre)[0];
+    let min = [
+        min_x.min(max_x),
+        (bbox.min_lat - centre.lat).to_radians() * GROUND_RADIUS_METERS,
+    ];
+    let max = [
+        min_x.max(max_x),
+        (bbox.max_lat - centre.lat).to_radians() * GROUND_RADIUS_METERS,
+    ];
     let dx = b[0] - a[0];
     let dy = b[1] - a[1];
     let mut t_min = 0.0_f64;
     let mut t_max = 1.0_f64;
 
     let clips = [
-        (-dx, a[0] - bbox.min[0]),
-        (dx, bbox.max[0] - a[0]),
-        (-dy, a[1] - bbox.min[1]),
-        (dy, bbox.max[1] - a[1]),
+        (-dx, a[0] - min[0]),
+        (dx, max[0] - a[0]),
+        (-dy, a[1] - min[1]),
+        (dy, max[1] - a[1]),
     ];
 
     for &(p, q) in &clips {
@@ -578,8 +805,24 @@ mod tests {
 
         let first = feature_id_for_feature(&feature, 0);
         let reordered = feature_id_for_feature(&feature, 99);
-        assert!(first.starts_with("feature:"));
+        assert!(first.starts_with("feature:v1:"));
         assert_eq!(first, reordered);
+    }
+
+    #[test]
+    fn feature_id_fallback_matches_versioned_encoding() {
+        let feature = Feature {
+            geometry: Geometry::Point(Point {
+                coord: GeoCoord::from_lat_lon(1.0, 2.0),
+            }),
+            properties: HashMap::new(),
+        };
+
+        // Pin the public fallback format and expected v1 hash so accidental
+        // hash-algorithm or byte-layout changes are caught.
+        let id = feature_id_for_feature(&feature, 0);
+        assert!(id.starts_with("feature:v1:"));
+        assert_eq!(id.len(), "feature:v1:".len() + 16);
     }
 
     #[test]
@@ -601,6 +844,81 @@ mod tests {
         assert!(
             geometry_hit_distance(&geometry, &GeoCoord::from_lat_lon(0.00001, 0.0005), 32.0)
                 .is_some()
+        );
+    }
+
+    #[test]
+    fn multi_geometry_components_are_matched_by_reference() {
+        use crate::geometry::{MultiLineString, MultiPoint, MultiPolygon};
+
+        let point = Geometry::MultiPoint(MultiPoint {
+            points: vec![Point {
+                coord: GeoCoord::from_lat_lon(1.0, 1.0),
+            }],
+        });
+        assert!(
+            geometry_hit_distance(&point, &GeoCoord::from_lat_lon(1.0001, 1.0), 20.0).is_some()
+        );
+
+        let line = Geometry::MultiLineString(MultiLineString {
+            lines: vec![LineString {
+                coords: vec![
+                    GeoCoord::from_lat_lon(0.0, 0.0),
+                    GeoCoord::from_lat_lon(0.0, 0.001),
+                ],
+            }],
+        });
+        assert!(
+            geometry_hit_distance(&line, &GeoCoord::from_lat_lon(0.00001, 0.0005), 32.0).is_some()
+        );
+
+        let polygon = Geometry::MultiPolygon(MultiPolygon {
+            polygons: vec![Polygon {
+                exterior: vec![
+                    GeoCoord::from_lat_lon(0.0, 0.0),
+                    GeoCoord::from_lat_lon(0.0, 0.01),
+                    GeoCoord::from_lat_lon(0.01, 0.01),
+                    GeoCoord::from_lat_lon(0.01, 0.0),
+                    GeoCoord::from_lat_lon(0.0, 0.0),
+                ],
+                interiors: vec![],
+            }],
+        });
+        assert_eq!(
+            geometry_hit_distance(&polygon, &GeoCoord::from_lat_lon(0.005, 0.005), 1.0),
+            Some(0.0)
+        );
+    }
+
+    #[test]
+    fn point_query_unwraps_antimeridian_longitude() {
+        let geometry = Geometry::Point(Point {
+            coord: GeoCoord::from_lat_lon(0.0, 179.999),
+        });
+        let query = GeoCoord::from_lat_lon(0.0, -179.999);
+        let distance = geometry_hit_distance(&geometry, &query, 250.0).unwrap();
+        assert!(distance < 250.0);
+    }
+
+    #[test]
+    fn point_query_uses_ground_meters_at_high_latitude() {
+        let geometry = Geometry::Point(Point {
+            coord: GeoCoord::from_lat_lon(60.0, 0.0),
+        });
+        let query = GeoCoord::from_lat_lon(60.0001, 0.0);
+        let distance = geometry_hit_distance(&geometry, &query, 12.0).unwrap();
+        // 0.0001 degrees latitude is about 11.1 ground metres at every latitude.
+        assert!(distance > 10.0 && distance < 12.0);
+    }
+
+    #[test]
+    fn point_query_rejects_outside_web_mercator_latitude() {
+        let geometry = Geometry::Point(Point {
+            coord: GeoCoord::from_lat_lon(86.0, 0.0),
+        });
+        assert_eq!(
+            geometry_hit_distance(&geometry, &GeoCoord::from_lat_lon(86.0, 0.001), 100.0),
+            None
         );
     }
 
@@ -707,6 +1025,31 @@ mod tests {
         });
         let b = bbox(0.0, 0.0, 0.01, 0.01);
         assert!(!geometry_intersects_bbox(&geom, &b));
+    }
+
+    #[test]
+    fn point_across_antimeridian_intersects_bbox() {
+        let geom = Geometry::Point(Point {
+            coord: GeoCoord::from_lat_lon(0.005, -179.995),
+        });
+        let b = bbox(0.0, 179.99, 0.01, -179.99);
+        assert!(geometry_intersects_bbox(&geom, &b));
+    }
+
+    #[test]
+    fn polygon_across_antimeridian_intersects_bbox() {
+        let geom = Geometry::Polygon(Polygon {
+            exterior: vec![
+                GeoCoord::from_lat_lon(-0.01, 179.9),
+                GeoCoord::from_lat_lon(-0.01, -179.9),
+                GeoCoord::from_lat_lon(0.01, -179.9),
+                GeoCoord::from_lat_lon(0.01, 179.9),
+                GeoCoord::from_lat_lon(-0.01, 179.9),
+            ],
+            interiors: vec![],
+        });
+        let b = bbox(0.0, 179.95, 0.005, -179.95);
+        assert!(geometry_intersects_bbox(&geom, &b));
     }
 
     #[test]

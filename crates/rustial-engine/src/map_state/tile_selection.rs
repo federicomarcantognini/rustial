@@ -457,12 +457,11 @@ impl MapState {
             if raster_actuals.contains(tile) {
                 return true;
             }
-            // Walk up the parent chain looking for a loaded ancestor.
+            // Walk all the way to the root.  MAX_ZOOM is 22, so a 22→0
+            // gap can exceed any fixed eight-level search; parent() already
+            // supplies the exact quadtree termination at zoom 0.
             let mut current = *tile;
-            for _ in 0..8u8 {
-                let Some(parent) = current.parent() else {
-                    break;
-                };
+            while let Some(parent) = current.parent() {
                 if raster_actuals.contains(&parent) {
                     return true;
                 }
@@ -876,9 +875,10 @@ impl MapState {
     /// is returned for the current frame; the fresh result is swapped in once
     /// it completes.  At most one traversal is in flight at a time, and
     /// successive completions keep the covering fresher than a synchronous
-    /// throttle could.  Even the first-frame bootstrap is offloaded — an empty
-    /// covering is returned until the worker delivers the initial set — so the
-    /// multi-millisecond descent never runs on the engine-update thread.
+    /// throttle could. Even the first-frame bootstrap is offloaded; until the
+    /// worker delivers the initial set this returns `None`, and callers fall
+    /// back to cheap view-based selection so coverage stays safe without
+    /// blocking on the covering descent.
     /// Without a task pool (e.g. headless deterministic tests) the traversal
     /// runs inline, throttled to one call per
     /// [`COVERING_TILES_MIN_RECOMPUTE_INTERVAL`] while the camera moves.
@@ -923,8 +923,9 @@ impl MapState {
         // Inputs drifted (camera moving), or no covering exists yet.  When a
         // task pool is available the traversal is always offloaded — including
         // the first-frame bootstrap — so the descent never blocks the engine
-        // update.  The previous covering is returned while the worker runs;
-        // before the first result lands that is simply an empty set.
+        // update.  The previous covering is returned while the worker runs.
+        // Before the first result lands this returns `None` so callers can use
+        // a safe view-based fallback instead of selecting from an empty set.
         if let Some(pool) = self
             .async_pipeline
             .as_ref()
@@ -941,12 +942,10 @@ impl MapState {
                     }
                 })));
             }
-            return Some(
-                self.covering_tiles_cache
-                    .as_ref()
-                    .map(|cache| cache.result.clone())
-                    .unwrap_or_default(),
-            );
+            return self
+                .covering_tiles_cache
+                .as_ref()
+                .map(|cache| cache.result.clone());
         }
 
         // Synchronous mode (no task pool, e.g. headless tests): throttle full
@@ -999,6 +998,8 @@ impl MapState {
 
         let covering_params = self.covering_tile_params();
         let shared_covering_tiles = self.cached_shared_covering_tiles(covering_params.as_ref());
+        let pending_async_covering =
+            self.async_pipeline.is_some() && self.covering_tiles_task.is_some();
 
         // -- Raster tile layers -------------------------------------------
 
@@ -1031,6 +1032,18 @@ impl MapState {
 
                     if let Some(tiles) = shared_covering_tiles.as_deref() {
                         tile_layer.update_with_preselected_covering_tiles(tiles, camera_world);
+                    } else if pending_async_covering {
+                        // A background covering traversal is still running and
+                        // no cached result is available yet. Keep tile coverage
+                        // safe with the view-based path instead of blocking or
+                        // selecting from an empty preselected covering set.
+                        tile_layer.update_with_view(
+                            &viewport_bounds,
+                            zoom_level,
+                            camera_world,
+                            camera_distance,
+                            flat_view.as_ref(),
+                        );
                     } else if let (Some(frustum), Some((ref cam, ref opts))) =
                         (self.frustum.as_ref(), covering_params.as_ref())
                     {
@@ -1143,6 +1156,8 @@ impl MapState {
             rustial_math::CoveringTilesOptions,
         )>,
     ) {
+        let pending_async_covering =
+            self.async_pipeline.is_some() && self.covering_tiles_task.is_some();
         // Apply the coordinator's vector budget to each streamed source.
         // The budget is shared across all vector sources (split evenly).
         let vector_budget = self.request_coordinator.budget_for(SourcePriority::Vector);
@@ -1175,6 +1190,17 @@ impl MapState {
 
             if let Some(tiles) = shared_covering_tiles {
                 source_layer.update_with_preselected_covering_tiles(tiles, camera_world);
+            } else if pending_async_covering {
+                // Mirror raster behavior: while covering recompute is in flight
+                // and no cached covering exists, keep streamed-source coverage
+                // moving with the view-based path.
+                source_layer.update_with_view(
+                    viewport_bounds,
+                    zoom_level,
+                    camera_world,
+                    camera_distance,
+                    flat_view,
+                );
             } else if let (Some(frustum), Some((cam, opts))) =
                 (self.frustum.as_ref(), covering_params)
             {

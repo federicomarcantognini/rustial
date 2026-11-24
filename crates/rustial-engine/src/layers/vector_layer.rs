@@ -29,9 +29,9 @@ use crate::symbols::{
 use crate::terrain::TerrainManager;
 use crate::tessellator;
 use crate::visualization::ColorRamp;
-use rustial_math::{GeoCoord, TileId, WorldCoord};
+use rustial_math::{GeoBounds, GeoCoord, TileId, WorldCoord};
 use std::any::Any;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
@@ -839,6 +839,7 @@ pub struct CircleInstanceData {
 ///
 /// All positions are in **Web Mercator world space** (f64 for precision).
 /// The renderer converts them to camera-relative f32 before uploading.
+///
 #[derive(Debug, Clone)]
 pub struct VectorMeshData {
     /// Stable host layer name this mesh was tessellated from.
@@ -1224,6 +1225,111 @@ pub(crate) struct PreparedVectorFeatureEdit {
     removed: usize,
 }
 
+#[derive(Debug, Default)]
+struct FeatureSpatialGrid {
+    cells: HashMap<(i32, i32), Vec<usize>>,
+}
+
+impl FeatureSpatialGrid {
+    const LON_CELLS: i32 = 72;
+    const LAT_CELLS: i32 = 36;
+
+    fn rebuild(features: &FeatureCollection) -> Self {
+        let mut grid = Self::default();
+        for (index, feature) in features.features.iter().enumerate() {
+            let Some(bounds) = crate::geometry_ops::geometry_bbox(&feature.geometry) else {
+                continue;
+            };
+            grid.insert_feature(index, bounds);
+        }
+        grid
+    }
+
+    fn insert_feature(&mut self, index: usize, bounds: GeoBounds) {
+        let south = bounds.south().clamp(-90.0, 90.0);
+        let north = bounds.north().clamp(-90.0, 90.0);
+
+        let lat_start = ((south + 90.0) / 180.0 * f64::from(Self::LAT_CELLS)).floor() as i32;
+        let lat_end = ((north + 90.0) / 180.0 * f64::from(Self::LAT_CELLS)).ceil() as i32;
+        let lat_start = lat_start.clamp(0, Self::LAT_CELLS - 1);
+        let lat_end = lat_end.clamp(0, Self::LAT_CELLS - 1);
+
+        for (range_west, range_east) in Self::longitude_ranges(bounds.west(), bounds.east()) {
+            let lon_start =
+                ((range_west + 180.0) / 360.0 * f64::from(Self::LON_CELLS)).floor() as i32;
+            let lon_end = ((range_east + 180.0) / 360.0 * f64::from(Self::LON_CELLS)).ceil() as i32;
+            let lon_start = lon_start.clamp(0, Self::LON_CELLS - 1);
+            let lon_end = lon_end.clamp(0, Self::LON_CELLS - 1);
+            for lat in lat_start..=lat_end {
+                for lon in lon_start..=lon_end {
+                    self.cells.entry((lon, lat)).or_default().push(index);
+                }
+            }
+        }
+    }
+
+    fn candidates(&self, bounds: GeoBounds) -> Vec<usize> {
+        let mut result = HashSet::new();
+        let south = bounds.south().clamp(-90.0, 90.0);
+        let north = bounds.north().clamp(-90.0, 90.0);
+        let lat_start = ((south + 90.0) / 180.0 * f64::from(Self::LAT_CELLS)).floor() as i32;
+        let lat_end = ((north + 90.0) / 180.0 * f64::from(Self::LAT_CELLS)).ceil() as i32;
+        let lat_start = lat_start.clamp(0, Self::LAT_CELLS - 1);
+        let lat_end = lat_end.clamp(0, Self::LAT_CELLS - 1);
+
+        for (range_west, range_east) in Self::longitude_ranges(bounds.west(), bounds.east()) {
+            let lon_start =
+                ((range_west + 180.0) / 360.0 * f64::from(Self::LON_CELLS)).floor() as i32;
+            let lon_end = ((range_east + 180.0) / 360.0 * f64::from(Self::LON_CELLS)).ceil() as i32;
+            let lon_start = lon_start.clamp(0, Self::LON_CELLS - 1);
+            let lon_end = lon_end.clamp(0, Self::LON_CELLS - 1);
+            for lat in lat_start..=lat_end {
+                for lon in lon_start..=lon_end {
+                    if let Some(indices) = self.cells.get(&(lon, lat)) {
+                        result.extend(indices.iter().copied());
+                    }
+                }
+            }
+        }
+        let mut result: Vec<_> = result.into_iter().collect();
+        result.sort_unstable();
+        result
+    }
+
+    fn longitude_ranges(west: f64, east: f64) -> Vec<(f64, f64)> {
+        if !(west.is_finite() && east.is_finite()) {
+            return Vec::new();
+        }
+        // Explicit antimeridian form (`west > east`) maps to two contiguous
+        // ranges so both longitude halves are searched.
+        if west > east {
+            return vec![
+                (wrap_longitude(west), 180.0),
+                (-180.0, wrap_longitude(east)),
+            ];
+        }
+
+        let width = east - west;
+        if width >= 360.0 {
+            return vec![(-180.0, 180.0)];
+        }
+
+        // Preserve the original width after wrapping so bounds such as
+        // [179, 181] still split across the antimeridian.
+        let wrapped_west = wrap_longitude(west);
+        let wrapped_east = wrapped_west + width;
+        if wrapped_east <= 180.0 {
+            vec![(wrapped_west, wrapped_east)]
+        } else {
+            vec![(wrapped_west, 180.0), (-180.0, wrapped_east - 360.0)]
+        }
+    }
+}
+
+fn wrap_longitude(lon: f64) -> f64 {
+    ((lon + 180.0).rem_euclid(360.0)) - 180.0
+}
+
 /// A vector layer holding parsed geographic features with a render style.
 ///
 /// See the [module-level documentation](self) for the tessellation
@@ -1240,11 +1346,13 @@ pub struct VectorLayer {
     /// Optional originating style source-layer id for streamed vector sources.
     pub query_source_layer: Option<String>,
     /// The feature data.
-    pub features: Arc<FeatureCollection>,
+    pub(crate) features: Arc<FeatureCollection>,
     /// Per-feature tile/source-layer provenance.
     pub feature_provenance: Arc<Vec<Option<FeatureProvenance>>>,
     /// Render style.
     pub style: VectorStyle,
+    /// Per-feature geographic grid used to shortlist query candidates.
+    spatial_grid: FeatureSpatialGrid,
     /// Monotonically increasing counter bumped whenever feature data changes
     /// via [`set_features_with_provenance`](Self::set_features_with_provenance).
     /// Used by the sync-path tessellation cache to detect data staleness.
@@ -1265,6 +1373,11 @@ impl std::fmt::Debug for VectorLayer {
 }
 
 impl VectorLayer {
+    /// Return feature indices whose geographic bounding boxes overlap `bounds`.
+    pub(crate) fn feature_candidates(&self, bounds: GeoBounds) -> Vec<usize> {
+        self.spatial_grid.candidates(bounds)
+    }
+
     /// Create a new vector layer.
     pub fn new(
         name: impl Into<String>,
@@ -1281,6 +1394,7 @@ impl VectorLayer {
             query_source_id: None,
             query_source_layer: None,
             feature_provenance: Arc::new(vec![None; features.len()]),
+            spatial_grid: FeatureSpatialGrid::rebuild(&features),
             features,
             style,
             data_generation: 0,
@@ -1350,6 +1464,7 @@ impl VectorLayer {
         } else if provenance.len() > features.len() {
             provenance.truncate(features.len());
         }
+        self.spatial_grid = FeatureSpatialGrid::rebuild(&features);
         self.features = Arc::new(features);
         self.feature_provenance = Arc::new(provenance);
         self.data_generation = self.data_generation.wrapping_add(1);
@@ -1482,6 +1597,7 @@ impl VectorLayer {
             }
             provenance = Arc::new(owned);
         }
+        self.spatial_grid = FeatureSpatialGrid::rebuild(&features);
         self.features = features;
         self.feature_provenance = provenance;
         self.data_generation = self.data_generation.wrapping_add(1);
@@ -1508,6 +1624,12 @@ impl VectorLayer {
     #[inline]
     pub fn feature_count(&self) -> usize {
         self.features.len()
+    }
+
+    /// Immutable feature payload.
+    #[inline]
+    pub fn features(&self) -> &FeatureCollection {
+        &self.features
     }
 
     /// Total number of coordinate vertices across all features.
@@ -3673,6 +3795,41 @@ mod tests {
     }
 
     #[test]
+    fn spatial_grid_candidates_cover_wrapped_query_bounds() {
+        let layer = VectorLayer::new(
+            "grid",
+            FeatureCollection {
+                features: vec![
+                    identified_feature(
+                        "west",
+                        Geometry::Point(Point {
+                            coord: GeoCoord::from_lat_lon(0.0, -179.95),
+                        }),
+                    ),
+                    identified_feature(
+                        "east",
+                        Geometry::Point(Point {
+                            coord: GeoCoord::from_lat_lon(0.0, 179.95),
+                        }),
+                    ),
+                ],
+            },
+            VectorStyle::default(),
+        );
+
+        let east_wrapped =
+            GeoBounds::from_center_radius(GeoCoord::from_lat_lon(0.0, 179.98), 6_000.0);
+        let west_wrapped =
+            GeoBounds::from_center_radius(GeoCoord::from_lat_lon(0.0, -179.98), 6_000.0);
+
+        let east_candidates = layer.feature_candidates(east_wrapped);
+        let west_candidates = layer.feature_candidates(west_wrapped);
+
+        assert_eq!(east_candidates, vec![0, 1]);
+        assert_eq!(west_candidates, vec![0, 1]);
+    }
+
+    #[test]
     fn atomic_feature_edits_commit_once_and_preserve_ids() {
         let mut layer = VectorLayer::new(
             "test",
@@ -4245,6 +4402,8 @@ mod tests {
             Geometry::Point(p) => assert!((p.coord.alt - 105.0).abs() < 1e-3),
             _ => panic!("expected Point"),
         }
+
+        layer.apply_elevation_samples(&[(coord, 100.0)], false);
     }
 
     #[test]
