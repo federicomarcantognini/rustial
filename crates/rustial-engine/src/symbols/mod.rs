@@ -1218,6 +1218,9 @@ pub fn symbol_mesh_from_placed_symbols(
             meters_per_pixel,
         );
     }
+    // Renderer cache keys rely on this precomputed fingerprint instead of
+    // re-hashing symbol mesh buffers every frame.
+    mesh.refresh_cache_fingerprint();
     mesh
 }
 

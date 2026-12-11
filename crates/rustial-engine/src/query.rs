@@ -522,6 +522,21 @@ impl GeoBBox {
     /// The coordinates need not be ordered; the constructor normalises them so
     /// latitude is ordered and antimeridian spans are represented explicitly.
     pub fn from_geo_coords(a: &GeoCoord, b: &GeoCoord) -> Self {
+        Self::from_geo_coords_with_lon_span_hint(a, b, None)
+    }
+
+    /// Build a bounding box from two coordinates with an optional longitude
+    /// span hint in degrees.
+    ///
+    /// The hint should reflect the *intended* viewport/world span, not the
+    /// shortest wrapped geo delta between endpoints. This keeps wide query
+    /// boxes (for example low-zoom screen rectangles) from flipping into their
+    /// complement around the antimeridian.
+    pub fn from_geo_coords_with_lon_span_hint(
+        a: &GeoCoord,
+        b: &GeoCoord,
+        lon_span_hint_degrees: Option<f64>,
+    ) -> Self {
         if !valid_ground_coord(a) || !valid_ground_coord(b) {
             return empty_bbox();
         }
@@ -529,19 +544,36 @@ impl GeoBBox {
         let b_lon = wrap_longitude(b.lon);
         let delta = longitude_delta(b_lon, a_lon);
         let end = a_lon + delta;
-        let (min_lon, max_lon, crosses) = if delta.abs() <= 180.0 && (-180.0..=180.0).contains(&end)
-        {
-            (a_lon.min(end), a_lon.max(end), false)
-        } else {
-            let end_wrapped = wrap_longitude(end);
-            (end_wrapped.min(a_lon), end_wrapped.max(a_lon), true)
-        };
+        let (min_lon, max_lon, mut crosses) =
+            if delta.abs() <= 180.0 && (-180.0..=180.0).contains(&end) {
+                (a_lon.min(end), a_lon.max(end), false)
+            } else {
+                let end_wrapped = wrap_longitude(end);
+                (end_wrapped.min(a_lon), end_wrapped.max(a_lon), true)
+            };
+        if lon_span_hint_degrees.is_some_and(|span| span.is_finite() && span.abs() >= 359.999) {
+            return Self {
+                min_lat: a.lat.min(b.lat),
+                max_lat: a.lat.max(b.lat),
+                min_lon: -180.0,
+                max_lon: 180.0,
+                crosses_antimeridian: false,
+                centre_lat: (a.lat + b.lat) * 0.5,
+                centre_lon: 0.0,
+            };
+        }
+        if lon_span_hint_degrees.is_some_and(|span| span.is_finite() && span.abs() > 180.0) {
+            // The baseline representation above encodes the *short* wrapped
+            // interval. Flipping the crossing flag turns it into the major arc
+            // (complement), which matches wide viewport query spans.
+            crosses = !crosses;
+        }
         let centre_lon = if crosses {
             // A crossing box is centred on the dateline; split calculations
             // around ±180° rather than treating it as a wide interval.
             180.0
         } else {
-            (a_lon + end) * 0.5
+            wrap_longitude((min_lon + max_lon) * 0.5)
         };
         Self {
             min_lat: a.lat.min(b.lat),
@@ -576,6 +608,100 @@ impl GeoBBox {
             return true;
         }
         self.min_lon <= other.max_lon && self.max_lon >= other.min_lon
+    }
+}
+
+/// Conservative overlap test between two geographic bounding boxes.
+///
+/// This is exposed for higher-level broad phases (for example streamed-feature
+/// picking indexes) that need antimeridian-aware interval overlap checks
+/// before running exact geometry predicates.
+pub fn bbox_overlaps(a: &GeoBBox, b: &GeoBBox) -> bool {
+    a.overlaps(b)
+}
+
+/// Conservative union of two geographic bounding boxes.
+///
+/// The result is guaranteed to include both inputs. For wide longitude spans
+/// or antimeridian-crossing inputs, the merged interval may be broader than
+/// the minimal hull, but it never excludes input coverage.
+pub fn merge_bboxes_conservative(a: GeoBBox, b: GeoBBox) -> GeoBBox {
+    let min_lat = a.min_lat.min(b.min_lat);
+    let max_lat = a.max_lat.max(b.max_lat);
+    let (min_lon, max_lon, crosses_antimeridian, centre_lon) =
+        if a.crosses_antimeridian || b.crosses_antimeridian {
+            // Crossing intervals are represented as "covering both dateline
+            // sides". Keep a conservative wrapped representation.
+            (-180.0, 180.0, true, 180.0)
+        } else {
+            let min_lon = a.min_lon.min(b.min_lon);
+            let max_lon = a.max_lon.max(b.max_lon);
+            if (max_lon - min_lon) > 180.0 {
+                (-180.0, 180.0, true, 180.0)
+            } else {
+                (
+                    min_lon,
+                    max_lon,
+                    false,
+                    wrap_longitude((min_lon + max_lon) * 0.5),
+                )
+            }
+        };
+    GeoBBox {
+        min_lat,
+        max_lat,
+        min_lon,
+        max_lon,
+        crosses_antimeridian,
+        centre_lat: (min_lat + max_lat) * 0.5,
+        centre_lon,
+    }
+}
+
+/// Conservative geographic bounding box for a geometry.
+///
+/// This utility is intended for broad-phase indexing: callers should still run
+/// exact predicates after shortlist filtering.
+pub fn geometry_bbox(geometry: &Geometry) -> Option<GeoBBox> {
+    fn point_bbox(coord: &GeoCoord) -> Option<GeoBBox> {
+        if !valid_ground_coord(coord) {
+            return None;
+        }
+        let lon = wrap_longitude(coord.lon);
+        Some(GeoBBox {
+            min_lat: coord.lat,
+            max_lat: coord.lat,
+            min_lon: lon,
+            max_lon: lon,
+            crosses_antimeridian: false,
+            centre_lat: coord.lat,
+            centre_lon: lon,
+        })
+    }
+
+    match geometry {
+        Geometry::Point(point) => point_bbox(&point.coord),
+        Geometry::LineString(line) => ring_bbox(&line.coords),
+        Geometry::Polygon(polygon) => ring_bbox(&polygon.exterior),
+        Geometry::MultiPoint(points) => points
+            .points
+            .iter()
+            .filter_map(|point| point_bbox(&point.coord))
+            .reduce(merge_bboxes_conservative),
+        Geometry::MultiLineString(lines) => lines
+            .lines
+            .iter()
+            .filter_map(|line| ring_bbox(&line.coords))
+            .reduce(merge_bboxes_conservative),
+        Geometry::MultiPolygon(polygons) => polygons
+            .polygons
+            .iter()
+            .filter_map(|polygon| ring_bbox(&polygon.exterior))
+            .reduce(merge_bboxes_conservative),
+        Geometry::GeometryCollection(geometries) => geometries
+            .iter()
+            .filter_map(geometry_bbox)
+            .reduce(merge_bboxes_conservative),
     }
 }
 
@@ -1034,6 +1160,28 @@ mod tests {
         });
         let b = bbox(0.0, 179.99, 0.01, -179.99);
         assert!(geometry_intersects_bbox(&geom, &b));
+    }
+
+    #[test]
+    fn wide_lon_span_hint_keeps_major_arc_instead_of_complement() {
+        let b = GeoBBox::from_geo_coords_with_lon_span_hint(
+            &GeoCoord::from_lat_lon(-1.0, -100.0),
+            &GeoCoord::from_lat_lon(1.0, 100.0),
+            Some(200.0),
+        );
+        assert!(b.contains_point(&GeoCoord::from_lat_lon(0.0, 0.0)));
+        assert!(!b.contains_point(&GeoCoord::from_lat_lon(0.0, 170.0)));
+    }
+
+    #[test]
+    fn small_lon_span_hint_keeps_dateline_crossing_interval() {
+        let b = GeoBBox::from_geo_coords_with_lon_span_hint(
+            &GeoCoord::from_lat_lon(-1.0, 179.0),
+            &GeoCoord::from_lat_lon(1.0, -179.0),
+            Some(2.0),
+        );
+        assert!(b.contains_point(&GeoCoord::from_lat_lon(0.0, 180.0)));
+        assert!(!b.contains_point(&GeoCoord::from_lat_lon(0.0, 0.0)));
     }
 
     #[test]

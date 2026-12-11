@@ -34,7 +34,7 @@
 //! | [`layer`] | private | [`Layer`] trait + [`LayerId`] |
 //! | [`layers`] | **public** | [`LayerStack`], [`TileLayer`], [`VectorLayer`], [`ModelLayer`] |
 //! | [`map_state`] | private | [`MapState`], [`FrameOutput`] |
-//! | [`models`] | **public** | [`ModelMesh`], [`ModelInstance`], [`AltitudeMode`] |
+//! | [`models`] | **public** | [`ModelAsset`], [`ModelPlacement`], [`PreparedModelDraw`] |
 //! | [`simplify`] | private | Douglas-Peucker line simplification |
 //! | [`terrain`] | **public** | [`TerrainManager`], [`TerrainConfig`], elevation sources, mesh building |
 //! | [`tessellator`] | private | Polygon triangulation + thick-line stroking |
@@ -56,8 +56,8 @@
 //! | `geojson` | off | Enables GeoJSON file import through [`data::open_dataset`] and the direct parser ([`parse_geojson`]). |
 //! | `geopackage` | off | Enables GeoPackage vector import through [`data::open_dataset`] and [`data::open_geopackage_from_bytes`] with CRS/schema metadata and spatial reads. |
 //! | `shapefile` | off | Enables ESRI Shapefile file import through [`data::open_dataset`] with DBF attributes and PRJ CRS validation, plus the direct parser ([`parse_shapefile`]). |
-//! | `gltf` | off | Enables [`ModelMesh::from_gltf`] for GLTF/GLB 3D model loading. |
-//! | `obj` | off | Enables [`ModelMesh::from_obj`] for Wavefront OBJ 3D model loading. |
+//! | `gltf` | off | Enables glTF 2.0 and GLB import through [`import_model`]. |
+//! | `obj` | off | Enables Wavefront OBJ and MTL import through [`import_model`]. |
 //! | `disk-cache` | off | Enables [`DiskCache`] for flat-file on-disk tile persistence. |
 //!
 //! ## Re-exported dependency
@@ -242,13 +242,14 @@ pub use expression::{
 };
 pub use layer::{Layer, LayerId, LayerKind};
 pub use layers::{
+    line_label_metrics_cache_diagnostics, reset_line_label_metrics_cache_diagnostics,
     BackgroundLayer, CallbackFrameProvider, CircleInstanceData, DynamicImageOverlayLayer,
     FrameData, FrameProvider, FrameProviderFactory, HillshadeLayer, HillshadeParams,
-    ImageOverlayData, ImageOverlayLayer, LayerStack, LineCap, LineJoin, ModelLayer, PatternImage,
-    PickGeometryLayer, TileLayer, VectorEditBatch, VectorEditBatchResult,
-    VectorEditTransactionResult, VectorElevationMode, VectorFeatureEdit, VectorFeatureEditError,
-    VectorFeatureEditSummary, VectorLayer, VectorLayerSnapshot, VectorLayerSnapshotError,
-    VectorMeshData, VectorRenderMode, VectorStyle,
+    ImageOverlayData, ImageOverlayLayer, LayerStack, LineCap, LineJoin,
+    LineLabelMetricsCacheDiagnostics, ModelLayer, PatternImage, PickGeometryLayer, TileLayer,
+    VectorEditBatch, VectorEditBatchResult, VectorEditTransactionResult, VectorElevationMode,
+    VectorFeatureEdit, VectorFeatureEditError, VectorFeatureEditSummary, VectorLayer,
+    VectorLayerSnapshot, VectorLayerSnapshotError, VectorMeshData, VectorRenderMode, VectorStyle,
 };
 pub use style::{
     atmospheric_clear_color,
@@ -456,7 +457,13 @@ pub use terrain::{
 // ---------------------------------------------------------------------------
 
 pub use models::{
-    AlphaMode, AltitudeMode, ModelInstance, ModelLoadError, ModelMesh, PbrMaterial, TextureImage,
+    import_model, load_gltf_asset, load_obj_asset, model_placement_horizontal_radius,
+    prepare_model_draws, process_model_scene, validate_model_placement, AlphaMode, AltitudeMode,
+    ModelAsset, ModelAssetIdentity, ModelBounds, ModelFormat, ModelGeometry, ModelGeometryId,
+    ModelImage, ModelImageId, ModelImportError, ModelLoadError, ModelMaterialId, ModelNode,
+    ModelNodeId, ModelPlacement, ModelPrimitive, ModelProcessError, ModelResources, ModelScene,
+    ModelSceneId, ModelTexture, ModelValidationError, PbrMaterial, PreparedModelDraw,
+    ProcessedModelPrimitive,
 };
 
 // ---------------------------------------------------------------------------
@@ -678,12 +685,13 @@ const _: () = {
         assert_send_sync::<SymbolWritingMode>();
 
         // Models
-        assert_send_sync::<ModelInstance>();
-        assert_send_sync::<ModelMesh>();
+        assert_send_sync::<ModelAsset>();
+        assert_send_sync::<ModelPlacement>();
+        assert_send_sync::<PreparedModelDraw>();
         assert_send_sync::<AltitudeMode>();
         assert_send_sync::<AlphaMode>();
         assert_send_sync::<PbrMaterial>();
-        assert_send_sync::<TextureImage>();
+        assert_send_sync::<ModelImage>();
         assert_send_sync::<GeoJsonSource>();
         assert_send_sync::<ModelSource>();
         assert_send_sync::<PrecipitationConfig>();

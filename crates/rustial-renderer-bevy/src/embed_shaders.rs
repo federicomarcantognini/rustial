@@ -15,6 +15,7 @@ pub(crate) fn register(app: &mut App) {
     embedded_asset!(app, "shaders/grid_scalar_overlay.wgsl");
     embedded_asset!(app, "shaders/vector_fill.wgsl");
     embedded_asset!(app, "shaders/vector_line.wgsl");
+    embedded_asset!(app, "shaders/vector_generic.wgsl");
     embedded_asset!(app, "shaders/vector_circle.wgsl");
     embedded_asset!(app, "shaders/vector_heatmap.wgsl");
     embedded_asset!(app, "shaders/vector_fill_extrusion.wgsl");

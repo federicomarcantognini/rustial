@@ -25,14 +25,19 @@
 
 use criterion::{black_box, criterion_group, criterion_main, BenchmarkId, Criterion, Throughput};
 use rustial_engine::{
-    compute_raster_particle, convex_hull, linestring_length, mvt, point_in_polygon,
-    polygon_intersects_polygon, polylabel, visible_tiles_flat_view_capped_with_config,
-    CameraProjection, Feature, FeatureCollection, FlatTileSelectionConfig, FlatTileView, FlowField,
-    GeoBounds, GeoCoord, Geometry, LineString, MapState, Point, Polygon, PropertyValue,
-    RasterParticleConfig, SymbolAnchor, SymbolCandidate, SymbolPlacement, SymbolPlacementEngine,
-    TileId, VectorLayer, VectorStyle, WebMercator, WorldBounds,
+    compute_raster_particle, convex_hull, line_label_metrics_cache_diagnostics, linestring_length,
+    mvt, point_in_polygon, polygon_intersects_polygon, polylabel,
+    reset_line_label_metrics_cache_diagnostics, validate_polygon,
+    visible_tiles_flat_view_capped_with_config, CameraProjection, CircleStyleLayer, Feature,
+    FeatureCollection, FlatTileSelectionConfig, FlatTileView, FlowField, GeoBounds, GeoCoord,
+    Geometry, LineString, MapState, MapStyle, Point, Polygon, PropertyValue, QueryOptions,
+    RasterParticleConfig, StyleDocument, StyleLayer, StyleSource, SymbolAnchor, SymbolCandidate,
+    SymbolPlacement, SymbolPlacementEngine, TileData, TileId, TileResponse, TileSelectionConfig,
+    TileSource, VectorLayer, VectorStyle, VectorTileData, VectorTileSource, WebMercator,
+    WorldBounds,
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
+use std::sync::Mutex;
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -153,6 +158,35 @@ fn dense_lines(count: usize, vertices_per_line: usize) -> FeatureCollection {
                 })
                 .collect();
             feature(Geometry::LineString(LineString { coords }))
+        })
+        .collect();
+    FeatureCollection { features }
+}
+
+fn dense_named_lines(
+    count: usize,
+    vertices_per_line: usize,
+    unique_labels: usize,
+) -> FeatureCollection {
+    let label_domain = unique_labels.max(1);
+    let features = (0..count)
+        .map(|line| {
+            let coords = (0..vertices_per_line)
+                .map(|i| {
+                    let t = i as f64 / (vertices_per_line - 1).max(1) as f64;
+                    GeoCoord::from_lat_lon(
+                        40.0 + line as f64 * 0.0015 + 0.001 * (t * std::f64::consts::TAU).sin(),
+                        -74.0 + 0.15 * t,
+                    )
+                })
+                .collect();
+            let mut f = feature(Geometry::LineString(LineString { coords }));
+            // Keep labels in a bounded domain so the benchmark can quantify text-metric reuse.
+            f.properties.insert(
+                "name".to_string(),
+                PropertyValue::String(format!("corridor-{}", line % label_domain)),
+            );
+            f
         })
         .collect();
     FeatureCollection { features }
@@ -348,6 +382,79 @@ fn nyc_bounds() -> WorldBounds {
     WorldBounds::new(sw, ne)
 }
 
+fn slippy_tile_center(id: TileId) -> GeoCoord {
+    let n = 2.0_f64.powi(id.zoom as i32);
+    let lon = (id.x as f64 + 0.5) / n * 360.0 - 180.0;
+    let y = std::f64::consts::PI * (1.0 - 2.0 * ((id.y as f64 + 0.5) / n));
+    let lat = y.sinh().atan().to_degrees();
+    GeoCoord::from_lat_lon(lat, lon)
+}
+
+#[derive(Debug)]
+struct BenchStreamedVectorTileSource {
+    per_tile_features: usize,
+    pending: Mutex<VecDeque<TileId>>,
+}
+
+impl BenchStreamedVectorTileSource {
+    fn new(per_tile_features: usize) -> Self {
+        Self {
+            per_tile_features,
+            pending: Mutex::new(VecDeque::new()),
+        }
+    }
+
+    fn tile_features(&self, id: TileId) -> FeatureCollection {
+        let center = slippy_tile_center(id);
+        let feature_count_side = (self.per_tile_features as f64).sqrt().ceil().max(1.0) as usize;
+        let lat_step = 0.02 / feature_count_side as f64;
+        let lon_step = 0.02 / feature_count_side as f64;
+        let mut features = Vec::with_capacity(self.per_tile_features);
+        for i in 0..self.per_tile_features {
+            let row = i / feature_count_side;
+            let col = i % feature_count_side;
+            let lat = center.lat + (row as f64 - feature_count_side as f64 * 0.5) * lat_step;
+            let lon = center.lon + (col as f64 - feature_count_side as f64 * 0.5) * lon_step;
+            let mut properties = HashMap::new();
+            properties.insert(
+                "name".to_string(),
+                PropertyValue::String(format!("poi-{i}")),
+            );
+            features.push(Feature {
+                geometry: Geometry::Point(Point {
+                    coord: GeoCoord::from_lat_lon(lat, lon),
+                }),
+                properties,
+            });
+        }
+        FeatureCollection { features }
+    }
+}
+
+impl TileSource for BenchStreamedVectorTileSource {
+    fn request(&self, id: TileId) {
+        self.pending
+            .lock()
+            .expect("bench stream source mutex poisoned")
+            .push_back(id);
+    }
+
+    fn poll(&self) -> Vec<(TileId, Result<TileResponse, rustial_engine::TileError>)> {
+        let mut pending = self
+            .pending
+            .lock()
+            .expect("bench stream source mutex poisoned");
+        let mut completed = Vec::with_capacity(pending.len());
+        while let Some(id) = pending.pop_front() {
+            let mut layers = HashMap::new();
+            layers.insert("poi".to_string(), self.tile_features(id));
+            let data = TileData::Vector(VectorTileData::new(layers));
+            completed.push((id, Ok(TileResponse::from_data(data))));
+        }
+        completed
+    }
+}
+
 // ---------------------------------------------------------------------------
 // point_in_polygon
 // ---------------------------------------------------------------------------
@@ -531,6 +638,185 @@ fn bench_vector_tessellation(c: &mut Criterion) {
     group.finish();
 }
 
+fn bench_geometry_validation(c: &mut Criterion) {
+    let mut group = c.benchmark_group("geometry_validation");
+    for &vertices in &[64usize, 512, 4096] {
+        let polygon = circle_polygon(45.0, -73.0, 1.0, vertices);
+        group.throughput(Throughput::Elements(vertices as u64));
+        group.bench_with_input(
+            BenchmarkId::new("validate_polygon", vertices),
+            &vertices,
+            |b, _| b.iter(|| validate_polygon(black_box(&polygon))),
+        );
+    }
+    group.finish();
+}
+
+fn bench_line_label_metrics_cache(c: &mut Criterion) {
+    let mut group = c.benchmark_group("line_label_metrics_cache");
+    let line_count = 4096usize;
+    let vertices_per_line = 24usize;
+    let mut style = VectorStyle::symbol([0.0, 0.0, 0.0, 1.0], [1.0, 1.0, 1.0, 1.0], 13.0);
+    style.symbol_text_field = Some("name".into());
+    style.symbol_placement = SymbolPlacement::Line;
+    style.symbol_spacing = 30.0;
+
+    for &unique_labels in &[64usize, line_count] {
+        let layer = VectorLayer::new(
+            "line-labels",
+            dense_named_lines(line_count, vertices_per_line, unique_labels),
+            style.clone(),
+        );
+        // Prime the cache and report observed hit-rate for repeated layout.
+        reset_line_label_metrics_cache_diagnostics();
+        let _ = layer.tessellate(CameraProjection::WebMercator, 1.0);
+        reset_line_label_metrics_cache_diagnostics();
+        for _ in 0..8 {
+            let _ = layer.tessellate(CameraProjection::WebMercator, 1.0);
+        }
+        let diag = line_label_metrics_cache_diagnostics();
+        let lookups = diag.hits + diag.misses;
+        let measured_hit_ratio = if lookups == 0 {
+            0.0
+        } else {
+            diag.hits as f64 / lookups as f64
+        };
+        eprintln!(
+            "[bench line_label_metrics_cache] lines={} unique_labels={} measured_cache_hits={} measured_cache_misses={} measured_cache_hit_ratio={:.3} cache_resident_entries={} cache_insertions={} cache_evictions={}",
+            line_count,
+            unique_labels,
+            diag.hits,
+            diag.misses,
+            measured_hit_ratio,
+            diag.resident_entries,
+            diag.inserts,
+            diag.evictions
+        );
+        group.throughput(Throughput::Elements(layer.feature_count() as u64));
+        group.bench_with_input(
+            BenchmarkId::from_parameter(format!("unique_labels_{unique_labels}")),
+            &layer,
+            |b, layer| {
+                b.iter(|| {
+                    layer.tessellate(black_box(CameraProjection::WebMercator), black_box(1.0))
+                })
+            },
+        );
+    }
+    group.finish();
+}
+
+fn build_streamed_query_state(per_tile_features: usize) -> MapState {
+    let mut circle = CircleStyleLayer::new("poi-circles", "streamed");
+    circle.source_layer = Some("poi".to_string());
+    let mut style_document = StyleDocument::new();
+    style_document
+        .add_source(
+            "streamed",
+            StyleSource::VectorTile(
+                VectorTileSource::streamed(move || {
+                    Box::new(BenchStreamedVectorTileSource::new(per_tile_features))
+                })
+                .with_selection(TileSelectionConfig {
+                    visible_tile_budget: 32,
+                    ..TileSelectionConfig::default()
+                }),
+            ),
+        )
+        .expect("bench style source should be valid");
+    style_document
+        .add_layer(StyleLayer::Circle(circle))
+        .expect("bench style layer should be valid");
+
+    let mut state = MapState::new();
+    state.set_viewport(1600, 900);
+    state.set_camera_target(GeoCoord::from_lat_lon(40.72, -73.98));
+    state.set_camera_distance(140_000.0);
+    state
+        .set_style(MapStyle::from_document(style_document))
+        .expect("bench style should be accepted");
+    for _ in 0..4 {
+        state.update();
+    }
+    state
+}
+
+fn bench_streamed_query_index_scaling(c: &mut Criterion) {
+    let mut group = c.benchmark_group("streamed_query_index_scaling");
+    let sparse_box = (760.0, 410.0, 840.0, 490.0);
+    let broad_box = (120.0, 120.0, 1480.0, 780.0);
+    for &per_tile_features in &[512usize, 2048] {
+        let mut state = build_streamed_query_state(per_tile_features);
+        let opts = QueryOptions {
+            layers: vec!["poi-circles".to_string()],
+            ..QueryOptions::new()
+        };
+        // Update once before the query-only benchmark so timing reflects query
+        // execution rather than streamed-payload assembly.
+        state.update();
+        let sparse_results = state.query_rendered_features_in_box(
+            sparse_box.0,
+            sparse_box.1,
+            sparse_box.2,
+            sparse_box.3,
+            opts.clone(),
+        );
+        let broad_results = state.query_rendered_features_in_box(
+            broad_box.0,
+            broad_box.1,
+            broad_box.2,
+            broad_box.3,
+            opts.clone(),
+        );
+        let total_visible = state.query_source_features("streamed", Some("poi")).len();
+        eprintln!(
+            "[bench streamed_query_index_scaling] total_visible_features={} sparse_query_results={} broad_query_results={} sparse_selectivity={:.3} broad_selectivity={:.3}",
+            total_visible,
+            sparse_results.len(),
+            broad_results.len(),
+            sparse_results.len() as f64 / total_visible.max(1) as f64,
+            broad_results.len() as f64 / total_visible.max(1) as f64
+        );
+        group.throughput(Throughput::Elements(total_visible as u64));
+        group.bench_with_input(
+            BenchmarkId::new("update_only", per_tile_features),
+            &per_tile_features,
+            |b, _| b.iter(|| state.update()),
+        );
+        group.bench_with_input(
+            BenchmarkId::new("query_only_sparse", per_tile_features),
+            &per_tile_features,
+            |b, _| {
+                b.iter(|| {
+                    black_box(state.query_rendered_features_in_box(
+                        sparse_box.0,
+                        sparse_box.1,
+                        sparse_box.2,
+                        sparse_box.3,
+                        opts.clone(),
+                    ))
+                })
+            },
+        );
+        group.bench_with_input(
+            BenchmarkId::new("query_only_broad", per_tile_features),
+            &per_tile_features,
+            |b, _| {
+                b.iter(|| {
+                    black_box(state.query_rendered_features_in_box(
+                        broad_box.0,
+                        broad_box.1,
+                        broad_box.2,
+                        broad_box.3,
+                        opts.clone(),
+                    ))
+                })
+            },
+        );
+    }
+    group.finish();
+}
+
 fn bench_symbol_placement(c: &mut Criterion) {
     let mut group = c.benchmark_group("symbol_placement");
     for &count in &[512usize, 2048, 10_000] {
@@ -636,6 +922,9 @@ criterion_group!(
     bench_flow_derived_max_speed,
     bench_mvt_decode,
     bench_vector_tessellation,
+    bench_geometry_validation,
+    bench_line_label_metrics_cache,
+    bench_streamed_query_index_scaling,
     bench_symbol_placement,
     bench_tile_selection,
     bench_engine_frame_preparation,

@@ -99,7 +99,7 @@ impl RustialWgpuExampleConfig {
             state.terrain_meshes().len(),
             state.hillshade_rasters().len(),
             state.vector_meshes().len(),
-            state.model_instances().len(),
+            state.model_draws().len(),
         );
     }
 }
@@ -151,7 +151,7 @@ impl WgpuExampleTracer {
             state.terrain_meshes().len(),
             state.hillshade_rasters().len(),
             state.vector_meshes().len(),
-            state.model_instances().len(),
+            state.model_draws().len(),
         );
     }
 }

@@ -253,7 +253,6 @@ fn render_to_buffer_produces_non_trivial_output() {
             &queue,
             &visible_tiles,
             state.vector_meshes(),
-            state.model_instances(),
         )
         .expect("render_to_buffer should succeed");
 
@@ -299,7 +298,6 @@ fn render_to_buffer_is_deterministic_across_frames() {
             &queue,
             &visible_tiles,
             state.vector_meshes(),
-            state.model_instances(),
         )
         .expect("frame 1 render failed");
 
@@ -310,7 +308,6 @@ fn render_to_buffer_is_deterministic_across_frames() {
             &queue,
             &visible_tiles,
             state.vector_meshes(),
-            state.model_instances(),
         )
         .expect("frame 2 render failed");
 
@@ -344,7 +341,6 @@ fn image_compare_utilities_work_end_to_end() {
             &queue,
             &visible_tiles,
             state.vector_meshes(),
-            state.model_instances(),
         )
         .expect("render failed");
 
@@ -386,7 +382,6 @@ fn grid_scalar_render_to_buffer_produces_non_trivial_output() {
             &queue,
             &visible_tiles,
             state.vector_meshes(),
-            state.model_instances(),
         )
         .expect("grid scalar render should succeed");
 
@@ -416,7 +411,6 @@ fn grid_scalar_value_update_changes_render_output() {
             &queue,
             &visible_tiles,
             initial_state.vector_meshes(),
-            initial_state.model_instances(),
         )
         .expect("initial grid scalar render should succeed");
     let updated = renderer
@@ -426,7 +420,6 @@ fn grid_scalar_value_update_changes_render_output() {
             &queue,
             &visible_tiles,
             updated_state.vector_meshes(),
-            updated_state.model_instances(),
         )
         .expect("updated grid scalar render should succeed");
 
@@ -456,7 +449,6 @@ fn grid_scalar_off_origin_render_to_buffer_produces_non_trivial_output() {
             &queue,
             &visible_tiles,
             state.vector_meshes(),
-            state.model_instances(),
         )
         .expect("off-origin grid scalar render should succeed");
 
@@ -481,7 +473,6 @@ fn point_cloud_render_to_buffer_produces_non_trivial_output() {
             &queue,
             &visible_tiles,
             state.vector_meshes(),
-            state.model_instances(),
         )
         .expect("point cloud render should succeed");
 
@@ -511,7 +502,6 @@ fn point_cloud_value_update_changes_render_output() {
             &queue,
             &visible_tiles,
             initial_state.vector_meshes(),
-            initial_state.model_instances(),
         )
         .expect("initial point cloud render should succeed");
     let updated = renderer
@@ -521,7 +511,6 @@ fn point_cloud_value_update_changes_render_output() {
             &queue,
             &visible_tiles,
             updated_state.vector_meshes(),
-            updated_state.model_instances(),
         )
         .expect("updated point cloud render should succeed");
 
@@ -551,7 +540,6 @@ fn point_cloud_off_origin_render_to_buffer_produces_non_trivial_output() {
             &queue,
             &visible_tiles,
             state.vector_meshes(),
-            state.model_instances(),
         )
         .expect("off-origin point cloud render should succeed");
 
@@ -626,7 +614,6 @@ fn grid_extrusion_render_to_buffer_produces_non_trivial_output() {
             &queue,
             &visible_tiles,
             state.vector_meshes(),
-            state.model_instances(),
         )
         .expect("grid extrusion render should succeed");
     assert_eq!(pixels.len(), (WIDTH * HEIGHT * 4) as usize);
@@ -652,7 +639,6 @@ fn grid_extrusion_value_update_changes_render_output() {
             &queue,
             &visible_tiles,
             initial_state.vector_meshes(),
-            initial_state.model_instances(),
         )
         .expect("initial extrusion render should succeed");
     let updated = renderer
@@ -662,7 +648,6 @@ fn grid_extrusion_value_update_changes_render_output() {
             &queue,
             &visible_tiles,
             updated_state.vector_meshes(),
-            updated_state.model_instances(),
         )
         .expect("updated extrusion render should succeed");
     let rmse = compute_rmse(&initial, &updated);
@@ -688,7 +673,6 @@ fn grid_extrusion_off_origin_render_to_buffer_produces_non_trivial_output() {
             &queue,
             &visible_tiles,
             state.vector_meshes(),
-            state.model_instances(),
         )
         .expect("off-origin extrusion render should succeed");
     assert_eq!(pixels.len(), (WIDTH * HEIGHT * 4) as usize);
@@ -773,7 +757,6 @@ fn column_render_to_buffer_produces_non_trivial_output() {
             &queue,
             &visible_tiles,
             state.vector_meshes(),
-            state.model_instances(),
         )
         .expect("column render should succeed");
     assert_eq!(pixels.len(), (WIDTH * HEIGHT * 4) as usize);
@@ -799,7 +782,6 @@ fn column_value_update_changes_render_output() {
             &queue,
             &visible_tiles,
             initial_state.vector_meshes(),
-            initial_state.model_instances(),
         )
         .expect("initial column render should succeed");
     let updated = renderer
@@ -809,7 +791,6 @@ fn column_value_update_changes_render_output() {
             &queue,
             &visible_tiles,
             updated_state.vector_meshes(),
-            updated_state.model_instances(),
         )
         .expect("updated column render should succeed");
     let rmse = compute_rmse(&initial, &updated);
@@ -835,7 +816,6 @@ fn column_off_origin_render_to_buffer_produces_non_trivial_output() {
             &queue,
             &visible_tiles,
             state.vector_meshes(),
-            state.model_instances(),
         )
         .expect("off-origin column render should succeed");
     assert_eq!(pixels.len(), (WIDTH * HEIGHT * 4) as usize);

@@ -15,14 +15,16 @@
 //! | Heatmap          | [`heatmap::VectorHeatmapMaterial`] | no | add |
 //! | FillExtrusion    | [`fill_extrusion::VectorFillExtrusionMaterial`] | yes | alpha |
 //! | Symbol           | [`symbol::VectorSymbolMaterial`] | no  | alpha |
+//! | Generic fallback | [`generic::VectorGenericMaterial`] | no | alpha |
 //!
-//! Generic layers remain on the shared `StandardMaterial` fallback in
-//! [`crate::systems::vector_sync`].
+//! Generic layers now use a dedicated material so per-vertex colours are
+//! rendered consistently with the engine mesh payload.
 
 pub mod circle;
 pub mod drape;
 pub mod fill;
 pub mod fill_extrusion;
+pub mod generic;
 pub mod heatmap;
 pub mod line;
 pub mod marker;
@@ -32,6 +34,7 @@ pub use circle::VectorCircleMaterial;
 pub use drape::DrapeMaterial;
 pub use fill::VectorFillMaterial;
 pub use fill_extrusion::VectorFillExtrusionMaterial;
+pub use generic::VectorGenericMaterial;
 pub use heatmap::VectorHeatmapMaterial;
 pub use line::VectorLineMaterial;
 pub use marker::MapMarkerMaterial;

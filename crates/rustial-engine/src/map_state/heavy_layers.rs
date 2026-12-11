@@ -421,10 +421,10 @@ impl MapState {
                 continue;
             }
             if let Some(model_layer) = layer.as_any().downcast_ref::<crate::layers::ModelLayer>() {
-                models.extend(model_layer.instances.iter().cloned());
+                models.extend(model_layer.placements.iter().cloned());
             }
         }
-        self.model_instances = Arc::new(models);
+        self.model_placements = Arc::new(models);
 
         // Visualization layers.
         self.collect_visualization_overlays();
@@ -445,8 +445,8 @@ impl MapState {
             self.vector_meshes = meshes;
         }
 
-        if let Some(instances) = self.pending_model_instances.take() {
-            self.model_instances = instances;
+        if let Some(placements) = self.pending_model_placements.take() {
+            self.model_placements = placements;
         }
     }
 

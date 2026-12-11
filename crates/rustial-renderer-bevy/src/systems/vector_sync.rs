@@ -56,20 +56,16 @@
 //!
 //! ## Vertex colours
 //!
-//! [`VectorMeshData`] carries per-vertex colours in linear RGBA.  When
-//! at least one colour is present, the material's `base_color` is set
-//! from the **first** vertex colour (uniform across the mesh).  The
-//! vector pipeline does not yet use `Mesh::ATTRIBUTE_COLOR` because
-//! Bevy's `StandardMaterial` does not blend per-vertex colour with the
-//! base texture by default.  A custom shader or `MaterialExtension`
-//! could be added in the future for full per-vertex colour support.
+//! [`VectorMeshData`] carries per-vertex colours in linear RGBA and all
+//! vector paths now bind shaders that consume `Mesh::ATTRIBUTE_COLOR`.
+//! This keeps Bevy output aligned with engine tessellation and avoids the
+//! old single-colour fallback behaviour on generic batches.
 //!
 //! ## Material
 //!
-//! Each entity uses an unlit [`StandardMaterial`] with
-//! [`AlphaMode::Blend`] so that semi-transparent vector fills render
-//! correctly.  The material is created at spawn time and is not
-//! updated on subsequent frames.
+//! Dedicated material types are used per render mode, including the
+//! generic fallback path (`VectorGenericMaterial`). Materials are created
+//! at spawn time and not mutated on subsequent frames.
 //!
 //! ## Scheduling
 //!
@@ -82,8 +78,8 @@ use crate::drape::DRAPE_RENDER_LAYER;
 use crate::materials::{
     circle::CircleUniforms, fill::FillUniforms, fill_extrusion::FillExtrusionUniforms,
     heatmap::HeatmapUniforms, line::LineUniforms, symbol::SymbolUniforms, DrapeMaterial,
-    VectorCircleMaterial, VectorFillExtrusionMaterial, VectorFillMaterial, VectorHeatmapMaterial,
-    VectorLineMaterial, VectorSymbolMaterial,
+    VectorCircleMaterial, VectorFillExtrusionMaterial, VectorFillMaterial, VectorGenericMaterial,
+    VectorHeatmapMaterial, VectorLineMaterial, VectorSymbolMaterial,
 };
 use crate::plugin::MapStateResource;
 use crate::systems::frame_change_detection::FrameChangeDetection;
@@ -186,7 +182,7 @@ pub fn sync_vectors(
     state: Res<MapStateResource>,
     mut existing: Query<(Entity, &VectorEntity, &mut Transform)>,
     mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut generic_materials: ResMut<Assets<VectorGenericMaterial>>,
     mut fill_materials: ResMut<Assets<VectorFillMaterial>>,
     mut line_materials: ResMut<Assets<VectorLineMaterial>>,
     mut circle_materials: ResMut<Assets<VectorCircleMaterial>>,
@@ -659,7 +655,7 @@ pub fn sync_vectors(
                         ))
                         .id()
                 } else {
-                    let material_handle = material_for_mode(vmesh, &mut materials);
+                    let material_handle = generic_materials.add(VectorGenericMaterial {});
                     commands
                         .spawn((
                             Mesh3d(mesh_handle),
@@ -689,32 +685,6 @@ pub fn sync_vectors(
         log::trace!("vector_sync: spawned {spawned} new batch(es)");
     }
     sync_state.last_origin = quantise_origin(camera_origin);
-}
-
-// ---------------------------------------------------------------------------
-// Mode-specific material factory
-// ---------------------------------------------------------------------------
-
-/// Create a Bevy [`StandardMaterial`] tuned for the given
-/// [`VectorRenderMode`].
-///
-/// | Mode            | Lighting | Blend       | Notes |
-/// |-----------------|----------|-------------|-------|
-/// | Generic         | unlit    | alpha blend | flat 2-D geometry |
-fn material_for_mode(
-    vmesh: &VectorMeshData,
-    materials: &mut Assets<StandardMaterial>,
-) -> Handle<StandardMaterial> {
-    let _ = vmesh;
-    materials.add(StandardMaterial {
-        base_color: Color::WHITE,
-        alpha_mode: AlphaMode::Blend,
-        double_sided: true,
-        depth_bias: 1000.0,
-        perceptual_roughness: 0.95,
-        unlit: true,
-        ..Default::default()
-    })
 }
 
 fn compute_vertex_normals(positions: &[[f32; 3]], indices: &[u32]) -> Vec<[f32; 3]> {

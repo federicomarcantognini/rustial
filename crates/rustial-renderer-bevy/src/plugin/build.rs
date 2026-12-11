@@ -30,7 +30,7 @@ use crate::systems::image_overlay_sync::{sync_image_overlays, ImageOverlaySyncSt
 use crate::systems::light_sync;
 use crate::systems::map_input;
 use crate::systems::marker_sync::{sync_markers, CachedMarkerAssets, MarkerSyncState};
-use crate::systems::model_sync::{sync_models, CachedModelAssets, ModelSyncState};
+use crate::systems::model_sync::{finalize_model_transforms, sync_models, CachedModelAssets};
 use crate::systems::performance::{
     begin_post_update_stage_timing, begin_update_stage_timing, end_post_update_stage_timing,
     end_update_stage_timing, report_performance_trace, update_map_state_timed,
@@ -87,6 +87,7 @@ pub(crate) fn register(app: &mut App) {
         app.add_plugins(MaterialPlugin::<GridScalarMaterial>::default());
         app.add_plugins(MaterialPlugin::<crate::materials::VectorFillMaterial>::default());
         app.add_plugins(MaterialPlugin::<crate::materials::VectorLineMaterial>::default());
+        app.add_plugins(MaterialPlugin::<crate::materials::VectorGenericMaterial>::default());
         app.add_plugins(MaterialPlugin::<crate::materials::VectorCircleMaterial>::default());
         app.add_plugins(MaterialPlugin::<crate::materials::VectorHeatmapMaterial>::default());
         app.add_plugins(MaterialPlugin::<
@@ -141,6 +142,7 @@ pub(crate) fn register(app: &mut App) {
         app.init_resource::<Assets<GridScalarMaterial>>();
         app.init_resource::<Assets<crate::materials::VectorFillMaterial>>();
         app.init_resource::<Assets<crate::materials::VectorLineMaterial>>();
+        app.init_resource::<Assets<crate::materials::VectorGenericMaterial>>();
         app.init_resource::<Assets<crate::materials::VectorCircleMaterial>>();
         app.init_resource::<Assets<crate::materials::VectorHeatmapMaterial>>();
         app.init_resource::<Assets<crate::materials::VectorFillExtrusionMaterial>>();
@@ -220,7 +222,6 @@ pub(crate) fn register(app: &mut App) {
         .init_resource::<MarkerSyncState>()
         .init_resource::<AgentSyncState>()
         .init_resource::<HaloSyncState>()
-        .init_resource::<ModelSyncState>()
         .init_resource::<FogDirtyState>()
         .init_resource::<VectorSyncState>()
         .init_resource::<ImageOverlaySyncState>()
@@ -373,6 +374,10 @@ pub(crate) fn register(app: &mut App) {
         .add_systems(Update, sync_agents.in_set(PainterSet::OpaqueScene))
         .add_systems(Update, sync_halos.in_set(PainterSet::OpaqueScene))
         .add_systems(Update, sync_models.in_set(PainterSet::OpaqueScene))
+        .add_systems(
+            PostUpdate,
+            finalize_model_transforms.after(TransformSystems::Propagate),
+        )
         .add_systems(Update, sync_image_overlays.in_set(PainterSet::OpaqueScene))
         .add_systems(Update, sync_geo_entities.in_set(PainterSet::OpaqueScene))
         .add_systems(

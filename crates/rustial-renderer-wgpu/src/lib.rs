@@ -14,4 +14,4 @@ mod renderer;
 
 pub use gpu::terrain_buffers::TerrainInteractionBuffers;
 pub use gpu::tile_atlas::AtlasDiagnostics;
-pub use renderer::{RenderParams, VisualizationPerfStats, WgpuMapRenderer};
+pub use renderer::{ModelCacheDiagnostics, RenderParams, VisualizationPerfStats, WgpuMapRenderer};

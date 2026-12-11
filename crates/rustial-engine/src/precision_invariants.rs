@@ -136,7 +136,7 @@
 //! | `tile_bounds_world` + UV mapping | Tile quad vertices |
 //! | `ElevationGrid` | Terrain GPU texture (R32Float) |
 //! | `VectorMeshData` positions | Vector vertex buffers |
-//! | `ModelInstance` position + altitude | Model transform buffers |
+//! | `ModelPlacement` position + altitude | Prepared model transforms |
 //!
 //! Because both renderers apply camera-relative subtraction in f64
 //! before the f32 cast, the precision guarantees are identical.
@@ -279,7 +279,7 @@
 //! | `tile_bounds_world` + UV mapping | Tile quad vertices |
 //! | `ElevationGrid` | Terrain GPU texture (R32Float) |
 //! | `VectorMeshData` positions | Vector vertex buffers |
-//! | `ModelInstance` position + altitude | Model transform buffers |
+//! | `ModelPlacement` position + altitude | Prepared model transforms |
 //!
 //! Because both renderers apply camera-relative subtraction in f64
 //! before the f32 cast, the precision guarantees are identical.
@@ -422,7 +422,7 @@
 //! | `tile_bounds_world` + UV mapping | Tile quad vertices |
 //! | `ElevationGrid` | Terrain GPU texture (R32Float) |
 //! | `VectorMeshData` positions | Vector vertex buffers |
-//! | `ModelInstance` position + altitude | Model transform buffers |
+//! | `ModelPlacement` position + altitude | Prepared model transforms |
 //!
 //! Because both renderers apply camera-relative subtraction in f64
 //! before the f32 cast, the precision guarantees are identical.

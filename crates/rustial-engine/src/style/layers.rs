@@ -1034,7 +1034,7 @@ fn evaluate_model_layer(
     let mut runtime = ModelLayer::new(layer.meta.name.clone())
         .with_query_metadata(Some(layer.meta.id.clone()), Some(layer.source.clone()));
     apply_shared_meta(&mut runtime, &layer.meta, ctx);
-    runtime.instances.extend(model.instances.iter().cloned());
+    runtime.placements.extend(model.placements.iter().cloned());
     Ok(Box::new(runtime))
 }
 
@@ -1289,8 +1289,8 @@ fn apply_model_to_runtime(
         .expect("style/runtime layer mismatch: expected ModelLayer");
     apply_shared_meta(runtime, &layer.meta, ctx);
     runtime.set_query_metadata(Some(layer.meta.id.clone()), Some(layer.source.clone()));
-    runtime.instances.clear();
-    runtime.instances.extend(model.instances.iter().cloned());
+    runtime.placements.clear();
+    runtime.placements.extend(model.placements.iter().cloned());
     Ok(())
 }
 

@@ -1669,10 +1669,16 @@ impl MapState {
         &self.vector_meshes
     }
 
-    /// 3D model instances from the last update.
+    /// 3D model placements from the last update.
     #[inline]
-    pub fn model_instances(&self) -> &[ModelInstance] {
-        &self.model_instances
+    pub fn model_placements(&self) -> &[ModelPlacement] {
+        &self.model_placements
+    }
+
+    /// Prepared camera-relative model primitive draws from the last update.
+    #[inline]
+    pub fn model_draws(&self) -> &[PreparedModelDraw] {
+        &self.prepared_model_draws
     }
 
     /// Placed symbols from the last update.
@@ -1923,11 +1929,11 @@ impl MapState {
         self.vector_meshes = meshes;
     }
 
-    /// Override the model instances for this frame (useful for testing).
-    pub fn set_model_instances(&mut self, instances: Vec<ModelInstance>) {
-        let instances = Arc::new(instances);
-        self.pending_model_instances = Some(instances.clone());
-        self.model_instances = instances;
+    /// Override the model placements for this frame (useful for testing).
+    pub fn set_model_placements(&mut self, placements: Vec<ModelPlacement>) {
+        let placements = Arc::new(placements);
+        self.pending_model_placements = Some(placements.clone());
+        self.model_placements = placements;
     }
 
     /// Override the placed symbols for this frame (useful for testing).

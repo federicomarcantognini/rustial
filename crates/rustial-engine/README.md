@@ -8,7 +8,7 @@ all renderer backends.
 
 See the workspace README for project-level usage and release notes.
 
-## Bounds fitting and model loading
+## Bounds fitting
 
 `MapState::try_fit_bounds` fits Web Mercator and equirectangular bounds using
 the camera's actual perspective or orthographic frustum. It accounts for the
@@ -20,12 +20,27 @@ padding, a required ground intersection outside the camera frustum, a zero-area
 `Cover`, and experimental nonplanar projections return an error without changing
 the camera.
 
-The optional `gltf` loader resolves material textures through the validated
-document's image IDs. It does not force the dependency's `allow_empty_texture`
-feature, which changes `Texture::source()` incompatibly with Bevy's glTF loader.
-The loader also handles missing image IDs when a consumer enables that feature.
-Material tests run both with and without it; no feature-dependent API adapter
-is needed.
+## Model import and processing
+
+`import_model` is the format boundary for in-memory glTF, GLB, and OBJ data.
+Referenced buffers, MTL files, and images are supplied through
+`ModelResources`; absent resources are errors rather than silently omitted.
+IFC is explicitly reported as unsupported at this boundary.
+
+Imports produce a clone-cheap, immutable `ModelAsset` containing every scene,
+node, geometry primitive, PBR material, and decoded RGBA8 image. `ModelPlacement`
+separates geographic placement from source geometry. Processing preserves the
+full source hierarchy in f64, resolves terrain altitude, converts to the active
+map projection, then subtracts the camera origin before producing
+`PreparedModelDraw` f32 transforms. A prepared draw is emitted for every
+primitive referenced by the selected scene.
+
+The `gltf` feature supports static triangle primitives, PBR materials, textures,
+multiple meshes and primitives, hierarchy transforms, and Y-up-to-Z-up source
+conversion. Compression, quantization, skinning, morph targets, and unsupported
+geometry extensions are rejected. The `obj` feature preserves all OBJ models and
+groups, resolves MTL libraries and textures from `ModelResources`, and
+triangulates geometry for rendering.
 
 The optional `geopackage` importer uses `rusqlite` 0.41 with bundled SQLite
 3.54 or newer. A runtime-version regression test prevents reintroducing the

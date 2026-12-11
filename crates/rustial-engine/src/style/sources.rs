@@ -4,7 +4,7 @@ use super::weather::FlowField;
 use crate::cluster::{ClusterOptions, PointCluster};
 use crate::geometry::FeatureCollection;
 use crate::layers::FrameProviderFactory;
-use crate::models::ModelInstance;
+use crate::models::ModelPlacement;
 use crate::terrain::{ElevationSource, TerrainConfig};
 use crate::tile_manager::TileSelectionConfig;
 use crate::tile_source::TileSource;
@@ -573,13 +573,13 @@ impl fmt::Debug for CanvasSource {
 /// In-memory model source.
 #[derive(Debug, Clone, Default)]
 pub struct ModelSource {
-    /// Model instances exposed by the source.
-    pub instances: Vec<ModelInstance>,
+    /// Model placements exposed by the source.
+    pub placements: Vec<ModelPlacement>,
 }
 
 impl ModelSource {
     /// Create a new in-memory model source.
-    pub fn new(instances: Vec<ModelInstance>) -> Self {
-        Self { instances }
+    pub fn new(placements: Vec<ModelPlacement>) -> Self {
+        Self { placements }
     }
 }

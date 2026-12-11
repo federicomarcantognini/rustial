@@ -163,6 +163,19 @@ pub mod terrain {
     };
 }
 
+/// Immutable model assets, import resources, placements, and prepared draws.
+pub mod models {
+    pub use rustial_engine::{
+        import_model, load_gltf_asset, load_obj_asset, model_placement_horizontal_radius,
+        prepare_model_draws, process_model_scene, validate_model_placement, AlphaMode,
+        AltitudeMode, ModelAsset, ModelBounds, ModelFormat, ModelGeometry, ModelGeometryId,
+        ModelImage, ModelImageId, ModelImportError, ModelLoadError, ModelMaterialId, ModelNode,
+        ModelNodeId, ModelPlacement, ModelPrimitive, ModelProcessError, ModelResources, ModelScene,
+        ModelSceneId, ModelTexture, ModelValidationError, PbrMaterial, PreparedModelDraw,
+        ProcessedModelPrimitive,
+    };
+}
+
 /// Scientific visualization overlays (grids, agents, markers, …).
 pub mod visualization {
     pub use rustial_engine::{
@@ -170,9 +183,8 @@ pub mod visualization {
         ColorStop, ColumnInstance, ColumnInstanceSet, ExtrusionParams, GeoGrid, GridExtrusionLayer,
         GridScalarLayer, HaloInstance, HaloInstanceSet, HaloLayer, InstancedColumnLayer,
         LabeledStop, LegendSpec, MapMarkerInstance, MapMarkerInstanceSet, MapMarkerLayer,
-        MarkerAlignment, MarkerGlyph, MarkerSizeMode, ModelInstance, ModelMesh, NormalizationMode,
-        OverlayDepthPolicy, PointCloudLayer, PointInstance, PointInstanceSet, ScalarField2D,
-        VisualizationOverlay,
+        MarkerAlignment, MarkerGlyph, MarkerSizeMode, NormalizationMode, OverlayDepthPolicy,
+        PointCloudLayer, PointInstance, PointInstanceSet, ScalarField2D, VisualizationOverlay,
     };
 }
 
@@ -250,6 +262,7 @@ pub mod prelude {
         layers::{Layer, LayerStack, VectorLayer, VectorStyle},
         map::MapState,
         math::{geodesic_distance, GeoCoord, TileId, WebMercator},
+        models::{ModelAsset, ModelPlacement, ModelResources, PreparedModelDraw},
         picking::{
             EventEmitter, FeatureState, FeatureStateId, InteractionEvent, InteractionEventKind,
             ListenerId, PickOptions, PickQuery, QueriedFeature, QueryOptions,
@@ -301,6 +314,9 @@ pub use math::{
     geodesic_destination, geodesic_distance, tile_bounds_world, ElevationGrid, Ellipsoid, Frustum,
     GeoBounds, GeoCoord, Projection, TileCoord, TileId, WebMercator, WorldBounds, WorldCoord,
     EARTH_RADIUS_M, MAX_ZOOM,
+};
+pub use models::{
+    import_model, ModelAsset, ModelFormat, ModelPlacement, ModelResources, PreparedModelDraw,
 };
 pub use picking::{
     EventEmitter, FeatureState, FeatureStateId, HitCategory, InteractionConfig, InteractionEvent,

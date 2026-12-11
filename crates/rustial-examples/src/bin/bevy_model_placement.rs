@@ -1,43 +1,42 @@
-//! Place a 3D model on the map.
+//! Import, validate, place, and prepare a 3D model for rendering.
 //!
-//! Run with: `cargo run -p rustial-examples --bin model_placement`
+//! Run with:
+//! `cargo run -p rustial-examples --bin bevy_model_placement --features bevy-examples -- path\building.glb`
+//!
+//! The importer is renderer-independent. The resulting prepared draws are the
+//! same records consumed by Rustial's WGPU and Bevy model renderers.
+
+use rustial::models::{import_model, ModelFormat, ModelPlacement, ModelResources};
+use rustial::{GeoCoord, MapState};
+use std::path::Path;
 
 fn main() {
-    println!("rustial model placement example");
-    println!();
+    let path = std::env::args_os().nth(1).expect("model path is required");
+    let path = Path::new(&path);
+    let extension = path
+        .extension()
+        .and_then(|value| value.to_str())
+        .unwrap_or_default();
+    let format = ModelFormat::from_extension(extension).expect("supported model extension");
+    let bytes = std::fs::read(path).expect("model file should be readable");
 
-    // Sketch of the API:
-    //
-    // ```rust
-    // use rustial::{
-    //     MapBuilder, ModelInstance, ModelMesh, ModelLayer,
-    //     AltitudeMode, GeoCoord, LayerStack,
-    // };
-    //
-    // let mesh = ModelMesh {
-    //     positions: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
-    //     normals: vec![[0.0, 0.0, 1.0]; 3],
-    //     uvs: vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]],
-    //     indices: vec![0, 1, 2],
-    // };
-    //
-    // let mut instance = ModelInstance::new(
-    //     GeoCoord::from_lat_lon(48.8566, 2.3522), // Paris
-    //     mesh,
-    // );
-    // instance.altitude_mode = AltitudeMode::ClampToGround;
-    // instance.scale = 100.0;
-    //
-    // let mut model_layer = ModelLayer::new("models");
-    // model_layer.add(instance);
-    //
-    // let mut layers = LayerStack::new();
-    // layers.push(Box::new(model_layer));
-    //
-    // let state = MapBuilder::new()
-    //     .center(48.8566, 2.3522)
-    //     .zoom(14)
-    //     .layers(layers)
-    //     .build();
-    // ```
+    // External glTF buffers/images and OBJ MTL resources are supplied through
+    // ModelResources. This example intentionally uses self-contained inputs.
+    let asset = import_model(format, &bytes, &ModelResources::new())
+        .expect("model should import and validate");
+    let position = GeoCoord::from_lat_lon(48.8566, 2.3522);
+    let mut placement = ModelPlacement::new(asset, position);
+    placement.scale = 1.0;
+
+    let mut state = MapState::new();
+    state.jump_to(position, 1_000.0, Some(0.7), None);
+    state.set_model_placements(vec![placement]);
+    state.update();
+
+    println!(
+        "prepared {} model draws at ({}, {})",
+        state.model_draws().len(),
+        position.lat,
+        position.lon
+    );
 }

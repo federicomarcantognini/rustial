@@ -236,7 +236,6 @@ impl ApplicationHandler for App {
                         color_view: &view,
                         visible_tiles: self.state.visible_tiles(),
                         vector_meshes: self.state.vector_meshes(),
-                        model_instances: self.state.model_instances(),
                         clear_color: self.state.computed_fog().clear_color,
                     });
 

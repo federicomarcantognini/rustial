@@ -12,7 +12,7 @@
 //! | [`MapStateResource`] | Wraps the engine [`MapState`]; read by every sync system. |
 //! | [`RustialBevyConfig`] | Initial center / zoom / viewport and debug options; consumed once by `setup_from_config`. |
 //! | `TileFetchConfig` | (http-tiles) built-in HTTP tile-source configuration. |
-//! | `ModelInstanceCache` | in-memory model instance cache. |
+//! | [`CachedModelAssets`](crate::systems::model_sync::CachedModelAssets) | exact immutable model asset cache. |
 //!
 //! ## System schedule
 //!

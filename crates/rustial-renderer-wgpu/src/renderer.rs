@@ -38,7 +38,7 @@
 //! | Tile batch buffers | Cached | Invalidated when visible set or camera origin changes |
 //! | Vector batch buffers | Cached | Invalidated when mesh data or camera origin changes |
 //! | Terrain batch buffers | Per-frame | CPU-displaced projection paths |
-//! | Model mesh buffers | Cached | Keyed by `ModelMeshKey` fingerprint |
+//! | Model primitives   | Cached | Keyed by asset/geometry/primitive identity |
 //! | Model transform buffers | Cached | Invalidated when instance set or camera origin changes |
 //! | Shared terrain grid meshes | Cached | One per resolution, reused across all tiles |
 //! | Elevation textures | Cached | Per-tile R32Float, invalidated on generation change |
@@ -52,7 +52,7 @@
 //!   1. Upload view-proj uniform
 //!   2. Upload new tile textures into the atlas
 //!   3. Mark visible tiles + terrain tiles as used
-//!   4. Cache model mesh GPU buffers (avoids re-upload)
+//!   4. Cache prepared model primitive, material, image, and transform resources
 //!   5. Build batched geometry (tiles, terrain, vectors)
 //!   6. Begin render pass (clear colour + depth)
 //!      a. Draw terrain batches  -- OR --  flat tile batches
@@ -99,7 +99,9 @@ use crate::pipeline::hillshade_pipeline::HillshadePipeline;
 use crate::pipeline::image_overlay_pipeline::ImageOverlayPipeline;
 use crate::pipeline::line_pattern_pipeline::LinePatternPipeline;
 use crate::pipeline::line_pipeline::LinePipeline;
-use crate::pipeline::model_pipeline::{MaterialFlags, MaterialUniform, ModelPipeline};
+use crate::pipeline::model_pipeline::{
+    MaterialFlags, MaterialUniform, ModelPipeline, ModelTransformUniform,
+};
 use crate::pipeline::precipitation_pipeline::{
     generate_particle_indices, generate_particle_vertices, PrecipitationPipeline,
     PrecipitationUniform, MAX_PARTICLES,
@@ -114,14 +116,15 @@ use crate::pipeline::terrain_pipeline::TerrainPipeline;
 use crate::pipeline::tile_pipeline::TilePipeline;
 use crate::pipeline::uniforms::ViewProjUniform;
 use crate::pipeline::vector_pipeline::VectorPipeline;
-use glam::{DVec3, Mat4};
+use glam::{DVec3, Mat3, Mat4};
 use rustial_engine as rustial_math;
 use rustial_engine::TileId;
 use rustial_engine::{
     materialize_terrain_mesh, AlphaMode, CameraProjection, DecodedImage, HaloInstance,
     HaloInstanceSet, LayerId, MapMarkerInstance, MapMarkerInstanceSet, MapState, MarkerAlignment,
-    MarkerGlyph, MarkerSizeMode, ModelInstance, OverlayDepthPolicy, PbrMaterial, TerrainMeshData,
-    TextureImage, TileData, VectorMeshData, VectorRenderMode, VisibleTile, VisualizationOverlay,
+    MarkerGlyph, MarkerSizeMode, ModelAsset, ModelGeometryId, ModelImage, ModelImageId,
+    ModelMaterialId, ModelPrimitive, OverlayDepthPolicy, PbrMaterial, PreparedModelDraw,
+    TerrainMeshData, TileData, VectorMeshData, VectorRenderMode, VisibleTile, VisualizationOverlay,
 };
 use std::collections::hash_map::DefaultHasher;
 use std::collections::BTreeSet;
@@ -190,7 +193,7 @@ struct CachedGridScalarOverlay {
     grid_fingerprint: u64,
     terrain_fingerprint: u64,
     projection: rustial_engine::CameraProjection,
-    origin_key: [i64; 3],
+    origin_key: SceneOriginKey,
 }
 
 struct CachedGridExtrusionOverlay {
@@ -200,7 +203,7 @@ struct CachedGridExtrusionOverlay {
     vertex_count: usize,
     generation: u64,
     value_generation: u64,
-    origin_key: [i64; 3],
+    origin_key: SceneOriginKey,
     grid_fingerprint: u64,
     params_fingerprint: u64,
     ramp_fingerprint: u64,
@@ -211,7 +214,7 @@ struct CachedColumnOverlay {
     instance_buffer: wgpu::Buffer,
     instance_count: u32,
     generation: u64,
-    origin_key: [i64; 3],
+    origin_key: SceneOriginKey,
     columns_fingerprint: u64,
     ramp_fingerprint: u64,
     instance_data: Vec<ColumnInstanceData>,
@@ -221,7 +224,7 @@ struct CachedPointCloudOverlay {
     instance_buffer: wgpu::Buffer,
     instance_count: u32,
     generation: u64,
-    origin_key: [i64; 3],
+    origin_key: SceneOriginKey,
     points_fingerprint: u64,
     ramp_fingerprint: u64,
     instance_data: Vec<ColumnInstanceData>,
@@ -340,7 +343,7 @@ struct CachedHaloOverlay {
     depth_bias: Option<CachedHaloBucket>,
     always_on_top: Option<CachedHaloBucket>,
     generation: u64,
-    origin_key: [i64; 3],
+    origin_key: SceneOriginKey,
     halos_fingerprint: u64,
     camera_fingerprint: u64,
     terrain_fingerprint: u64,
@@ -369,7 +372,7 @@ struct CachedMarkerOverlay {
     depth_bias_blend: Option<CachedMarkerGeometry>,
     always_on_top: Option<CachedMarkerGeometry>,
     generation: u64,
-    origin_key: [i64; 3],
+    origin_key: SceneOriginKey,
     markers_fingerprint: u64,
     camera_fingerprint: u64,
     terrain_fingerprint: u64,
@@ -423,6 +426,35 @@ pub struct VisualizationPerfStats {
     pub marker_rebuilds: u32,
     /// Number of halo overlay cache rebuilds.
     pub halo_rebuilds: u32,
+}
+
+/// Snapshot of model GPU-cache usage and eviction activity.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ModelCacheDiagnostics {
+    /// Total estimated GPU bytes held by cached model geometry buffers.
+    pub geometry_bytes: usize,
+    /// Total estimated GPU bytes held by cached model material resources.
+    pub material_bytes: usize,
+    /// Total estimated GPU bytes held by cached model images.
+    pub image_bytes: usize,
+    /// Maximum allowed geometry cache bytes before LRU eviction.
+    pub geometry_budget_bytes: usize,
+    /// Maximum allowed material cache bytes before LRU eviction.
+    pub material_budget_bytes: usize,
+    /// Maximum allowed image cache bytes before LRU eviction.
+    pub image_budget_bytes: usize,
+    /// Number of geometry cache entries currently retained.
+    pub geometry_entries: usize,
+    /// Number of material cache entries currently retained.
+    pub material_entries: usize,
+    /// Number of image cache entries currently retained.
+    pub image_entries: usize,
+    /// Number of geometry entries evicted during the most recent frame.
+    pub geometry_evictions_last_frame: u32,
+    /// Number of material entries evicted during the most recent frame.
+    pub material_evictions_last_frame: u32,
+    /// Number of image entries evicted during the most recent frame.
+    pub image_evictions_last_frame: u32,
 }
 
 #[repr(C)]
@@ -686,7 +718,7 @@ struct CachedTerrainTileBind {
     _uniform_buffer: wgpu::Buffer,
     bind_group: wgpu::BindGroup,
     /// Quantised scene origin used when this entry was created.
-    origin_key: [i64; 3],
+    origin_key: SceneOriginKey,
     /// Elevation data generation when this entry was created.
     generation: u64,
 }
@@ -770,6 +802,15 @@ impl TerrainDataDirtyState {
     }
 }
 
+/// Exact scene-origin identity used by cache entries that bake
+/// camera-relative geometry or uniforms. Float drift is represented by
+/// separate DVec3 values, so cache reuse requires the exact f64 bits.
+type SceneOriginKey = [u64; 3];
+
+fn exact_scene_origin_key(origin: DVec3) -> SceneOriginKey {
+    [origin.x.to_bits(), origin.y.to_bits(), origin.z.to_bits()]
+}
+
 #[allow(clippy::single_range_in_vec_init)]
 fn diff_column_instance_ranges(
     old: &[ColumnInstanceData],
@@ -815,8 +856,8 @@ struct TileBatchCacheKey {
     /// a retained batch to freeze an in-progress fade transition until some
     /// unrelated input invalidated the cache.
     tiles: Vec<(TileId, TileId, u32)>,
-    /// Camera origin quantised to avoid float drift invalidation.
-    origin: [i64; 3],
+    /// Exact f64 origin bits used to build camera-relative geometry.
+    origin: SceneOriginKey,
     /// Active projection.
     projection: rustial_engine::CameraProjection,
 }
@@ -831,11 +872,7 @@ impl TileBatchCacheKey {
             .iter()
             .map(|vt| (vt.target, vt.actual, vt.fade_opacity.to_bits()))
             .collect();
-        let origin = [
-            (camera_origin.x * 100.0) as i64,
-            (camera_origin.y * 100.0) as i64,
-            (camera_origin.z * 100.0) as i64,
-        ];
+        let origin = exact_scene_origin_key(camera_origin);
         Self {
             tiles,
             origin,
@@ -848,97 +885,27 @@ impl TileBatchCacheKey {
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct VectorBatchCacheKey {
     layers: Vec<u64>,
-    /// Camera origin quantised to avoid float drift invalidation.
-    origin: [i64; 3],
+    /// Exact f64 origin bits used to build camera-relative geometry.
+    origin: SceneOriginKey,
 }
 
 impl VectorBatchCacheKey {
-    fn new(vector_meshes: &[VectorMeshData], camera_origin: DVec3) -> Self {
-        let layers = vector_meshes.iter().map(vector_mesh_fingerprint).collect();
-        let origin = [
-            (camera_origin.x * 100.0) as i64,
-            (camera_origin.y * 100.0) as i64,
-            (camera_origin.z * 100.0) as i64,
-        ];
+    fn new(layers: Vec<u64>, camera_origin: DVec3) -> Self {
+        let origin = exact_scene_origin_key(camera_origin);
         Self { layers, origin }
     }
 }
 
-fn vector_mesh_fingerprint(mesh: &VectorMeshData) -> u64 {
+fn vector_mesh_fingerprint(mesh: &VectorMeshData, content_fingerprint: u64) -> u64 {
     let mut hasher = DefaultHasher::new();
+    // Keep mesh metadata stable but fold the live content fingerprint into
+    // the final cache identity so externally mutated mesh payloads cannot
+    // silently reuse an earlier GPU batch.
     mesh.layer_name.hash(&mut hasher);
     mesh.data_generation.hash(&mut hasher);
     mesh.batch_index.hash(&mut hasher);
-    vector_render_mode_tag(mesh.render_mode).hash(&mut hasher);
-    hash_f64_vec3_slice(&mesh.positions, &mut hasher);
-    hash_f32_array_slice(&mesh.colors, &mut hasher);
-    hash_f32_array_slice(&mesh.normals, &mut hasher);
-    mesh.indices.hash(&mut hasher);
-    hash_f32_slice(&mesh.line_distances, &mut hasher);
-    hash_f32_array_slice(&mesh.line_normals, &mut hasher);
-    hash_f32_slice(&mesh.line_cap_joins, &mut hasher);
-    mesh.line_params.map(f32::to_bits).hash(&mut hasher);
-    mesh.circle_instances.len().hash(&mut hasher);
-    for circle in &mesh.circle_instances {
-        circle.center.map(f64::to_bits).hash(&mut hasher);
-        circle.radius.to_bits().hash(&mut hasher);
-        circle.color.map(f32::to_bits).hash(&mut hasher);
-        circle.stroke_color.map(f32::to_bits).hash(&mut hasher);
-        circle.stroke_width.to_bits().hash(&mut hasher);
-        circle.blur.to_bits().hash(&mut hasher);
-    }
-    hash_f64_array4_slice(&mesh.heatmap_points, &mut hasher);
-    mesh.heatmap_intensity.to_bits().hash(&mut hasher);
-    mesh.fill_translate.map(f32::to_bits).hash(&mut hasher);
-    mesh.fill_opacity.to_bits().hash(&mut hasher);
-    mesh.fill_antialias.hash(&mut hasher);
-    mesh.fill_outline_color.map(f32::to_bits).hash(&mut hasher);
-    hash_pattern_image(mesh.fill_pattern.as_deref(), &mut hasher);
-    hash_f32_array_slice(&mesh.fill_pattern_uvs, &mut hasher);
-    hash_pattern_image(mesh.line_pattern.as_deref(), &mut hasher);
-    hash_f32_array_slice(&mesh.line_pattern_uvs, &mut hasher);
+    content_fingerprint.hash(&mut hasher);
     hasher.finish()
-}
-
-fn hash_pattern_image(image: Option<&rustial_engine::PatternImage>, hasher: &mut DefaultHasher) {
-    if let Some(image) = image {
-        true.hash(hasher);
-        image.width.hash(hasher);
-        image.height.hash(hasher);
-        image.data.hash(hasher);
-    } else {
-        false.hash(hasher);
-    }
-}
-
-fn hash_f32_array_slice<const N: usize>(values: &[[f32; N]], hasher: &mut DefaultHasher) {
-    values.len().hash(hasher);
-    for item in values {
-        for value in item {
-            value.to_bits().hash(hasher);
-        }
-    }
-}
-
-fn hash_f64_array4_slice(values: &[[f64; 4]], hasher: &mut DefaultHasher) {
-    values.len().hash(hasher);
-    for item in values {
-        for value in item {
-            value.to_bits().hash(hasher);
-        }
-    }
-}
-
-fn vector_render_mode_tag(mode: VectorRenderMode) -> u8 {
-    match mode {
-        VectorRenderMode::Generic => 0,
-        VectorRenderMode::Line => 1,
-        VectorRenderMode::Fill => 2,
-        VectorRenderMode::Circle => 3,
-        VectorRenderMode::Heatmap => 4,
-        VectorRenderMode::FillExtrusion => 5,
-        VectorRenderMode::Symbol => 6,
-    }
 }
 
 fn hash_f32_slice(values: &[f32], hasher: &mut DefaultHasher) {
@@ -963,10 +930,18 @@ fn hash_f64_vec3_slice(values: &[[f64; 3]], hasher: &mut DefaultHasher) {
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct SymbolAtlasCacheKey {
     glyphs: Vec<(String, char)>,
+    /// Revision of the active glyph provider when this atlas key was built.
+    ///
+    /// This prevents atlas reuse across provider swaps that may change glyph
+    /// metrics/bitmaps for the same (font, codepoint) set.
+    provider_revision: SymbolProviderRevision,
 }
 
 impl SymbolAtlasCacheKey {
-    fn new(symbols: &[rustial_engine::symbols::PlacedSymbol]) -> Self {
+    fn new(
+        symbols: &[rustial_engine::symbols::PlacedSymbol],
+        provider_revision: SymbolProviderRevision,
+    ) -> Self {
         let mut glyphs = BTreeSet::new();
         for symbol in symbols {
             if !symbol.visible || symbol.opacity <= 0.0 {
@@ -984,12 +959,14 @@ impl SymbolAtlasCacheKey {
         }
         Self {
             glyphs: glyphs.into_iter().collect(),
+            provider_revision,
         }
     }
 
     fn fingerprint(&self) -> u64 {
         let mut hasher = DefaultHasher::new();
         self.glyphs.hash(&mut hasher);
+        self.provider_revision.hash(&mut hasher);
         hasher.finish()
     }
 }
@@ -1001,8 +978,9 @@ impl SymbolAtlasCacheKey {
 struct SymbolBatchCacheKey {
     symbols_fingerprint: u64,
     atlas_fingerprint: u64,
-    origin: [i64; 3],
+    origin: SceneOriginKey,
     projection: rustial_engine::CameraProjection,
+    provider_revision: SymbolProviderRevision,
 }
 
 impl SymbolBatchCacheKey {
@@ -1011,23 +989,29 @@ impl SymbolBatchCacheKey {
         camera_origin: DVec3,
         projection: rustial_engine::CameraProjection,
         atlas_fingerprint: u64,
+        provider_revision: SymbolProviderRevision,
     ) -> Self {
         let mut hasher = DefaultHasher::new();
         hash_placed_symbols(symbols, &mut hasher);
         let symbols_fingerprint = hasher.finish();
-        let origin = [
-            (camera_origin.x * 100.0) as i64,
-            (camera_origin.y * 100.0) as i64,
-            (camera_origin.z * 100.0) as i64,
-        ];
+        let origin = exact_scene_origin_key(camera_origin);
         Self {
             symbols_fingerprint,
             atlas_fingerprint,
             origin,
             projection,
+            provider_revision,
         }
     }
 }
+
+/// Monotonic revision for the renderer's active glyph provider.
+///
+/// The revision is folded into symbol atlas/batch cache keys so provider swaps
+/// cannot reuse stale glyph textures or geometry even when symbol text is
+/// unchanged.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+struct SymbolProviderRevision(u64);
 
 fn hash_placed_symbols(
     symbols: &[rustial_engine::symbols::PlacedSymbol],
@@ -1138,8 +1122,6 @@ pub struct RenderParams<'a> {
     pub visible_tiles: &'a [VisibleTile],
     /// Tessellated vector meshes to render (one per visible vector layer).
     pub vector_meshes: &'a [VectorMeshData],
-    /// 3D model instances to render.
-    pub model_instances: &'a [ModelInstance],
     /// Background / clear colour `[r, g, b, a]` in linear sRGB.
     ///
     /// Also used as the fog horizon colour.  Defaults to white if not set.
@@ -1376,12 +1358,35 @@ pub struct WgpuMapRenderer {
     /// Per-atlas-page bind groups for the **hillshade** pipeline (group 1).
     page_hillshade_bind_groups: Vec<wgpu::BindGroup>,
 
-    // -- Model mesh cache -------------------------------------------------
-    /// Cached model mesh GPU buffers keyed by [`ModelMeshKey`] fingerprint.
-    /// Avoids re-uploading identical mesh geometry every frame.
-    model_mesh_cache: std::collections::HashMap<ModelMeshKey, CachedModelMesh>,
-    /// Cached PBR material bind groups keyed by [`ModelMeshKey`] fingerprint.
-    model_material_cache: std::collections::HashMap<ModelMeshKey, CachedModelMaterial>,
+    // -- Model asset caches -----------------------------------------------
+    /// Shared asset allocations receive stable renderer-local identities.
+    model_assets: Vec<ModelAsset>,
+    /// Primitive GPU buffers keyed by asset, geometry, and primitive identity.
+    model_geometry_cache: std::collections::HashMap<ModelGeometryCacheKey, CachedModelGeometry>,
+    /// Material bind groups keyed by asset and material identity.
+    model_material_cache: std::collections::HashMap<ModelMaterialCacheKey, CachedModelMaterial>,
+    /// Decoded image textures keyed by asset and image identity.
+    model_image_cache: std::collections::HashMap<ModelImageCacheKey, CachedModelImage>,
+    /// Total estimated GPU bytes retained by the geometry cache.
+    model_geometry_cache_bytes: usize,
+    /// Total estimated GPU bytes retained by [`Self::model_material_cache`].
+    model_material_cache_bytes: usize,
+    /// Total estimated GPU bytes retained by the image cache.
+    model_image_cache_bytes: usize,
+    /// Geometry cache byte budget for LRU eviction.
+    model_geometry_cache_budget_bytes: usize,
+    /// Material cache byte budget for LRU eviction.
+    model_material_cache_budget_bytes: usize,
+    /// Image cache byte budget for LRU eviction.
+    model_image_cache_budget_bytes: usize,
+    /// Frame-local geometry evictions reported by diagnostics.
+    model_geometry_evictions_last_frame: u32,
+    /// Frame-local material evictions reported by diagnostics.
+    model_material_evictions_last_frame: u32,
+    /// Frame-local image evictions reported by diagnostics.
+    model_image_evictions_last_frame: u32,
+    /// Monotonic usage epoch used for cache LRU ordering.
+    model_cache_epoch: u64,
     /// Filtering sampler shared across all model material bind groups.
     model_material_sampler: wgpu::Sampler,
     /// 1×1 white RGBA8 texture used as placeholder for missing material textures.
@@ -1445,6 +1450,8 @@ pub struct WgpuMapRenderer {
     symbol_atlas_bind_group: Option<wgpu::BindGroup>,
     /// Cache key for glyph dependencies currently uploaded to the symbol atlas.
     symbol_atlas_cache_key: Option<SymbolAtlasCacheKey>,
+    /// Identity of the provider that populated the cached glyph atlas.
+    symbol_provider_revision: SymbolProviderRevision,
     /// Cache key for the current symbol vertex/index GPU batch.
     symbol_batch_cache_key: Option<SymbolBatchCacheKey>,
     /// Engine-side glyph atlas used for symbol rendering.
@@ -1473,79 +1480,91 @@ pub struct WgpuMapRenderer {
 }
 
 // ---------------------------------------------------------------------------
-// ModelMeshKey / CachedModelMesh
+// Stable model asset caches
 // ---------------------------------------------------------------------------
 
-/// Identity key for deduplicating model mesh GPU uploads.
-///
-/// Two meshes with the same `(pos_len, idx_len, fingerprint)` are assumed
-/// identical.  The fingerprint is a cheap rolling hash of the first
-/// position and first index -- sufficient for typical usage where distinct
-/// meshes have different vertex counts.
-///
-/// **Limitation:** hash collisions are theoretically possible between two
-/// meshes with identical lengths and coincidentally identical first
-/// elements but different interiors.  A future improvement could hash the
-/// full data or use an explicit user-provided mesh ID.
+const DEFAULT_MODEL_GEOMETRY_CACHE_BUDGET_BYTES: usize = 256 * 1024 * 1024;
+const DEFAULT_MODEL_MATERIAL_CACHE_BUDGET_BYTES: usize = 256 * 1024 * 1024;
+const DEFAULT_MODEL_IMAGE_CACHE_BUDGET_BYTES: usize = 256 * 1024 * 1024;
+
+type ModelAssetCacheId = usize;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-struct ModelMeshKey {
-    pos_len: usize,
-    idx_len: usize,
-    fingerprint: u64,
+struct ModelGeometryCacheKey {
+    asset: ModelAssetCacheId,
+    geometry: ModelGeometryId,
+    primitive: usize,
 }
 
-impl ModelMeshKey {
-    fn from_mesh(mesh: &rustial_engine::ModelMesh) -> Self {
-        let mut fingerprint: u64 = mesh.positions.len() as u64;
-        if let Some(first) = mesh.positions.first() {
-            fingerprint = fingerprint
-                .wrapping_mul(31)
-                .wrapping_add(first[0].to_bits() as u64)
-                .wrapping_mul(31)
-                .wrapping_add(first[1].to_bits() as u64)
-                .wrapping_mul(31)
-                .wrapping_add(first[2].to_bits() as u64);
-        }
-        if let Some(&first_idx) = mesh.indices.first() {
-            fingerprint = fingerprint.wrapping_mul(31).wrapping_add(first_idx as u64);
-        }
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct ModelMaterialCacheKey {
+    asset: ModelAssetCacheId,
+    material: ModelMaterialId,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+struct ModelImageCacheKey {
+    asset: ModelAssetCacheId,
+    image: ModelImageId,
+}
+
+struct CachedModelGeometry {
+    vertex_buffer: wgpu::Buffer,
+    index_buffer: wgpu::Buffer,
+    index_count: u32,
+    gpu_bytes: usize,
+    last_used_epoch: u64,
+}
+
+struct CachedModelImage {
+    _texture: wgpu::Texture,
+    view: wgpu::TextureView,
+    gpu_bytes: usize,
+    last_used_epoch: u64,
+}
+
+struct CachedModelMaterial {
+    _uniform_buffer: wgpu::Buffer,
+    bind_group: wgpu::BindGroup,
+    image_keys: Vec<ModelImageCacheKey>,
+    gpu_bytes: usize,
+    last_used_epoch: u64,
+}
+
+struct CachedModelTransforms {
+    _buffer: wgpu::Buffer,
+    bind_group: wgpu::BindGroup,
+    stride: usize,
+    draw_count: usize,
+    fingerprint: u64,
+    exact_identity: ModelTransformExactIdentity,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ModelTransformExactIdentity {
+    transforms: Vec<[[u32; 4]; 4]>,
+}
+
+impl ModelTransformExactIdentity {
+    fn new(draws: &[PreparedModelDraw]) -> Self {
         Self {
-            pos_len: mesh.positions.len(),
-            idx_len: mesh.indices.len(),
-            fingerprint,
+            transforms: draws
+                .iter()
+                .map(|draw| {
+                    draw.transform
+                        .to_cols_array_2d()
+                        .map(|column| column.map(f32::to_bits))
+                })
+                .collect(),
         }
     }
 }
 
-/// A model mesh whose vertex + index buffers have been uploaded to the GPU.
-struct CachedModelMesh {
-    vertex_buffer: wgpu::Buffer,
-    index_buffer: wgpu::Buffer,
-    index_count: u32,
-}
-
-/// Cached PBR material bind group for a model mesh.
-struct CachedModelMaterial {
-    _uniform_buffer: wgpu::Buffer,
-    bind_group: wgpu::BindGroup,
-    // Texture resources are kept alive by being stored here.
-    _textures: Vec<wgpu::Texture>,
-}
-
-/// Cached model instance transform buffer and bind group.
-///
-/// Avoids re-creating the GPU buffer and bind group every frame when
-/// the model instance list and camera origin haven't changed.
-struct CachedModelTransforms {
-    _buffer: wgpu::Buffer,
-    bind_group: wgpu::BindGroup,
-    /// Stride in bytes between consecutive instance transforms.
-    stride: usize,
-    /// Instance count at the time this was created.
-    instance_count: usize,
-    /// Rolling fingerprint of (instance positions + rotations + scales
-    /// + camera origin).
-    fingerprint: u64,
+#[derive(Clone, Copy)]
+struct CacheEvictionCandidate<K> {
+    key: K,
+    last_used_epoch: u64,
+    bytes: usize,
 }
 
 /// Cached GPU resources for a single image overlay.
@@ -2306,8 +2325,20 @@ impl WgpuMapRenderer {
             page_bind_groups: Vec::new(),
             page_terrain_bind_groups: Vec::new(),
             page_hillshade_bind_groups: Vec::new(),
-            model_mesh_cache: std::collections::HashMap::new(),
+            model_assets: Vec::new(),
+            model_geometry_cache: std::collections::HashMap::new(),
             model_material_cache: std::collections::HashMap::new(),
+            model_image_cache: std::collections::HashMap::new(),
+            model_geometry_cache_bytes: 0,
+            model_material_cache_bytes: 0,
+            model_image_cache_bytes: 0,
+            model_geometry_cache_budget_bytes: DEFAULT_MODEL_GEOMETRY_CACHE_BUDGET_BYTES,
+            model_material_cache_budget_bytes: DEFAULT_MODEL_MATERIAL_CACHE_BUDGET_BYTES,
+            model_image_cache_budget_bytes: DEFAULT_MODEL_IMAGE_CACHE_BUDGET_BYTES,
+            model_geometry_evictions_last_frame: 0,
+            model_material_evictions_last_frame: 0,
+            model_image_evictions_last_frame: 0,
+            model_cache_epoch: 0,
             model_material_sampler,
             _model_placeholder_texture: model_placeholder_texture,
             model_placeholder_texture_view,
@@ -2338,6 +2369,7 @@ impl WgpuMapRenderer {
             symbol_atlas_texture: None,
             symbol_atlas_bind_group: None,
             symbol_atlas_cache_key: None,
+            symbol_provider_revision: SymbolProviderRevision::default(),
             symbol_batch_cache_key: None,
             symbol_glyph_atlas: rustial_engine::symbols::GlyphAtlas::new(),
             symbol_glyph_provider: Box::new(rustial_engine::symbols::ProceduralGlyphProvider::new()),
@@ -2390,6 +2422,9 @@ impl WgpuMapRenderer {
         provider: Box<dyn rustial_engine::symbols::GlyphProvider>,
     ) {
         self.symbol_glyph_provider = provider;
+        // Bump revision first so all downstream cache keys are guaranteed to
+        // represent the newly installed provider.
+        self.symbol_provider_revision.0 = self.symbol_provider_revision.0.wrapping_add(1);
         // The provider defines glyph bitmaps/metrics, so both atlas texture and
         // symbol batch geometry must be rebuilt against the new source.
         self.symbol_glyph_atlas = rustial_engine::symbols::GlyphAtlas::new();
@@ -2564,11 +2599,7 @@ impl WgpuMapRenderer {
             return None;
         };
 
-        let origin_key = [
-            (scene_origin.x * 100.0) as i64,
-            (scene_origin.y * 100.0) as i64,
-            (scene_origin.z * 100.0) as i64,
-        ];
+        let origin_key = exact_scene_origin_key(scene_origin);
         let ramp_fingerprint = grid_scalar_ramp_fingerprint(ramp);
         let grid_fingerprint = grid_extrusion_grid_fingerprint(grid);
         let projection = state.camera().projection();
@@ -2693,11 +2724,7 @@ impl WgpuMapRenderer {
             return None;
         };
 
-        let origin_key = [
-            (scene_origin.x * 100.0) as i64,
-            (scene_origin.y * 100.0) as i64,
-            (scene_origin.z * 100.0) as i64,
-        ];
+        let origin_key = exact_scene_origin_key(scene_origin);
         let points_fingerprint = point_set_fingerprint(points);
         let ramp_fingerprint = grid_scalar_ramp_fingerprint(ramp);
         let instances = build_point_instances(points, ramp, state, scene_origin);
@@ -2770,11 +2797,7 @@ impl WgpuMapRenderer {
             return None;
         };
 
-        let origin_key = [
-            (scene_origin.x * 100.0) as i64,
-            (scene_origin.y * 100.0) as i64,
-            (scene_origin.z * 100.0) as i64,
-        ];
+        let origin_key = exact_scene_origin_key(scene_origin);
         let markers_fingerprint = marker_set_fingerprint(markers);
         let camera_fingerprint = marker_camera_fingerprint(state);
         let geometry = build_marker_geometry(markers, state, scene_origin);
@@ -2867,11 +2890,7 @@ impl WgpuMapRenderer {
             return None;
         };
 
-        let origin_key = [
-            (scene_origin.x * 100.0) as i64,
-            (scene_origin.y * 100.0) as i64,
-            (scene_origin.z * 100.0) as i64,
-        ];
+        let origin_key = exact_scene_origin_key(scene_origin);
         let halos_fingerprint = halo_set_fingerprint(halos);
         let camera_fingerprint = marker_camera_fingerprint(state);
         let instances = build_halo_instances(halos, state, scene_origin);
@@ -2952,11 +2971,7 @@ impl WgpuMapRenderer {
             return None;
         };
 
-        let origin_key = [
-            (scene_origin.x * 100.0) as i64,
-            (scene_origin.y * 100.0) as i64,
-            (scene_origin.z * 100.0) as i64,
-        ];
+        let origin_key = exact_scene_origin_key(scene_origin);
         let grid_fingerprint = grid_extrusion_grid_fingerprint(grid);
         let params_fingerprint = grid_extrusion_params_fingerprint(params);
         let ramp_fingerprint = grid_scalar_ramp_fingerprint(ramp);
@@ -3039,11 +3054,7 @@ impl WgpuMapRenderer {
             return None;
         };
 
-        let origin_key = [
-            (scene_origin.x * 100.0) as i64,
-            (scene_origin.y * 100.0) as i64,
-            (scene_origin.z * 100.0) as i64,
-        ];
+        let origin_key = exact_scene_origin_key(scene_origin);
         let columns_fingerprint = column_set_fingerprint(columns);
         let ramp_fingerprint = grid_scalar_ramp_fingerprint(ramp);
         let instances = build_column_instances(columns, ramp, state, scene_origin);
@@ -3245,12 +3256,32 @@ impl WgpuMapRenderer {
         Some(())
     }
 
+    fn vector_mesh_verified_content_fingerprint(&mut self, mesh: &VectorMeshData) -> u64 {
+        // Always hash live mesh payload at the cache boundary so in-place
+        // caller mutations invalidate GPU vector batches immediately.
+        mesh.compute_cache_fingerprint()
+    }
+
+    fn build_vector_batch_cache_key(
+        &mut self,
+        vector_meshes: &[VectorMeshData],
+        camera_origin: DVec3,
+    ) -> VectorBatchCacheKey {
+        let mut layers = Vec::with_capacity(vector_meshes.len());
+        for mesh in vector_meshes {
+            let content_fingerprint = self.vector_mesh_verified_content_fingerprint(mesh);
+            layers.push(vector_mesh_fingerprint(mesh, content_fingerprint));
+        }
+
+        VectorBatchCacheKey::new(layers, camera_origin)
+    }
+
     // -- Render entry points ----------------------------------------------
 
     /// Render one frame of the map (tiles only, no vectors or models).
     ///
     /// Convenience wrapper around [`render_full`](Self::render_full) that
-    /// passes empty slices for `vector_meshes` and `model_instances`.
+    /// passes an empty vector slice; model draws come from the frame output.
     pub fn render(
         &mut self,
         state: &MapState,
@@ -3267,7 +3298,6 @@ impl WgpuMapRenderer {
             color_view,
             visible_tiles,
             vector_meshes: &[],
-            model_instances: &[],
             clear_color,
         });
     }
@@ -3289,6 +3319,10 @@ impl WgpuMapRenderer {
     ///    per-frame (future: dynamic UBO).
     pub fn render_full(&mut self, params: &RenderParams<'_>) {
         self.visualization_perf_stats = VisualizationPerfStats::default();
+        self.model_geometry_evictions_last_frame = 0;
+        self.model_material_evictions_last_frame = 0;
+        self.model_image_evictions_last_frame = 0;
+        self.model_cache_epoch = self.model_cache_epoch.wrapping_add(1);
         // ?? 1. Camera-relative view-projection ??????????????????????????
         let scene_camera_origin = params.state.scene_world_origin();
         let frame = params.state.frame_output();
@@ -3555,16 +3589,12 @@ impl WgpuMapRenderer {
                 .collect()
         };
 
-        // ?? 4. Cache model mesh GPU buffers ?????????????????????????????
-        if !params.model_instances.is_empty() {
-            self.cache_model_meshes(params.device, params.model_instances);
-            self.cache_model_materials(params.device, params.queue, params.model_instances);
-            self.cache_model_transforms(
-                params.device,
-                params.model_instances,
-                scene_camera_origin,
-                params.state,
-            );
+        // 4. Cache prepared model resources.
+        if !frame.models.is_empty() {
+            self.cache_model_geometries(params.device, &frame.models);
+            self.cache_model_images(params.device, params.queue, &frame.models);
+            self.cache_model_materials(params.device, &frame.models);
+            self.cache_model_transforms(params.device, &frame.models);
         } else {
             self.cached_model_transforms = None;
         }
@@ -3612,7 +3642,8 @@ impl WgpuMapRenderer {
             Vec::new()
         };
 
-        let vector_batch_key = VectorBatchCacheKey::new(params.vector_meshes, scene_camera_origin);
+        let vector_batch_key =
+            self.build_vector_batch_cache_key(params.vector_meshes, scene_camera_origin);
         if self.vector_batch_cache_key.as_ref() != Some(&vector_batch_key) {
             self.cached_vector_batches = params
                 .vector_meshes
@@ -3712,7 +3743,8 @@ impl WgpuMapRenderer {
                 self.cached_symbol_batch = None;
                 self.symbol_batch_cache_key = None;
             } else {
-                let atlas_cache_key = SymbolAtlasCacheKey::new(symbols);
+                let atlas_cache_key =
+                    SymbolAtlasCacheKey::new(symbols, self.symbol_provider_revision);
                 if self.symbol_atlas_cache_key.as_ref() != Some(&atlas_cache_key) {
                     // Rebuild and upload the glyph atlas only when glyph
                     // dependencies (font stack + codepoints) change.
@@ -3793,6 +3825,7 @@ impl WgpuMapRenderer {
                     scene_camera_origin,
                     params.state.camera().projection(),
                     atlas_cache_key.fingerprint(),
+                    self.symbol_provider_revision,
                 );
                 if self.symbol_batch_cache_key.as_ref() != Some(&batch_cache_key) {
                     // Layout and batch upload are expensive; rebuild only when
@@ -4192,34 +4225,44 @@ impl WgpuMapRenderer {
 
                         // Render model casters into shadow map.
                         if let Some(ref cached) = self.cached_model_transforms {
-                            if cached.instance_count > 0 {
+                            if cached.draw_count > 0 {
                                 pass.set_pipeline(&self.shadow_model_pipeline.pipeline);
                                 pass.set_bind_group(
                                     0,
                                     &self.shadow_depth_bind_groups[cascade_idx],
                                     &[],
                                 );
-                                for i in 0..cached.instance_count {
+                                for (i, draw) in frame.models.iter().enumerate() {
                                     let dyn_offset = (i * cached.stride) as u32;
-                                    if let Some(instance) = params.model_instances.get(i) {
-                                        let mesh_key = ModelMeshKey::from_mesh(&instance.mesh);
-                                        if let Some(cached_mesh) =
-                                            self.model_mesh_cache.get(&mesh_key)
-                                        {
-                                            pass.set_bind_group(
-                                                1,
-                                                &cached.bind_group,
-                                                &[dyn_offset],
-                                            );
-                                            pass.set_vertex_buffer(
-                                                0,
-                                                cached_mesh.vertex_buffer.slice(..),
-                                            );
-                                            pass.set_index_buffer(
-                                                cached_mesh.index_buffer.slice(..),
-                                                wgpu::IndexFormat::Uint32,
-                                            );
-                                            pass.draw_indexed(0..cached_mesh.index_count, 0, 0..1);
+                                    if !matches!(draw.material().alpha_mode, AlphaMode::Blend) {
+                                        if let Some(asset_id) = self.model_asset_id(&draw.asset) {
+                                            let key = ModelGeometryCacheKey {
+                                                asset: asset_id,
+                                                geometry: draw.geometry,
+                                                primitive: draw.primitive,
+                                            };
+                                            if let Some(cached_geometry) =
+                                                self.model_geometry_cache.get(&key)
+                                            {
+                                                pass.set_bind_group(
+                                                    1,
+                                                    &cached.bind_group,
+                                                    &[dyn_offset],
+                                                );
+                                                pass.set_vertex_buffer(
+                                                    0,
+                                                    cached_geometry.vertex_buffer.slice(..),
+                                                );
+                                                pass.set_index_buffer(
+                                                    cached_geometry.index_buffer.slice(..),
+                                                    wgpu::IndexFormat::Uint32,
+                                                );
+                                                pass.draw_indexed(
+                                                    0..cached_geometry.index_count,
+                                                    0,
+                                                    0..1,
+                                                );
+                                            }
                                         }
                                     }
                                 }
@@ -4349,8 +4392,8 @@ impl WgpuMapRenderer {
                     self.render_image_overlay_batches(&mut pass);
                     self.render_symbol_batch(&mut pass);
 
-                    if !params.model_instances.is_empty() {
-                        self.render_models(&mut pass, params.model_instances, params.device);
+                    if !frame.models.is_empty() {
+                        self.render_models(&mut pass, &frame.models);
                     }
                 }
                 PainterPass::HeatmapAccumulation => {
@@ -4628,6 +4671,7 @@ impl WgpuMapRenderer {
         self.prune_marker_overlay_cache(&marker_overlays);
         self.prune_agent_overlay_cache(&agent_overlays);
         self.prune_halo_overlay_cache(&halo_overlays);
+        self.prune_model_cache_to_budget();
 
         // ?? 8. Atlas end-of-frame eviction ??????????????????????????????
         let tile_count_before = self.tile_atlas.len();
@@ -5344,347 +5388,426 @@ impl WgpuMapRenderer {
         pass.draw_indexed(0..batch.index_count, 0, 0..1);
     }
 
-    fn render_models<'a>(
-        &'a self,
-        pass: &mut wgpu::RenderPass<'a>,
-        model_instances: &[ModelInstance],
-        device: &wgpu::Device,
-    ) {
-        if model_instances.is_empty() {
+    fn model_asset_id(&self, asset: &ModelAsset) -> Option<ModelAssetCacheId> {
+        self.model_assets
+            .iter()
+            .position(|cached| cached.ptr_eq(asset))
+    }
+
+    fn intern_model_asset(&mut self, asset: &ModelAsset) -> ModelAssetCacheId {
+        if let Some(index) = self.model_asset_id(asset) {
+            return index;
+        }
+        self.model_assets.push(asset.clone());
+        self.model_assets.len() - 1
+    }
+
+    fn render_models<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>, draws: &[PreparedModelDraw]) {
+        let Some(cached_transforms) = &self.cached_model_transforms else {
+            return;
+        };
+        if cached_transforms.draw_count != draws.len() {
             return;
         }
-
-        let cached = match &self.cached_model_transforms {
-            Some(c) if c.instance_count == model_instances.len() => c,
-            _ => return,
-        };
-
-        pass.set_pipeline(&self.model_pipeline.pipeline);
         pass.set_bind_group(0, &self.model_uniform_bind_group, &[]);
         pass.set_bind_group(2, &self.shadow_receiver_bind_group, &[]);
 
-        for (i, instance) in model_instances.iter().enumerate() {
-            let dyn_offset = (i * cached.stride) as u32;
-            let mesh_key = ModelMeshKey::from_mesh(&instance.mesh);
-            let cached_mesh = self.model_mesh_cache.get(&mesh_key);
-
-            // Set PBR material bind group (group 3) if available.
-            if let Some(cached_mat) = self.model_material_cache.get(&mesh_key) {
-                pass.set_bind_group(3, &cached_mat.bind_group, &[]);
-            } else {
-                continue; // Skip models without a cached material.
-            }
-
-            if let Some(cached_mesh) = cached_mesh {
-                pass.set_bind_group(1, &cached.bind_group, &[dyn_offset]);
-                pass.set_vertex_buffer(0, cached_mesh.vertex_buffer.slice(..));
-                pass.set_index_buffer(
-                    cached_mesh.index_buffer.slice(..),
-                    wgpu::IndexFormat::Uint32,
-                );
-                pass.draw_indexed(0..cached_mesh.index_count, 0, 0..1);
-            } else {
-                let vertices = build_model_vertices(&instance.mesh);
-                let vb = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                    label: Some("model_inline_vb"),
-                    contents: bytemuck::cast_slice(&vertices),
-                    usage: wgpu::BufferUsages::VERTEX,
-                });
-                let ib = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                    label: Some("model_inline_ib"),
-                    contents: bytemuck::cast_slice(&instance.mesh.indices),
-                    usage: wgpu::BufferUsages::INDEX,
-                });
-                let index_count = instance.mesh.indices.len() as u32;
-                pass.set_bind_group(1, &cached.bind_group, &[dyn_offset]);
-                pass.set_vertex_buffer(0, vb.slice(..));
-                pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
-                pass.draw_indexed(0..index_count, 0, 0..1);
-            }
+        let mut opaque: Vec<usize> = (0..draws.len())
+            .filter(|&index| !matches!(draws[index].material().alpha_mode, AlphaMode::Blend))
+            .collect();
+        let mut blend: Vec<usize> = (0..draws.len())
+            .filter(|&index| matches!(draws[index].material().alpha_mode, AlphaMode::Blend))
+            .collect();
+        blend.sort_by(|&a, &b| {
+            let center_a = draws[a].bounds.min + (draws[a].bounds.max - draws[a].bounds.min) * 0.5;
+            let center_b = draws[b].bounds.min + (draws[b].bounds.max - draws[b].bounds.min) * 0.5;
+            center_b
+                .length_squared()
+                .total_cmp(&center_a.length_squared())
+        });
+        opaque.extend(blend);
+        for draw_index in opaque {
+            let draw = &draws[draw_index];
+            let Some(asset_id) = self.model_asset_id(&draw.asset) else {
+                continue;
+            };
+            let geometry_key = ModelGeometryCacheKey {
+                asset: asset_id,
+                geometry: draw.geometry,
+                primitive: draw.primitive,
+            };
+            let material_key = ModelMaterialCacheKey {
+                asset: asset_id,
+                material: draw.primitive().material,
+            };
+            let Some(geometry) = self.model_geometry_cache.get(&geometry_key) else {
+                continue;
+            };
+            let Some(material) = self.model_material_cache.get(&material_key) else {
+                continue;
+            };
+            let draw_material = draw.material();
+            pass.set_pipeline(
+                self.model_pipeline
+                    .pipeline_for(draw_material.alpha_mode, draw_material.double_sided),
+            );
+            pass.set_bind_group(
+                1,
+                &cached_transforms.bind_group,
+                &[(draw_index * cached_transforms.stride) as u32],
+            );
+            pass.set_bind_group(3, &material.bind_group, &[]);
+            pass.set_vertex_buffer(0, geometry.vertex_buffer.slice(..));
+            pass.set_index_buffer(geometry.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+            pass.draw_indexed(0..geometry.index_count, 0, 0..1);
         }
     }
 
-    /// Pre-cache model mesh GPU buffers before the render pass begins.
-    ///
-    /// Called automatically by [`render_full`](Self::render_full). This keeps
-    /// stable model meshes resident on the GPU instead of re-uploading them
-    /// every frame.
-    pub fn cache_model_meshes(&mut self, device: &wgpu::Device, model_instances: &[ModelInstance]) {
-        for instance in model_instances {
-            let key = ModelMeshKey::from_mesh(&instance.mesh);
-            if self.model_mesh_cache.contains_key(&key) {
+    /// Cache all primitive geometry referenced by prepared model draws.
+    pub fn cache_model_geometries(&mut self, device: &wgpu::Device, draws: &[PreparedModelDraw]) {
+        for draw in draws {
+            let asset_id = self.intern_model_asset(&draw.asset);
+            let key = ModelGeometryCacheKey {
+                asset: asset_id,
+                geometry: draw.geometry,
+                primitive: draw.primitive,
+            };
+            if let Some(cached) = self.model_geometry_cache.get_mut(&key) {
+                cached.last_used_epoch = self.model_cache_epoch;
                 continue;
             }
-
-            let vertices = build_model_vertices(&instance.mesh);
-            let vb = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("cached_model_vb"),
+            let primitive = draw.primitive();
+            let vertices = build_model_vertices(primitive, draw.material());
+            let vertex_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("cached_model_primitive_vb"),
                 contents: bytemuck::cast_slice(&vertices),
                 usage: wgpu::BufferUsages::VERTEX,
             });
-            let ib = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("cached_model_ib"),
-                contents: bytemuck::cast_slice(&instance.mesh.indices),
+            let index_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("cached_model_primitive_ib"),
+                contents: bytemuck::cast_slice(&primitive.indices),
                 usage: wgpu::BufferUsages::INDEX,
             });
-
-            self.model_mesh_cache.insert(
+            let gpu_bytes = vertices.len() * std::mem::size_of::<ModelVertex>()
+                + primitive.indices.len() * std::mem::size_of::<u32>();
+            self.model_geometry_cache.insert(
                 key,
-                CachedModelMesh {
-                    vertex_buffer: vb,
-                    index_buffer: ib,
-                    index_count: instance.mesh.indices.len() as u32,
+                CachedModelGeometry {
+                    vertex_buffer,
+                    index_buffer,
+                    index_count: primitive.indices.len() as u32,
+                    gpu_bytes,
+                    last_used_epoch: self.model_cache_epoch,
                 },
             );
+            self.model_geometry_cache_bytes =
+                self.model_geometry_cache_bytes.saturating_add(gpu_bytes);
         }
     }
 
-    /// Pre-cache PBR material bind groups for model instances.
-    ///
-    /// For each unique [`ModelMeshKey`] that is not yet cached, this builds:
-    /// - A [`MaterialUniform`] buffer from the mesh's [`PbrMaterial`].
-    /// - GPU textures for each present PBR texture map (or falls back to the
-    ///   shared 1×1 white placeholder).
-    /// - A bind group matching the model pipeline's material layout (group 3).
-    pub fn cache_model_materials(
+    fn cache_model_images(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        model_instances: &[ModelInstance],
+        draws: &[PreparedModelDraw],
     ) {
-        for instance in model_instances {
-            let key = ModelMeshKey::from_mesh(&instance.mesh);
-            if self.model_material_cache.contains_key(&key) {
+        let mut keys = Vec::new();
+        for draw in draws {
+            let Some(asset_id) = self.model_asset_id(&draw.asset) else {
+                continue;
+            };
+            for texture in model_material_textures(draw.material())
+                .into_iter()
+                .flatten()
+            {
+                keys.push(ModelImageCacheKey {
+                    asset: asset_id,
+                    image: texture.image,
+                });
+            }
+        }
+        keys.sort_unstable();
+        keys.dedup();
+        for key in keys {
+            if let Some(cached) = self.model_image_cache.get_mut(&key) {
+                cached.last_used_epoch = self.model_cache_epoch;
                 continue;
             }
-            let mat = &instance.mesh.material;
-            let (uniform, _flags) = build_material_uniform(mat);
+            let image = &self.model_assets[key.asset].images()[key.image.index()];
+            let texture = upload_model_image(device, queue, image);
+            let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+            let gpu_bytes = image.width.saturating_mul(image.height).saturating_mul(4) as usize;
+            self.model_image_cache.insert(
+                key,
+                CachedModelImage {
+                    _texture: texture,
+                    view,
+                    gpu_bytes,
+                    last_used_epoch: self.model_cache_epoch,
+                },
+            );
+            self.model_image_cache_bytes = self.model_image_cache_bytes.saturating_add(gpu_bytes);
+        }
+    }
 
+    /// Cache material uniforms and bind groups referenced by prepared draws.
+    pub fn cache_model_materials(&mut self, device: &wgpu::Device, draws: &[PreparedModelDraw]) {
+        for draw in draws {
+            let Some(asset_id) = self.model_asset_id(&draw.asset) else {
+                continue;
+            };
+            let material_id = draw.primitive().material;
+            let key = ModelMaterialCacheKey {
+                asset: asset_id,
+                material: material_id,
+            };
+            if let Some(cached) = self.model_material_cache.get_mut(&key) {
+                cached.last_used_epoch = self.model_cache_epoch;
+                continue;
+            }
+            let material = draw.material();
+            let image_keys: Vec<_> = model_material_textures(material)
+                .into_iter()
+                .flatten()
+                .map(|texture| ModelImageCacheKey {
+                    asset: asset_id,
+                    image: texture.image,
+                })
+                .collect();
+            let uniform = build_material_uniform(material);
             let uniform_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some("model_material_ubo"),
                 contents: bytemuck::bytes_of(&uniform),
                 usage: wgpu::BufferUsages::UNIFORM,
             });
-
-            let mut textures = Vec::new();
-
-            let upload_tex = |img: &TextureImage,
-                              label: &str,
-                              srgb: bool,
-                              textures: &mut Vec<wgpu::Texture>|
-             -> wgpu::TextureView {
-                let fmt = if srgb {
-                    wgpu::TextureFormat::Rgba8UnormSrgb
-                } else {
-                    wgpu::TextureFormat::Rgba8Unorm
-                };
-                let tex = device.create_texture(&wgpu::TextureDescriptor {
-                    label: Some(label),
-                    size: wgpu::Extent3d {
-                        width: img.width,
-                        height: img.height,
-                        depth_or_array_layers: 1,
-                    },
-                    mip_level_count: 1,
-                    sample_count: 1,
-                    dimension: wgpu::TextureDimension::D2,
-                    format: fmt,
-                    usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-                    view_formats: &[],
-                });
-                queue.write_texture(
-                    wgpu::TexelCopyTextureInfo {
-                        texture: &tex,
-                        mip_level: 0,
-                        origin: wgpu::Origin3d::ZERO,
-                        aspect: wgpu::TextureAspect::All,
-                    },
-                    &img.data,
-                    wgpu::TexelCopyBufferLayout {
-                        offset: 0,
-                        bytes_per_row: Some(img.width * 4),
-                        rows_per_image: Some(img.height),
-                    },
-                    wgpu::Extent3d {
-                        width: img.width,
-                        height: img.height,
-                        depth_or_array_layers: 1,
-                    },
-                );
-                let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
-                textures.push(tex);
-                view
+            let texture_view = |texture: Option<rustial_engine::ModelTexture>| {
+                texture
+                    .and_then(|texture| {
+                        self.model_image_cache
+                            .get(&ModelImageCacheKey {
+                                asset: asset_id,
+                                image: texture.image,
+                            })
+                            .map(|image| &image.view)
+                    })
+                    .unwrap_or(&self.model_placeholder_texture_view)
             };
-
-            let ph = &self.model_placeholder_texture_view;
-
-            let base_color_view = match &mat.base_color_texture {
-                Some(img) => upload_tex(img, "pbr_base_color", true, &mut textures),
-                None => ph.clone(),
-            };
-            let normal_view = match &mat.normal_texture {
-                Some(img) => upload_tex(img, "pbr_normal", false, &mut textures),
-                None => ph.clone(),
-            };
-            let mr_view = match &mat.metallic_roughness_texture {
-                Some(img) => upload_tex(img, "pbr_metallic_roughness", false, &mut textures),
-                None => ph.clone(),
-            };
-            let occlusion_view = match &mat.occlusion_texture {
-                Some(img) => upload_tex(img, "pbr_occlusion", false, &mut textures),
-                None => ph.clone(),
-            };
-            let emissive_view = match &mat.emissive_texture {
-                Some(img) => upload_tex(img, "pbr_emissive", true, &mut textures),
-                None => ph.clone(),
-            };
-
+            let views = [
+                texture_view(material.base_color_texture),
+                texture_view(material.normal_texture),
+                texture_view(material.metallic_roughness_texture),
+                texture_view(material.occlusion_texture),
+                texture_view(material.emissive_texture),
+                texture_view(material.ambient_texture),
+                texture_view(material.specular_texture),
+                texture_view(material.shininess_texture),
+                texture_view(material.opacity_texture),
+            ];
+            let mut entries = vec![wgpu::BindGroupEntry {
+                binding: 0,
+                resource: uniform_buffer.as_entire_binding(),
+            }];
+            entries.extend(
+                views
+                    .iter()
+                    .enumerate()
+                    .map(|(index, view)| wgpu::BindGroupEntry {
+                        binding: index as u32 + 1,
+                        resource: wgpu::BindingResource::TextureView(view),
+                    }),
+            );
+            entries.push(wgpu::BindGroupEntry {
+                binding: 10,
+                resource: wgpu::BindingResource::Sampler(&self.model_material_sampler),
+            });
             let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("model_material_bg"),
                 layout: &self.model_pipeline.material_bind_group_layout,
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: uniform_buffer.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: wgpu::BindingResource::TextureView(&base_color_view),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 2,
-                        resource: wgpu::BindingResource::TextureView(&normal_view),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 3,
-                        resource: wgpu::BindingResource::TextureView(&mr_view),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 4,
-                        resource: wgpu::BindingResource::TextureView(&occlusion_view),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 5,
-                        resource: wgpu::BindingResource::TextureView(&emissive_view),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 6,
-                        resource: wgpu::BindingResource::Sampler(&self.model_material_sampler),
-                    },
-                ],
+                entries: &entries,
             });
-
+            let gpu_bytes = std::mem::size_of::<MaterialUniform>();
             self.model_material_cache.insert(
                 key,
                 CachedModelMaterial {
                     _uniform_buffer: uniform_buffer,
                     bind_group,
-                    _textures: textures,
+                    image_keys,
+                    gpu_bytes,
+                    last_used_epoch: self.model_cache_epoch,
                 },
             );
+            self.model_material_cache_bytes =
+                self.model_material_cache_bytes.saturating_add(gpu_bytes);
         }
     }
 
-    /// Pre-build the model instance transform dynamic-UBO buffer and bind
-    /// group.
-    ///
-    /// The buffer is only rebuilt when the transform fingerprint changes
-    /// (instance positions, rotations, scales, or camera origin moved).
-    /// On steady-state frames with a static model set and a stationary
-    /// camera, this avoids the cost of `create_buffer_init` +
-    /// `create_bind_group` entirely.
-    fn cache_model_transforms(
+    /// Configure byte budgets for cached model geometry, materials, and images.
+    pub fn set_model_cache_budgets(
         &mut self,
-        device: &wgpu::Device,
-        model_instances: &[ModelInstance],
-        camera_origin: DVec3,
-        state: &MapState,
+        geometry_budget_bytes: usize,
+        material_budget_bytes: usize,
+        image_budget_bytes: usize,
     ) {
-        let min_align = device.limits().min_uniform_buffer_offset_alignment as usize;
-        let stride = 64_usize.div_ceil(min_align) * min_align;
+        self.model_geometry_cache_budget_bytes = geometry_budget_bytes;
+        self.model_material_cache_budget_bytes = material_budget_bytes;
+        self.model_image_cache_budget_bytes = image_budget_bytes;
+        self.prune_model_cache_to_budget();
+    }
 
-        // Build a rolling fingerprint of the model transform inputs.
-        let mut fp: u64 = model_instances.len() as u64;
-        let origin_key = [
-            (camera_origin.x * 100.0) as i64,
-            (camera_origin.y * 100.0) as i64,
-            (camera_origin.z * 100.0) as i64,
-        ];
-        fp = fp
-            .wrapping_mul(31)
-            .wrapping_add(origin_key[0] as u64)
-            .wrapping_mul(31)
-            .wrapping_add(origin_key[1] as u64)
-            .wrapping_mul(31)
-            .wrapping_add(origin_key[2] as u64);
-        for instance in model_instances {
-            fp = fp
-                .wrapping_mul(31)
-                .wrapping_add(instance.position.lat.to_bits())
-                .wrapping_mul(31)
-                .wrapping_add(instance.position.lon.to_bits())
-                .wrapping_mul(31)
-                .wrapping_add(instance.scale.to_bits())
-                .wrapping_mul(31)
-                .wrapping_add(instance.heading.to_bits());
+    /// Return current model-cache memory diagnostics.
+    pub fn model_cache_diagnostics(&self) -> ModelCacheDiagnostics {
+        ModelCacheDiagnostics {
+            geometry_bytes: self.model_geometry_cache_bytes,
+            material_bytes: self.model_material_cache_bytes,
+            image_bytes: self.model_image_cache_bytes,
+            geometry_budget_bytes: self.model_geometry_cache_budget_bytes,
+            material_budget_bytes: self.model_material_cache_budget_bytes,
+            image_budget_bytes: self.model_image_cache_budget_bytes,
+            geometry_entries: self.model_geometry_cache.len(),
+            material_entries: self.model_material_cache.len(),
+            image_entries: self.model_image_cache.len(),
+            geometry_evictions_last_frame: self.model_geometry_evictions_last_frame,
+            material_evictions_last_frame: self.model_material_evictions_last_frame,
+            image_evictions_last_frame: self.model_image_evictions_last_frame,
         }
+    }
 
-        if let Some(ref cached) = self.cached_model_transforms {
-            if cached.fingerprint == fp && cached.instance_count == model_instances.len() {
+    fn prune_model_cache_to_budget(&mut self) {
+        let geometry_candidates: Vec<CacheEvictionCandidate<ModelGeometryCacheKey>> = self
+            .model_geometry_cache
+            .iter()
+            .map(|(key, entry)| CacheEvictionCandidate {
+                key: *key,
+                last_used_epoch: entry.last_used_epoch,
+                bytes: entry.gpu_bytes,
+            })
+            .collect();
+        for key in select_lru_eviction_keys(
+            &geometry_candidates,
+            self.model_geometry_cache_bytes,
+            self.model_geometry_cache_budget_bytes,
+        ) {
+            if let Some(entry) = self.model_geometry_cache.remove(&key) {
+                self.model_geometry_cache_bytes = self
+                    .model_geometry_cache_bytes
+                    .saturating_sub(entry.gpu_bytes);
+                self.model_geometry_evictions_last_frame += 1;
+            }
+        }
+        let material_candidates: Vec<CacheEvictionCandidate<ModelMaterialCacheKey>> = self
+            .model_material_cache
+            .iter()
+            .map(|(key, entry)| CacheEvictionCandidate {
+                key: *key,
+                last_used_epoch: entry.last_used_epoch,
+                bytes: entry.gpu_bytes,
+            })
+            .collect();
+        for key in select_lru_eviction_keys(
+            &material_candidates,
+            self.model_material_cache_bytes,
+            self.model_material_cache_budget_bytes,
+        ) {
+            if let Some(entry) = self.model_material_cache.remove(&key) {
+                self.model_material_cache_bytes = self
+                    .model_material_cache_bytes
+                    .saturating_sub(entry.gpu_bytes);
+                self.model_material_evictions_last_frame += 1;
+            }
+        }
+        let referenced_images: std::collections::HashSet<_> = self
+            .model_material_cache
+            .values()
+            .flat_map(|entry| entry.image_keys.iter().copied())
+            .collect();
+        let image_candidates: Vec<CacheEvictionCandidate<ModelImageCacheKey>> = self
+            .model_image_cache
+            .iter()
+            .filter(|(key, _)| !referenced_images.contains(key))
+            .map(|(key, entry)| CacheEvictionCandidate {
+                key: *key,
+                last_used_epoch: entry.last_used_epoch,
+                bytes: entry.gpu_bytes,
+            })
+            .collect();
+        for key in select_lru_eviction_keys(
+            &image_candidates,
+            self.model_image_cache_bytes,
+            self.model_image_cache_budget_bytes,
+        ) {
+            if let Some(entry) = self.model_image_cache.remove(&key) {
+                self.model_image_cache_bytes =
+                    self.model_image_cache_bytes.saturating_sub(entry.gpu_bytes);
+                self.model_image_evictions_last_frame += 1;
+            }
+        }
+    }
+
+    fn cache_model_transforms(&mut self, device: &wgpu::Device, draws: &[PreparedModelDraw]) {
+        let min_alignment = device.limits().min_uniform_buffer_offset_alignment as usize;
+        let stride =
+            std::mem::size_of::<ModelTransformUniform>().div_ceil(min_alignment) * min_alignment;
+        let fingerprint = Self::model_transform_fingerprint(draws);
+        let exact_identity = ModelTransformExactIdentity::new(draws);
+        if let Some(cached) = &self.cached_model_transforms {
+            if cached.fingerprint == fingerprint
+                && cached.draw_count == draws.len()
+                && cached.exact_identity == exact_identity
+            {
                 return;
             }
         }
-
-        let mut transform_bytes = vec![0u8; stride * model_instances.len()];
-        for (i, instance) in model_instances.iter().enumerate() {
-            let terrain_elev = state.elevation_at(&instance.position);
-            let altitude = instance.resolve_altitude(terrain_elev);
-
-            let world_pos = state.camera().projection().project(&instance.position);
-            let rel_x = (world_pos.position.x - camera_origin.x) as f32;
-            let rel_y = (world_pos.position.y - camera_origin.y) as f32;
-            let rel_z = (altitude - camera_origin.z) as f32;
-
-            let scale = instance.scale as f32;
-            let heading = instance.heading as f32;
-            let pitch = instance.pitch as f32;
-            let roll = instance.roll as f32;
-
-            let rotation = glam::Quat::from_rotation_z(heading)
-                * glam::Quat::from_rotation_x(pitch)
-                * glam::Quat::from_rotation_y(roll);
-            let transform = Mat4::from_translation(glam::Vec3::new(rel_x, rel_y, rel_z))
-                * Mat4::from_quat(rotation)
-                * Mat4::from_scale(glam::Vec3::splat(scale));
-
-            let mat = transform.to_cols_array_2d();
-            let mat_bytes = bytemuck::cast_slice(&mat);
-            let offset = i * stride;
-            transform_bytes[offset..offset + 64].copy_from_slice(mat_bytes);
+        let mut bytes = vec![0_u8; stride * draws.len()];
+        for (index, draw) in draws.iter().enumerate() {
+            let uniform = ModelTransformUniform {
+                transform: draw.transform.to_cols_array_2d(),
+                normal_matrix: model_normal_matrix(draw.transform).to_cols_array_2d(),
+            };
+            let offset = index * stride;
+            bytes[offset..offset + std::mem::size_of::<ModelTransformUniform>()]
+                .copy_from_slice(bytemuck::bytes_of(&uniform));
         }
-
         let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("model_transforms_cached_buf"),
-            contents: &transform_bytes,
+            label: Some("model_draw_transforms"),
+            contents: &bytes,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         });
-
-        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("model_transforms_cached_bg"),
-            layout: &self.model_pipeline.model_bind_group_layout,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: buffer.as_entire_binding(),
-            }],
-        });
-
+        let bind_group =
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("model_draw_transform_bg"),
+                layout: &self.model_pipeline.model_bind_group_layout,
+                entries: &[wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                        buffer: &buffer,
+                        offset: 0,
+                        size: wgpu::BufferSize::new(
+                            std::mem::size_of::<ModelTransformUniform>() as u64
+                        ),
+                    }),
+                }],
+            });
         self.cached_model_transforms = Some(CachedModelTransforms {
             _buffer: buffer,
             bind_group,
             stride,
-            instance_count: model_instances.len(),
-            fingerprint: fp,
-        })
+            draw_count: draws.len(),
+            fingerprint,
+            exact_identity,
+        });
+    }
+
+    fn model_transform_fingerprint(draws: &[PreparedModelDraw]) -> u64 {
+        let mut fingerprint = draws.len() as u64;
+        for draw in draws {
+            for value in draw.transform.to_cols_array() {
+                fingerprint = fingerprint
+                    .rotate_left(5)
+                    .wrapping_mul(0x9E3779B1)
+                    .wrapping_add(value.to_bits() as u64);
+            }
+        }
+        fingerprint
     }
 
     // -- Page bind group management ---------------------------------------
@@ -5795,11 +5918,7 @@ impl WgpuMapRenderer {
             tile: mesh.tile,
             pipeline: pipeline_kind,
         };
-        let origin_key = [
-            (scene_origin.x * 100.0) as i64,
-            (scene_origin.y * 100.0) as i64,
-            (scene_origin.z * 100.0) as i64,
-        ];
+        let origin_key = exact_scene_origin_key(scene_origin);
 
         // Check if already cached and valid.
         if let Some(cached) = self.terrain_tile_bind_cache.get(&key) {
@@ -6338,7 +6457,6 @@ impl WgpuMapRenderer {
     /// * `queue` - WGPU queue.
     /// * `visible_tiles` - Tile set for this frame.
     /// * `vector_meshes` - Tessellated vector layers.
-    /// * `model_instances` - 3D model instances.
     ///
     /// # Returns
     ///
@@ -6350,7 +6468,6 @@ impl WgpuMapRenderer {
         queue: &wgpu::Queue,
         visible_tiles: &[VisibleTile],
         vector_meshes: &[VectorMeshData],
-        model_instances: &[ModelInstance],
     ) -> Option<Vec<u8>> {
         let format = wgpu::TextureFormat::Rgba8UnormSrgb;
 
@@ -6379,7 +6496,6 @@ impl WgpuMapRenderer {
             color_view: &color_view,
             visible_tiles,
             vector_meshes,
-            model_instances,
             clear_color,
         });
 
@@ -6464,6 +6580,31 @@ impl WgpuMapRenderer {
 // ---------------------------------------------------------------------------
 // Helpers (module-private)
 // ---------------------------------------------------------------------------
+
+fn select_lru_eviction_keys<K: Copy>(
+    candidates: &[CacheEvictionCandidate<K>],
+    current_bytes: usize,
+    budget_bytes: usize,
+) -> Vec<K> {
+    if current_bytes <= budget_bytes {
+        return Vec::new();
+    }
+    let mut ordered = candidates.to_vec();
+    // Oldest touch first: this keeps hot meshes/materials resident while
+    // trimming long-unseen entries under sustained content churn.
+    ordered.sort_by_key(|candidate| candidate.last_used_epoch);
+
+    let mut selected = Vec::new();
+    let mut retained_bytes = current_bytes;
+    for candidate in ordered {
+        if retained_bytes <= budget_bytes {
+            break;
+        }
+        retained_bytes = retained_bytes.saturating_sub(candidate.bytes);
+        selected.push(candidate.key);
+    }
+    selected
+}
 
 fn build_grid_scalar_geometry(
     grid: &rustial_engine::GeoGrid,
@@ -8279,8 +8420,8 @@ fn build_terrain_tile_uniform(
     }
 }
 
-fn build_material_uniform(mat: &PbrMaterial) -> (MaterialUniform, u32) {
-    let mut flags = 0u32;
+fn build_material_uniform(mat: &PbrMaterial) -> MaterialUniform {
+    let mut flags = 0_u32;
     if mat.base_color_texture.is_some() {
         flags |= MaterialFlags::HAS_BASE_COLOR_TEX;
     }
@@ -8296,11 +8437,29 @@ fn build_material_uniform(mat: &PbrMaterial) -> (MaterialUniform, u32) {
     if mat.emissive_texture.is_some() {
         flags |= MaterialFlags::HAS_EMISSIVE_TEX;
     }
+    if mat.ambient_texture.is_some() {
+        flags |= MaterialFlags::HAS_AMBIENT_TEX;
+    }
+    if mat.specular_texture.is_some() {
+        flags |= MaterialFlags::HAS_SPECULAR_TEX;
+    }
+    if mat.shininess_texture.is_some() {
+        flags |= MaterialFlags::HAS_SHININESS_TEX;
+    }
+    if mat.opacity_texture.is_some() {
+        flags |= MaterialFlags::HAS_OPACITY_TEX;
+    }
     if matches!(mat.alpha_mode, AlphaMode::Mask) {
         flags |= MaterialFlags::ALPHA_MASK;
     }
+    if matches!(mat.alpha_mode, AlphaMode::Blend) {
+        flags |= MaterialFlags::ALPHA_BLEND;
+    }
+    if mat.double_sided {
+        flags |= MaterialFlags::DOUBLE_SIDED;
+    }
 
-    let uniform = MaterialUniform {
+    MaterialUniform {
         base_color_factor: mat.base_color_factor,
         emissive_factor: [
             mat.emissive_factor[0],
@@ -8308,28 +8467,142 @@ fn build_material_uniform(mat: &PbrMaterial) -> (MaterialUniform, u32) {
             mat.emissive_factor[2],
             mat.emissive_strength,
         ],
-        metallic_factor: mat.metallic_factor,
-        roughness_factor: mat.roughness_factor,
-        alpha_cutoff: mat.alpha_cutoff,
-        flags,
-    };
-    (uniform, flags)
+        ambient_factor: [
+            mat.ambient_factor[0],
+            mat.ambient_factor[1],
+            mat.ambient_factor[2],
+            0.0,
+        ],
+        specular_factor: [
+            mat.specular_factor[0],
+            mat.specular_factor[1],
+            mat.specular_factor[2],
+            0.0,
+        ],
+        surface: [
+            mat.metallic_factor,
+            mat.roughness_factor,
+            mat.alpha_cutoff,
+            mat.shininess.unwrap_or(-1.0),
+        ],
+        flags: [flags, 0, 0, 0],
+    }
 }
 
-fn build_model_vertices(mesh: &rustial_engine::ModelMesh) -> Vec<ModelVertex> {
-    debug_assert_eq!(mesh.positions.len(), mesh.normals.len());
-    debug_assert_eq!(mesh.positions.len(), mesh.uvs.len());
+fn model_material_textures(material: &PbrMaterial) -> [Option<rustial_engine::ModelTexture>; 9] {
+    [
+        material.base_color_texture,
+        material.normal_texture,
+        material.metallic_roughness_texture,
+        material.occlusion_texture,
+        material.emissive_texture,
+        material.ambient_texture,
+        material.specular_texture,
+        material.shininess_texture,
+        material.opacity_texture,
+    ]
+}
 
-    mesh.positions
+fn build_model_vertices(primitive: &ModelPrimitive, material: &PbrMaterial) -> Vec<ModelVertex> {
+    let uv = |texture: Option<rustial_engine::ModelTexture>, vertex: usize| {
+        texture
+            .and_then(|texture| primitive.texcoords.get(texture.texcoord_set as usize))
+            .and_then(|values| values.get(vertex))
+            .copied()
+            .unwrap_or([0.0, 0.0])
+    };
+    primitive
+        .positions
         .iter()
-        .zip(mesh.normals.iter())
-        .zip(mesh.uvs.iter())
-        .map(|((pos, normal), uv)| ModelVertex {
-            position: *pos,
-            normal: *normal,
-            uv: *uv,
+        .enumerate()
+        .map(|(index, position)| ModelVertex {
+            position: *position,
+            normal: primitive.normals[index],
+            color: primitive
+                .colors
+                .first()
+                .and_then(|colors| colors.get(index))
+                .copied()
+                .unwrap_or([1.0; 4]),
+            base_color_uv: uv(material.base_color_texture, index),
+            normal_uv: uv(material.normal_texture, index),
+            metallic_roughness_uv: uv(material.metallic_roughness_texture, index),
+            occlusion_uv: uv(material.occlusion_texture, index),
+            emissive_uv: uv(material.emissive_texture, index),
+            ambient_uv: uv(material.ambient_texture, index),
+            specular_uv: uv(material.specular_texture, index),
+            shininess_uv: uv(material.shininess_texture, index),
+            opacity_uv: uv(material.opacity_texture, index),
         })
         .collect()
+}
+
+fn model_normal_matrix(transform: Mat4) -> Mat4 {
+    let normal = Mat3::from_mat4(transform).inverse().transpose();
+    if normal.is_finite() {
+        Mat4::from_mat3(normal)
+    } else {
+        Mat4::IDENTITY
+    }
+}
+
+fn upload_model_image(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    image: &ModelImage,
+) -> wgpu::Texture {
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: image.name.as_deref(),
+        size: wgpu::Extent3d {
+            width: image.width,
+            height: image.height,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    let unpadded_bytes_per_row = image.width as usize * 4;
+    let padded_bytes_per_row = unpadded_bytes_per_row.div_ceil(256) * 256;
+    let upload;
+    let data = if padded_bytes_per_row == unpadded_bytes_per_row {
+        image.data.as_ref()
+    } else {
+        upload = {
+            let mut padded = vec![0_u8; padded_bytes_per_row * image.height as usize];
+            for row in 0..image.height as usize {
+                let source = row * unpadded_bytes_per_row;
+                let destination = row * padded_bytes_per_row;
+                padded[destination..destination + unpadded_bytes_per_row]
+                    .copy_from_slice(&image.data[source..source + unpadded_bytes_per_row]);
+            }
+            padded
+        };
+        &upload
+    };
+    queue.write_texture(
+        wgpu::TexelCopyTextureInfo {
+            texture: &texture,
+            mip_level: 0,
+            origin: wgpu::Origin3d::ZERO,
+            aspect: wgpu::TextureAspect::All,
+        },
+        data,
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(padded_bytes_per_row as u32),
+            rows_per_image: Some(image.height),
+        },
+        wgpu::Extent3d {
+            width: image.width,
+            height: image.height,
+            depth_or_array_layers: 1,
+        },
+    );
+    texture
 }
 
 #[cfg(test)]
@@ -8341,8 +8614,9 @@ mod tests {
             SymbolWritingMode,
         },
         ColorRamp, ColorStop, ColumnInstance, ColumnInstanceSet, GeoCoord, GeoGrid,
-        MapMarkerInstance, MapMarkerInstanceSet, PointInstance, PointInstanceSet,
-        VisualizationOverlay,
+        MapMarkerInstance, MapMarkerInstanceSet, ModelBounds, ModelGeometry, ModelMaterialId,
+        ModelNode, ModelNodeId, ModelScene, ModelSceneId, ModelTexture, PointInstance,
+        PointInstanceSet, VisualizationOverlay,
     };
 
     fn visible_tile_with_fade(fade_opacity: f32) -> VisibleTile {
@@ -8448,6 +8722,14 @@ mod tests {
         }
     }
 
+    fn vector_batch_cache_needs_rebuild(
+        previous: Option<&VectorBatchCacheKey>,
+        next: &VectorBatchCacheKey,
+    ) -> bool {
+        // Cache rebuild is required whenever the compact key changes.
+        previous != Some(next)
+    }
+
     #[test]
     fn symbol_atlas_cache_key_ignores_symbol_order_for_same_glyph_set() {
         let a = vec![
@@ -8459,8 +8741,8 @@ mod tests {
             test_symbol("a", "AB", "Inter"),
         ];
 
-        let key_a = SymbolAtlasCacheKey::new(&a);
-        let key_b = SymbolAtlasCacheKey::new(&b);
+        let key_a = SymbolAtlasCacheKey::new(&a, SymbolProviderRevision(0));
+        let key_b = SymbolAtlasCacheKey::new(&b, SymbolProviderRevision(0));
 
         assert_eq!(key_a, key_b);
     }
@@ -8475,20 +8757,46 @@ mod tests {
             &a,
             DVec3::ZERO,
             rustial_engine::CameraProjection::WebMercator,
-            SymbolAtlasCacheKey::new(&a).fingerprint(),
+            SymbolAtlasCacheKey::new(&a, SymbolProviderRevision(0)).fingerprint(),
+            SymbolProviderRevision(0),
         );
         let key_b = SymbolBatchCacheKey::new(
             &b,
             DVec3::ZERO,
             rustial_engine::CameraProjection::WebMercator,
-            SymbolAtlasCacheKey::new(&b).fingerprint(),
+            SymbolAtlasCacheKey::new(&b, SymbolProviderRevision(0)).fingerprint(),
+            SymbolProviderRevision(0),
         );
 
         assert_ne!(key_a, key_b);
     }
 
+    #[test]
+    fn symbol_cache_keys_change_when_provider_revision_changes() {
+        let symbols = vec![test_symbol("a", "Main St", "Inter")];
+        let atlas_v0 = SymbolAtlasCacheKey::new(&symbols, SymbolProviderRevision(0));
+        let atlas_v1 = SymbolAtlasCacheKey::new(&symbols, SymbolProviderRevision(1));
+        assert_ne!(atlas_v0, atlas_v1);
+
+        let batch_v0 = SymbolBatchCacheKey::new(
+            &symbols,
+            DVec3::ZERO,
+            rustial_engine::CameraProjection::WebMercator,
+            atlas_v0.fingerprint(),
+            SymbolProviderRevision(0),
+        );
+        let batch_v1 = SymbolBatchCacheKey::new(
+            &symbols,
+            DVec3::ZERO,
+            rustial_engine::CameraProjection::WebMercator,
+            atlas_v1.fingerprint(),
+            SymbolProviderRevision(1),
+        );
+        assert_ne!(batch_v0, batch_v1);
+    }
+
     fn simple_vector_mesh() -> VectorMeshData {
-        VectorMeshData {
+        let mut mesh = VectorMeshData {
             layer_name: "roads".to_owned(),
             data_generation: 1,
             batch_index: 0,
@@ -8500,7 +8808,158 @@ mod tests {
             ],
             indices: vec![0, 1, 2],
             ..VectorMeshData::default()
+        };
+        mesh.refresh_cache_fingerprint();
+        mesh
+    }
+
+    fn simple_circle_vector_mesh() -> VectorMeshData {
+        let mut mesh = VectorMeshData {
+            layer_name: "stations".to_owned(),
+            data_generation: 1,
+            render_mode: VectorRenderMode::Circle,
+            circle_instances: vec![rustial_engine::CircleInstanceData {
+                center: [1.0, 2.0, 3.0],
+                radius: 10.0,
+                color: [0.1, 0.2, 0.3, 0.4],
+                stroke_color: [0.5, 0.6, 0.7, 0.8],
+                stroke_width: 2.0,
+                blur: 0.25,
+            }],
+            ..VectorMeshData::default()
+        };
+        mesh.refresh_cache_fingerprint();
+        mesh
+    }
+
+    fn simple_model_asset() -> ModelAsset {
+        ModelAsset::new(
+            vec![ModelScene {
+                name: None,
+                roots: vec![ModelNodeId::new(0)],
+            }],
+            Some(ModelSceneId::new(0)),
+            vec![ModelNode {
+                name: None,
+                local_transform: glam::DMat4::IDENTITY,
+                geometry: Some(ModelGeometryId::new(0)),
+                children: Vec::new(),
+            }],
+            vec![ModelGeometry {
+                name: None,
+                primitives: vec![ModelPrimitive {
+                    positions: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+                    normals: vec![[0.0, 0.0, 1.0]; 3],
+                    tangents: None,
+                    texcoords: vec![vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]]],
+                    colors: vec![],
+                    indices: vec![0, 1, 2],
+                    material: ModelMaterialId::new(0),
+                }],
+            }],
+            vec![PbrMaterial::default()],
+            vec![],
+            glam::DMat4::IDENTITY,
+        )
+        .expect("valid model asset")
+    }
+
+    fn simple_model_draw(transform: Mat4) -> PreparedModelDraw {
+        PreparedModelDraw {
+            asset: simple_model_asset(),
+            placement: 7,
+            scene: ModelSceneId::new(0),
+            geometry: ModelGeometryId::new(0),
+            primitive: 0,
+            transform,
+            bounds: ModelBounds {
+                min: DVec3::ZERO,
+                max: DVec3::ONE,
+            },
         }
+    }
+
+    #[test]
+    fn model_asset_clones_retain_stable_allocation_identity() {
+        let asset = simple_model_asset();
+        let cloned = asset.clone();
+        assert!(asset.ptr_eq(&cloned));
+    }
+
+    #[test]
+    fn prepared_transform_identity_tracks_exact_matrix_changes() {
+        let draw = simple_model_draw(Mat4::IDENTITY);
+        let exact_a = ModelTransformExactIdentity::new(std::slice::from_ref(&draw));
+        let mut changed = draw;
+        changed.transform.w_axis.x += 0.0001;
+        let exact_b = ModelTransformExactIdentity::new(std::slice::from_ref(&changed));
+        assert_ne!(exact_a, exact_b);
+    }
+
+    #[test]
+    fn model_vertices_honor_each_texture_texcoord_set_and_vertex_color() {
+        let mut primitive = simple_model_asset().geometries()[0].primitives[0].clone();
+        primitive.texcoords.push(vec![[0.25, 0.5]; 3]);
+        primitive.colors.push(vec![[0.25, 0.5, 0.75, 1.0]; 3]);
+        let material = PbrMaterial {
+            base_color_texture: Some(ModelTexture {
+                image: rustial_engine::ModelImageId::new(0),
+                texcoord_set: 0,
+            }),
+            normal_texture: Some(ModelTexture {
+                image: rustial_engine::ModelImageId::new(0),
+                texcoord_set: 1,
+            }),
+            ..PbrMaterial::default()
+        };
+        let vertices = build_model_vertices(&primitive, &material);
+        assert_eq!(vertices[0].base_color_uv, [0.0, 0.0]);
+        assert_eq!(vertices[0].normal_uv, [0.25, 0.5]);
+        assert_eq!(vertices[0].color, [0.25, 0.5, 0.75, 1.0]);
+    }
+
+    fn test_vector_batch_cache_key(meshes: &[VectorMeshData]) -> VectorBatchCacheKey {
+        let layers = meshes
+            .iter()
+            .map(|mesh| vector_mesh_fingerprint(mesh, mesh.compute_cache_fingerprint()))
+            .collect();
+        VectorBatchCacheKey::new(layers, DVec3::ZERO)
+    }
+
+    #[test]
+    fn batch_cache_keys_use_exact_sub_centimeter_origin_bits() {
+        let origin_a = DVec3::new(10.0, 20.0, 30.0);
+        let origin_b = DVec3::new(10.004, 20.0, 30.0);
+
+        let tile_a =
+            TileBatchCacheKey::new(&[], origin_a, rustial_engine::CameraProjection::WebMercator);
+        let tile_b =
+            TileBatchCacheKey::new(&[], origin_b, rustial_engine::CameraProjection::WebMercator);
+        assert_ne!(tile_a.origin, tile_b.origin);
+
+        let vector_a = VectorBatchCacheKey::new(Vec::new(), origin_a);
+        let vector_b = VectorBatchCacheKey::new(Vec::new(), origin_b);
+        assert_ne!(vector_a.origin, vector_b.origin);
+
+        let symbol_a = SymbolBatchCacheKey::new(
+            &[],
+            origin_a,
+            rustial_engine::CameraProjection::WebMercator,
+            0,
+            SymbolProviderRevision::default(),
+        );
+        let symbol_b = SymbolBatchCacheKey::new(
+            &[],
+            origin_b,
+            rustial_engine::CameraProjection::WebMercator,
+            0,
+            SymbolProviderRevision::default(),
+        );
+        assert_ne!(symbol_a.origin, symbol_b.origin);
+        assert_ne!(
+            exact_scene_origin_key(origin_a),
+            exact_scene_origin_key(origin_b)
+        );
     }
 
     #[test]
@@ -8512,8 +8971,8 @@ mod tests {
         assert_eq!(a[0].positions.len(), b[0].positions.len());
         assert_eq!(a[0].indices.len(), b[0].indices.len());
 
-        let key_a = VectorBatchCacheKey::new(&a, DVec3::ZERO);
-        let key_b = VectorBatchCacheKey::new(&b, DVec3::ZERO);
+        let key_a = test_vector_batch_cache_key(&a);
+        let key_b = test_vector_batch_cache_key(&b);
 
         assert_ne!(key_a, key_b);
     }
@@ -8527,10 +8986,118 @@ mod tests {
         assert_eq!(a[0].indices.len(), b[0].indices.len());
         assert_eq!(a[0].data_generation, b[0].data_generation);
 
-        let key_a = VectorBatchCacheKey::new(&a, DVec3::ZERO);
-        let key_b = VectorBatchCacheKey::new(&b, DVec3::ZERO);
+        let key_a = test_vector_batch_cache_key(&a);
+        let key_b = test_vector_batch_cache_key(&b);
 
         assert_ne!(key_a, key_b);
+        assert!(vector_batch_cache_needs_rebuild(Some(&key_a), &key_b));
+    }
+
+    #[test]
+    fn vector_batch_cache_key_ignores_stale_precomputed_mesh_fingerprint() {
+        let a = vec![simple_vector_mesh()];
+        let mut b = a.clone();
+        // Mutate payload without refreshing `cache_fingerprint`: cache-key
+        // generation must still detect the content delta.
+        b[0].positions[1][1] += 3.5;
+        let key_a = test_vector_batch_cache_key(&a);
+        let key_b = test_vector_batch_cache_key(&b);
+        assert_ne!(key_a, key_b);
+    }
+
+    #[test]
+    fn vector_batch_cache_rebuilds_for_each_same_size_circle_field_update() {
+        type CircleMutation = fn(&mut rustial_engine::CircleInstanceData);
+        let cases: [(&str, CircleMutation); 6] = [
+            ("center", |circle| circle.center[0] += 1.0),
+            ("radius", |circle| circle.radius += 1.0),
+            ("color", |circle| circle.color[0] += 0.1),
+            ("stroke_color", |circle| circle.stroke_color[0] += 0.1),
+            ("stroke_width", |circle| circle.stroke_width += 1.0),
+            ("blur", |circle| circle.blur += 0.1),
+        ];
+
+        for (field, update) in cases {
+            let a = vec![simple_circle_vector_mesh()];
+            let mut b = a.clone();
+            update(&mut b[0].circle_instances[0]);
+            // Circle payload is part of the precomputed mesh fingerprint.
+            b[0].refresh_cache_fingerprint();
+            assert_eq!(
+                a[0].circle_instances.len(),
+                b[0].circle_instances.len(),
+                "{field} mutation must preserve circle count"
+            );
+            assert_eq!(
+                a[0].data_generation, b[0].data_generation,
+                "{field} mutation must be detected independently of geometry generation"
+            );
+
+            let key_a = test_vector_batch_cache_key(&a);
+            let key_b = test_vector_batch_cache_key(&b);
+
+            assert_ne!(key_a, key_b, "{field} must invalidate the cache key");
+            assert!(
+                vector_batch_cache_needs_rebuild(Some(&key_a), &key_b),
+                "{field} update must trigger a GPU batch rebuild"
+            );
+        }
+    }
+
+    #[test]
+    fn model_transform_fingerprint_changes_for_exact_prepared_matrix_change() {
+        let a = vec![simple_model_draw(Mat4::IDENTITY)];
+        let mut b = a.clone();
+        b[0].transform.w_axis.x += 0.000_1;
+        let key_a = WgpuMapRenderer::model_transform_fingerprint(&a);
+        let key_b = WgpuMapRenderer::model_transform_fingerprint(&b);
+        assert_ne!(key_a, key_b);
+    }
+
+    #[test]
+    fn model_normal_matrix_is_inverse_transpose_for_nonuniform_scale() {
+        let transform = Mat4::from_scale(glam::Vec3::new(2.0, 4.0, 8.0));
+        let normal = model_normal_matrix(transform);
+        assert_eq!(normal.x_axis.x, 0.5);
+        assert_eq!(normal.y_axis.y, 0.25);
+        assert_eq!(normal.z_axis.z, 0.125);
+    }
+
+    #[test]
+    fn select_lru_eviction_keys_evicts_oldest_entries_until_budget_fits() {
+        let candidates = vec![
+            CacheEvictionCandidate {
+                key: 1_u32,
+                last_used_epoch: 4,
+                bytes: 50,
+            },
+            CacheEvictionCandidate {
+                key: 2_u32,
+                last_used_epoch: 1,
+                bytes: 40,
+            },
+            CacheEvictionCandidate {
+                key: 3_u32,
+                last_used_epoch: 2,
+                bytes: 35,
+            },
+        ];
+        let evicted = select_lru_eviction_keys(&candidates, 125, 60);
+        assert_eq!(evicted, vec![2, 3]);
+    }
+
+    #[test]
+    fn material_uniform_encodes_alpha_and_sidedness_flags() {
+        let material = PbrMaterial {
+            alpha_mode: AlphaMode::Blend,
+            double_sided: true,
+            shininess: Some(32.0),
+            ..PbrMaterial::default()
+        };
+        let uniform = build_material_uniform(&material);
+        assert_ne!(uniform.flags[0] & MaterialFlags::ALPHA_BLEND, 0);
+        assert_ne!(uniform.flags[0] & MaterialFlags::DOUBLE_SIDED, 0);
+        assert_eq!(uniform.surface[3], 32.0);
     }
 
     #[test]

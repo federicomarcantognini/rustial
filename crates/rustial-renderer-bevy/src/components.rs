@@ -381,27 +381,26 @@ pub struct MapMarkerEntity {
 /// Marker component for 3D model entities.
 ///
 /// Used by [`sync_models`](crate::systems::model_sync::sync_models)
-/// to track which engine model instance each Bevy entity represents.
-///
-/// ## Rebuild strategy
-///
-/// Model entities use a **rebuild-on-change** lifecycle similar to
-/// vectors.  When the instance count matches, only the `Transform` is
-/// updated each frame (the model's `GeoCoord` is reprojected and the
-/// camera origin subtracted -- no `spawn_origin` needed because the
-/// transform is fully recomputed from the instance data).
-///
-/// When the instance count changes, all model entities are despawned
-/// and respawned from scratch.
-#[derive(Component)]
+/// to preserve the engine asset and primitive IDs for each
+/// [`PreparedModelDraw`](rustial_engine::PreparedModelDraw).
+#[derive(Component, Debug)]
 pub struct ModelEntity {
-    /// Index of the model instance in the engine's
-    /// [`model_instances`](rustial_engine::MapState::model_instances)
-    /// list.  Used by the reposition path to find the corresponding
-    /// instance without a full rebuild.
-    pub instance_index: usize,
-    /// Name of the model layer this entity belongs to.
-    pub layer_name: String,
+    /// Index of this primitive in [`MapState::model_draws`](rustial_engine::MapState::model_draws).
+    pub draw_index: usize,
+    /// Exact immutable source-asset identity.
+    pub asset_identity: rustial_engine::ModelAssetIdentity,
+    /// Placement index within the submitted engine placement slice.
+    pub placement: usize,
+    /// Selected source scene.
+    pub scene: rustial_engine::ModelSceneId,
+    /// Geometry containing the rendered primitive.
+    pub geometry: rustial_engine::ModelGeometryId,
+    /// Primitive index within `geometry`.
+    pub primitive: usize,
+    /// Material referenced by the primitive.
+    pub material: rustial_engine::ModelMaterialId,
+    /// Exact camera-relative transform supplied by the engine.
+    pub transform: glam::Mat4,
 }
 
 // ---------------------------------------------------------------------------

@@ -2,7 +2,9 @@ use crate::expression::BoolExpression;
 use crate::geometry::{Feature, FeatureCollection, Geometry, PropertyValue};
 use crate::layer::LayerId;
 use crate::layers::FeatureProvenance;
-use crate::query::feature_id_for_feature;
+use crate::query::{
+    bbox_overlaps, feature_id_for_feature, geometry_bbox, merge_bboxes_conservative, GeoBBox,
+};
 use crate::style::{feature_matches_filter, StyleEvalContext};
 use crate::symbols::{PlacedSymbol, SymbolAssetDependencies};
 use crate::tile_manager::VisibleTile;
@@ -273,6 +275,7 @@ pub(crate) fn build_streamed_vector_layer_payload(
                         feature_id,
                         feature_index: local_index,
                         geometry: feature.geometry.clone(),
+                        bbox: geometry_bbox(&feature.geometry),
                         properties: feature.properties.clone(),
                         provenance: Some(feature_provenance),
                     });
@@ -326,6 +329,7 @@ pub(crate) fn build_streamed_vector_layer_payload(
                             feature_id,
                             feature_index: local_index,
                             geometry: feature.geometry.clone(),
+                            bbox: geometry_bbox(&feature.geometry),
                             properties: feature.properties.clone(),
                             provenance: Some(feature_provenance),
                         });
@@ -337,9 +341,17 @@ pub(crate) fn build_streamed_vector_layer_payload(
 
         if !tile_features.is_empty() {
             let tile_fingerprint = fingerprint_tile_query_features(&tile_features);
+            let tile_bounds = tile_features
+                .iter()
+                .filter_map(|feature| feature.bbox)
+                .reduce(merge_bboxes_conservative);
+            // Build the shortlist grid once during payload construction.
+            let spatial_index = TileFeatureSpatialIndex::build(&tile_features, tile_bounds);
             tile_payloads.push(TileQueryPayload {
                 tile: visible.actual,
                 fingerprint: tile_fingerprint,
+                tile_bounds,
+                spatial_index,
                 features: tile_features,
             });
         }
@@ -501,6 +513,8 @@ pub(crate) struct TileQueryFeature {
     pub(crate) feature_id: String,
     pub(crate) feature_index: usize,
     pub(crate) geometry: crate::geometry::Geometry,
+    /// Conservative geometry AABB used by streamed query broad phases.
+    pub(crate) bbox: Option<GeoBBox>,
     pub(crate) properties: HashMap<String, PropertyValue>,
     pub(crate) provenance: Option<FeatureProvenance>,
 }
@@ -509,7 +523,210 @@ pub(crate) struct TileQueryFeature {
 pub(crate) struct TileQueryPayload {
     pub(crate) tile: TileId,
     pub(crate) fingerprint: u64,
+    /// Conservative union of all per-feature bounds for this tile payload.
+    pub(crate) tile_bounds: Option<GeoBBox>,
+    /// Spatial shortlist grid built once when the payload is assembled.
+    ///
+    /// Query call sites use this to visit only intersecting cells before exact
+    /// geometry checks, avoiding full payload scans for small query boxes.
+    spatial_index: Option<TileFeatureSpatialIndex>,
     pub(crate) features: Vec<TileQueryFeature>,
+}
+
+#[derive(Debug, Clone)]
+struct TileFeatureSpatialIndex {
+    min_lat: f64,
+    max_lat: f64,
+    min_lon_unwrapped: f64,
+    max_lon_unwrapped: f64,
+    center_lon: f64,
+    cols: usize,
+    rows: usize,
+    cell_lon_span: f64,
+    cell_lat_span: f64,
+    /// Feature indices for each cell in row-major order.
+    cells: Vec<Vec<usize>>,
+    /// Features without usable bounds are always included as conservative
+    /// candidates.
+    spill_indices: Vec<usize>,
+}
+
+impl TileFeatureSpatialIndex {
+    fn build(features: &[TileQueryFeature], tile_bounds: Option<GeoBBox>) -> Option<Self> {
+        let bounds = tile_bounds?;
+        if features.is_empty() {
+            return None;
+        }
+        let mut min_lat = bounds.min_lat;
+        let mut max_lat = bounds.max_lat;
+        let mut lat_span = (max_lat - min_lat).abs();
+        if !lat_span.is_finite() {
+            return None;
+        }
+        let (mut min_lon_unwrapped, mut max_lon_unwrapped) =
+            bbox_unwrapped_lon_interval(bounds, bounds.centre_lon)?;
+        let mut lon_span = (max_lon_unwrapped - min_lon_unwrapped).abs();
+        if !lon_span.is_finite() {
+            return None;
+        }
+        // Single-point payloads still benefit from indexing. Expand
+        // degenerate bounds to tiny spans so grid math stays finite.
+        if lat_span <= f64::EPSILON {
+            min_lat -= 1e-9;
+            max_lat += 1e-9;
+            lat_span = max_lat - min_lat;
+        }
+        if lon_span <= f64::EPSILON {
+            min_lon_unwrapped -= 1e-9;
+            max_lon_unwrapped += 1e-9;
+            lon_span = max_lon_unwrapped - min_lon_unwrapped;
+        }
+
+        let target_cells = ((features.len() as f64) / 8.0).sqrt().ceil() as usize;
+        let grid_dim = target_cells.clamp(2, 32);
+        let cols = grid_dim;
+        let rows = grid_dim;
+        let cell_lon_span = lon_span / cols as f64;
+        let cell_lat_span = lat_span / rows as f64;
+        if cell_lon_span <= f64::EPSILON || cell_lat_span <= f64::EPSILON {
+            return None;
+        }
+
+        let mut cells = vec![Vec::new(); cols * rows];
+        let mut spill_indices = Vec::new();
+        for (feature_index, feature) in features.iter().enumerate() {
+            let Some(feature_bounds) = feature.bbox else {
+                spill_indices.push(feature_index);
+                continue;
+            };
+            if !bbox_overlaps(&bounds, &feature_bounds) {
+                continue;
+            }
+            let Some((feature_min_lon, feature_max_lon)) =
+                bbox_unwrapped_lon_interval(feature_bounds, bounds.centre_lon)
+            else {
+                spill_indices.push(feature_index);
+                continue;
+            };
+
+            let row_start = cell_index_floor(feature_bounds.min_lat, min_lat, cell_lat_span, rows);
+            let row_end = cell_index_floor(feature_bounds.max_lat, min_lat, cell_lat_span, rows);
+            let col_start =
+                cell_index_floor(feature_min_lon, min_lon_unwrapped, cell_lon_span, cols);
+            let col_end = cell_index_floor(feature_max_lon, min_lon_unwrapped, cell_lon_span, cols);
+
+            for row in row_start..=row_end {
+                for col in col_start..=col_end {
+                    cells[row * cols + col].push(feature_index);
+                }
+            }
+        }
+
+        Some(Self {
+            min_lat,
+            max_lat,
+            min_lon_unwrapped,
+            max_lon_unwrapped,
+            center_lon: bounds.centre_lon,
+            cols,
+            rows,
+            cell_lon_span,
+            cell_lat_span,
+            cells,
+            spill_indices,
+        })
+    }
+
+    fn candidate_feature_indices(&self, query: &GeoBBox) -> Vec<usize> {
+        let Some((query_min_lon, query_max_lon)) =
+            bbox_unwrapped_lon_interval(*query, self.center_lon)
+        else {
+            return self.spill_indices.clone();
+        };
+        if query.max_lat < self.min_lat || query.min_lat > self.max_lat {
+            return self.spill_indices.clone();
+        }
+        if query_max_lon < self.min_lon_unwrapped || query_min_lon > self.max_lon_unwrapped {
+            return self.spill_indices.clone();
+        }
+
+        let min_lat = query.min_lat.max(self.min_lat);
+        let max_lat = query.max_lat.min(self.max_lat);
+        let min_lon = query_min_lon.max(self.min_lon_unwrapped);
+        let max_lon = query_max_lon.min(self.max_lon_unwrapped);
+        let row_start = cell_index_floor(min_lat, self.min_lat, self.cell_lat_span, self.rows);
+        let row_end = cell_index_floor(max_lat, self.min_lat, self.cell_lat_span, self.rows);
+        let col_start = cell_index_floor(
+            min_lon,
+            self.min_lon_unwrapped,
+            self.cell_lon_span,
+            self.cols,
+        );
+        let col_end = cell_index_floor(
+            max_lon,
+            self.min_lon_unwrapped,
+            self.cell_lon_span,
+            self.cols,
+        );
+
+        let mut candidate_refs = self.spill_indices.len();
+        for row in row_start..=row_end {
+            for col in col_start..=col_end {
+                candidate_refs += self.cells[row * self.cols + col].len();
+            }
+        }
+        // Deduplicate with a sparse set keyed by feature index so per-query
+        // work scales with visited cells/candidates, not full payload size.
+        let mut visited: HashSet<usize> = HashSet::with_capacity(candidate_refs);
+        let mut out = Vec::new();
+        for row in row_start..=row_end {
+            for col in col_start..=col_end {
+                for &feature_index in &self.cells[row * self.cols + col] {
+                    if visited.insert(feature_index) {
+                        out.push(feature_index);
+                    }
+                }
+            }
+        }
+        for &feature_index in &self.spill_indices {
+            if visited.insert(feature_index) {
+                out.push(feature_index);
+            }
+        }
+        out
+    }
+}
+
+fn wrap_longitude(lon: f64) -> f64 {
+    ((lon + 180.0).rem_euclid(360.0)) - 180.0
+}
+
+fn unwrap_longitude_near(lon: f64, center_lon: f64) -> f64 {
+    let wrapped_lon = wrap_longitude(lon);
+    let wrapped_center = wrap_longitude(center_lon);
+    wrapped_lon + ((wrapped_center - wrapped_lon) / 360.0).round() * 360.0
+}
+
+fn bbox_unwrapped_lon_interval(bbox: GeoBBox, center_lon: f64) -> Option<(f64, f64)> {
+    if !bbox.min_lon.is_finite()
+        || !bbox.max_lon.is_finite()
+        || !center_lon.is_finite()
+        || !bbox.min_lat.is_finite()
+        || !bbox.max_lat.is_finite()
+    {
+        return None;
+    }
+    let mut a = unwrap_longitude_near(bbox.min_lon, center_lon);
+    let mut b = unwrap_longitude_near(bbox.max_lon, center_lon);
+    if a > b {
+        std::mem::swap(&mut a, &mut b);
+    }
+    Some((a, b))
+}
+
+fn cell_index_floor(value: f64, min: f64, span: f64, count: usize) -> usize {
+    let raw = ((value - min) / span).floor() as isize;
+    raw.clamp(0, count.saturating_sub(1) as isize) as usize
 }
 
 #[derive(Debug, Clone)]
@@ -721,6 +938,55 @@ impl<'a> StreamedPayloadView<'a> {
         })
     }
 
+    /// Broad-phase shortlist for streamed payloads in a geographic bbox.
+    ///
+    /// The shortlist first rejects whole tile payloads by `tile_bounds`, then
+    /// rejects individual features by per-feature bounds before exact geometry
+    /// checks in picking/query call sites.
+    pub(crate) fn candidate_features_in_bbox(
+        self,
+        bbox: &GeoBBox,
+    ) -> Vec<StreamedPayloadFeatureRef<'a>> {
+        let mut out = Vec::new();
+        for payload in self.payloads {
+            if let Some(tile_bounds) = payload.tile_bounds {
+                if !bbox_overlaps(&tile_bounds, bbox) {
+                    continue;
+                }
+            }
+            if let Some(index) = &payload.spatial_index {
+                for feature_index in index.candidate_feature_indices(bbox) {
+                    let feature = &payload.features[feature_index];
+                    if let Some(feature_bounds) = feature.bbox {
+                        if !bbox_overlaps(&feature_bounds, bbox) {
+                            continue;
+                        }
+                    }
+                    out.push(StreamedPayloadFeatureRef {
+                        tile: payload.tile,
+                        feature,
+                    });
+                }
+                continue;
+            }
+
+            // Defensive fallback for manually built payloads in tests that do
+            // not carry the prebuilt spatial index.
+            for feature in &payload.features {
+                if let Some(feature_bounds) = feature.bbox {
+                    if !bbox_overlaps(&feature_bounds, bbox) {
+                        continue;
+                    }
+                }
+                out.push(StreamedPayloadFeatureRef {
+                    tile: payload.tile,
+                    feature,
+                });
+            }
+        }
+        out
+    }
+
     pub(crate) fn rebuild_feature_inputs(
         self,
     ) -> (FeatureCollection, Vec<Option<FeatureProvenance>>) {
@@ -809,6 +1075,22 @@ mod tests {
             actual,
             data: Some(TileData::Vector(VectorTileData::new(layers))),
             fade_opacity: 1.0,
+        }
+    }
+
+    fn payload_with_index(
+        tile: TileId,
+        fingerprint: u64,
+        tile_bounds: Option<GeoBBox>,
+        features: Vec<TileQueryFeature>,
+    ) -> TileQueryPayload {
+        let spatial_index = TileFeatureSpatialIndex::build(&features, tile_bounds);
+        TileQueryPayload {
+            tile,
+            fingerprint,
+            tile_bounds,
+            spatial_index,
+            features,
         }
     }
 
@@ -964,6 +1246,10 @@ mod tests {
         );
 
         assert_eq!(payload.tile_payloads.len(), 1);
+        assert!(
+            payload.tile_payloads[0].spatial_index.is_some(),
+            "streamed payloads should prebuild shortlist index"
+        );
         assert_eq!(payload.tile_payloads[0].features.len(), 1);
         assert_eq!(
             payload.tile_payloads[0].features[0].properties.get("kind"),
@@ -1037,16 +1323,18 @@ mod tests {
     fn streamed_payload_view_rebuilds_feature_inputs_and_tile_buckets() {
         let tile_a = TileId::new(4, 8, 8);
         let tile_b = TileId::new(4, 9, 8);
+        let alpha_coord = GeoCoord::from_lat_lon(51.5, -0.12);
+        let beta_coord = GeoCoord::from_lat_lon(51.5005, -0.11);
         let payloads = vec![
-            TileQueryPayload {
-                tile: tile_a,
-                fingerprint: 1,
-                features: vec![TileQueryFeature {
+            payload_with_index(
+                tile_a,
+                1,
+                Some(GeoBBox::from_geo_coords(&alpha_coord, &alpha_coord)),
+                vec![TileQueryFeature {
                     feature_id: "a".to_owned(),
                     feature_index: 0,
-                    geometry: Geometry::Point(Point {
-                        coord: GeoCoord::from_lat_lon(51.5, -0.12),
-                    }),
+                    geometry: Geometry::Point(Point { coord: alpha_coord }),
+                    bbox: Some(GeoBBox::from_geo_coords(&alpha_coord, &alpha_coord)),
                     properties: HashMap::from([(
                         "name".to_owned(),
                         PropertyValue::String("Alpha".to_owned()),
@@ -1056,16 +1344,16 @@ mod tests {
                         source_tile: Some(tile_a),
                     }),
                 }],
-            },
-            TileQueryPayload {
-                tile: tile_b,
-                fingerprint: 2,
-                features: vec![TileQueryFeature {
+            ),
+            payload_with_index(
+                tile_b,
+                2,
+                Some(GeoBBox::from_geo_coords(&beta_coord, &beta_coord)),
+                vec![TileQueryFeature {
                     feature_id: "b".to_owned(),
                     feature_index: 1,
-                    geometry: Geometry::Point(Point {
-                        coord: GeoCoord::from_lat_lon(51.5005, -0.11),
-                    }),
+                    geometry: Geometry::Point(Point { coord: beta_coord }),
+                    bbox: Some(GeoBBox::from_geo_coords(&beta_coord, &beta_coord)),
                     properties: HashMap::from([(
                         "name".to_owned(),
                         PropertyValue::String("Beta".to_owned()),
@@ -1075,7 +1363,7 @@ mod tests {
                         source_tile: Some(tile_b),
                     }),
                 }],
-            },
+            ),
         ];
 
         let view = StreamedPayloadView::new(&payloads);
@@ -1105,6 +1393,107 @@ mod tests {
                 .and_then(|entry| entry.source_tile),
             Some(tile_a)
         );
+    }
+
+    #[test]
+    fn streamed_payload_view_shortlists_features_by_bounds() {
+        let tile_a = TileId::new(4, 8, 8);
+        let tile_b = TileId::new(4, 9, 8);
+        let alpha_coord = GeoCoord::from_lat_lon(51.5, -0.12);
+        let beta_coord = GeoCoord::from_lat_lon(40.0, 120.0);
+        let payloads = vec![
+            payload_with_index(
+                tile_a,
+                1,
+                Some(GeoBBox::from_geo_coords(&alpha_coord, &alpha_coord)),
+                vec![TileQueryFeature {
+                    feature_id: "a".to_owned(),
+                    feature_index: 0,
+                    geometry: Geometry::Point(Point { coord: alpha_coord }),
+                    bbox: Some(GeoBBox::from_geo_coords(&alpha_coord, &alpha_coord)),
+                    properties: HashMap::new(),
+                    provenance: Some(FeatureProvenance {
+                        source_layer: Some("poi".to_owned()),
+                        source_tile: Some(tile_a),
+                    }),
+                }],
+            ),
+            payload_with_index(
+                tile_b,
+                2,
+                Some(GeoBBox::from_geo_coords(&beta_coord, &beta_coord)),
+                vec![TileQueryFeature {
+                    feature_id: "b".to_owned(),
+                    feature_index: 0,
+                    geometry: Geometry::Point(Point { coord: beta_coord }),
+                    bbox: Some(GeoBBox::from_geo_coords(&beta_coord, &beta_coord)),
+                    properties: HashMap::new(),
+                    provenance: Some(FeatureProvenance {
+                        source_layer: Some("poi".to_owned()),
+                        source_tile: Some(tile_b),
+                    }),
+                }],
+            ),
+        ];
+        let view = StreamedPayloadView::new(&payloads);
+        let query_bbox = GeoBBox::from_geo_coords(
+            &GeoCoord::from_lat_lon(51.49, -0.13),
+            &GeoCoord::from_lat_lon(51.51, -0.11),
+        );
+        let candidates = view.candidate_features_in_bbox(&query_bbox);
+        assert_eq!(candidates.len(), 1);
+        assert_eq!(candidates[0].feature.feature_id, "a");
+    }
+
+    #[test]
+    fn streamed_payload_shortlist_deduplicates_features_across_overlapping_cells() {
+        let tile = TileId::new(4, 8, 8);
+        let tile_bounds = GeoBBox::from_geo_coords(
+            &GeoCoord::from_lat_lon(51.49, -0.13),
+            &GeoCoord::from_lat_lon(51.51, -0.11),
+        );
+        let payloads = vec![payload_with_index(
+            tile,
+            1,
+            Some(tile_bounds),
+            vec![
+                TileQueryFeature {
+                    feature_id: "wide".to_owned(),
+                    feature_index: 0,
+                    geometry: Geometry::Point(Point {
+                        coord: GeoCoord::from_lat_lon(51.5, -0.12),
+                    }),
+                    // Span almost the whole tile so the index inserts this
+                    // feature into many grid cells; shortlist must still
+                    // return it once.
+                    bbox: Some(tile_bounds),
+                    properties: HashMap::new(),
+                    provenance: None,
+                },
+                TileQueryFeature {
+                    feature_id: "spill".to_owned(),
+                    feature_index: 1,
+                    geometry: Geometry::Point(Point {
+                        coord: GeoCoord::from_lat_lon(51.5, -0.121),
+                    }),
+                    // Force spill bucket participation to prove spill
+                    // candidates remain deduplicated with indexed matches.
+                    bbox: None,
+                    properties: HashMap::new(),
+                    provenance: None,
+                },
+            ],
+        )];
+        let view = StreamedPayloadView::new(&payloads);
+        let candidates = view.candidate_features_in_bbox(&tile_bounds);
+        assert_eq!(candidates.len(), 2);
+        let ids: HashSet<&str> = candidates
+            .iter()
+            .map(|entry| entry.feature.feature_id.as_str())
+            .collect();
+        assert_eq!(ids.len(), 2);
+        assert!(ids.contains("wide"));
+        assert!(ids.contains("spill"));
     }
 
     #[test]

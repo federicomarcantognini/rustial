@@ -19,6 +19,7 @@
 mod inner {
     use std::collections::HashMap;
     use std::sync::Arc;
+    use std::sync::{Mutex, OnceLock};
 
     // Re-import parent module types (symbols/mod.rs).
     use crate::symbols::{GlyphProvider, GlyphRaster, SymbolTextTransform, SymbolWritingMode};
@@ -713,6 +714,31 @@ mod inner {
             text: display_text,
             writing_mode: options.writing_mode,
         })
+    }
+
+    /// Process-wide font registry for shaping call sites that do not carry an
+    /// explicit registry handle through their API boundary.
+    pub fn global_font_registry() -> &'static Mutex<FontRegistry> {
+        static REGISTRY: OnceLock<Mutex<FontRegistry>> = OnceLock::new();
+        REGISTRY.get_or_init(|| Mutex::new(FontRegistry::new()))
+    }
+
+    /// Register a font family in the process-wide shaping registry.
+    pub fn register_global_font(family_name: impl Into<String>, font: OwnedFont) {
+        let lock = global_font_registry();
+        if let Ok(mut registry) = lock.lock() {
+            registry.register(family_name, font);
+        }
+    }
+
+    /// Shape text via the process-wide registry.
+    pub fn shape_text_with_global_registry(
+        text: &str,
+        options: &ShapeTextOptions,
+    ) -> Option<ShapedText> {
+        let lock = global_font_registry();
+        let mut registry = lock.lock().ok()?;
+        shape_text(text, &mut registry, options)
     }
 
     // -----------------------------------------------------------------------

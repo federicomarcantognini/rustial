@@ -575,10 +575,10 @@ impl MapState {
                 continue;
             }
             if let Some(model_layer) = layer.as_any().downcast_ref::<crate::layers::ModelLayer>() {
-                models.extend(model_layer.instances.iter().cloned());
+                models.extend(model_layer.placements.iter().cloned());
             }
         }
-        self.model_instances = Arc::new(models);
+        self.model_placements = Arc::new(models);
 
         // -- Dispatch streamed vector buckets through the pipeline -----------
         let pipeline = self.async_pipeline.as_mut().expect("checked above");

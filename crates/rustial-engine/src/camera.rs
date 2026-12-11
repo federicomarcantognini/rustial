@@ -653,6 +653,29 @@ impl Camera {
         Some(self.projection.unproject(&world))
     }
 
+    /// Intersect a screen ray with the current "ground" surface and return
+    /// the hit in world coordinates.
+    ///
+    /// For flat projections this is the `z = 0` plane. For globe projection,
+    /// this returns the corresponding projected world point on the sphere.
+    pub fn screen_to_world_on_ground(&self, px: f64, py: f64) -> Option<rustial_math::WorldCoord> {
+        if matches!(self.projection, CameraProjection::Globe) {
+            let geo = self.screen_to_geo_on_globe(px, py)?;
+            return Some(self.projection.project(&geo));
+        }
+
+        let (origin, dir) = self.screen_to_ray(px, py);
+        if dir.z.abs() < 1e-12 {
+            return None;
+        }
+        let t = -origin.z / dir.z;
+        if t < 0.0 {
+            return None;
+        }
+        let hit = origin + dir * t;
+        Some(rustial_math::WorldCoord::new(hit.x, hit.y, 0.0))
+    }
+
     /// Project a geographic coordinate to a screen-space pixel position.
     ///
     /// Returns `(px, py)` in logical pixels with `(0, 0)` at the

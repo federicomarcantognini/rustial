@@ -25,13 +25,13 @@
 //! The fingerprint is a rolling hash of the engine state aspects that
 //! drive Bevy entity sync:
 //!
-//! - camera origin (quantised)
+//! - camera origin (exact)
 //! - camera pitch / yaw / distance (quantised)
 //! - camera projection + mode
 //! - visible tile count + every target tile ID
 //! - terrain mesh count + first/last tile IDs + generations
 //! - vector mesh count + first/last vertex/index counts
-//! - model instance count
+//! - model draw identities, IDs, and transforms
 //! - placed symbol count
 //! - visualization overlay identities and generations
 //! - background colour
@@ -104,10 +104,11 @@ fn compute_frame_fingerprint(state: &rustial_engine::MapState) -> u64 {
     let cam = state.camera();
     let origin = state.scene_world_origin();
 
-    // Camera origin (quantised to centimetres).
-    hash_i64(&mut h, (origin.x * 100.0) as i64);
-    hash_i64(&mut h, (origin.y * 100.0) as i64);
-    hash_i64(&mut h, (origin.z * 100.0) as i64);
+    // Camera origin is hashed exactly. A sub-centimetre origin shift must still
+    // invalidate camera-relative model transforms.
+    hash_u64(&mut h, origin.x.to_bits());
+    hash_u64(&mut h, origin.y.to_bits());
+    hash_u64(&mut h, origin.z.to_bits());
 
     // Camera orientation (quantised to milliradians).
     hash_i64(&mut h, (cam.pitch() * 1000.0) as i64);
@@ -157,8 +158,21 @@ fn compute_frame_fingerprint(state: &rustial_engine::MapState) -> u64 {
         hash_u64(&mut h, vmesh.indices.len() as u64);
     }
 
-    // Model instances.
-    hash_u64(&mut h, state.model_instances().len() as u64);
+    // Engine-prepared model draws. Asset identity is the immutable revision;
+    // IDs preserve the selected source primitive and the exact transform
+    // captures camera-origin changes without quantisation.
+    let model_draws = state.model_draws();
+    hash_u64(&mut h, model_draws.len() as u64);
+    for draw in model_draws {
+        hash_u64(&mut h, draw.asset.identity().as_usize() as u64);
+        hash_u64(&mut h, draw.placement as u64);
+        hash_u64(&mut h, draw.scene.index() as u64);
+        hash_u64(&mut h, draw.geometry.index() as u64);
+        hash_u64(&mut h, draw.primitive as u64);
+        for value in draw.transform.to_cols_array() {
+            hash_u64(&mut h, value.to_bits() as u64);
+        }
+    }
 
     // Symbols.
     hash_u64(&mut h, state.placed_symbols().len() as u64);

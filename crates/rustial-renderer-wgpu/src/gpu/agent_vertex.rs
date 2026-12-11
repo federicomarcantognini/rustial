@@ -43,7 +43,7 @@ impl AgentVertex {
 /// `position` is camera-relative meters (host render frame), matching
 /// every other overlay type's coordinate convention. `heading` is
 /// radians, 0 = north, using the same rotation convention as
-/// `ModelInstance::heading`.
+/// a model placement's heading.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Pod, Zeroable)]
 pub struct AgentInstanceData {

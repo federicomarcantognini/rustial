@@ -19,6 +19,20 @@ use rustial_engine::{
     LineStyleLayer,
     MapState,
     MapStyle,
+    ModelAsset,
+    ModelGeometry,
+    ModelGeometryId,
+    ModelImage,
+    ModelImageId,
+    ModelMaterialId,
+    ModelNode,
+    ModelNodeId,
+    ModelPlacement,
+    ModelPrimitive,
+    ModelScene,
+    ModelSceneId,
+    ModelTexture,
+    PbrMaterial,
     Point,
     Polygon,
     StyleDocument,
@@ -100,6 +114,89 @@ fn create_device() -> Option<(wgpu::Device, wgpu::Queue, wgpu::TextureFormat)> {
         };
 
     Some((device, queue, wgpu::TextureFormat::Rgba8UnormSrgb))
+}
+
+#[test]
+fn prepared_model_draws_render_with_shared_asset_resource_caches() {
+    let Some((device, queue, format)) = create_device() else {
+        eprintln!("Skipping prepared model headless test: no suitable adapter/device available");
+        return;
+    };
+    let image = ModelImage::new(1, 1, vec![255, 255, 255, 255], Some("white".into()));
+    let triangle = |offset: f32| ModelPrimitive {
+        positions: vec![
+            [offset, 0.0, 0.0],
+            [offset + 1.0, 0.0, 0.0],
+            [offset + 0.5, 1.0, 0.0],
+        ],
+        normals: vec![[0.0, 0.0, 1.0]; 3],
+        tangents: None,
+        texcoords: vec![vec![[0.0, 0.0], [1.0, 0.0], [0.5, 1.0]]],
+        colors: vec![],
+        indices: vec![0, 1, 2],
+        material: ModelMaterialId::new(0),
+    };
+    let asset = ModelAsset::new(
+        vec![ModelScene {
+            name: Some("headless".into()),
+            roots: vec![ModelNodeId::new(0)],
+        }],
+        Some(ModelSceneId::new(0)),
+        vec![ModelNode {
+            name: None,
+            local_transform: glam::DMat4::IDENTITY,
+            geometry: Some(ModelGeometryId::new(0)),
+            children: vec![],
+        }],
+        vec![ModelGeometry {
+            name: None,
+            primitives: vec![triangle(-1.0), triangle(0.0)],
+        }],
+        vec![PbrMaterial {
+            base_color_factor: [1.0, 0.0, 0.0, 1.0],
+            base_color_texture: Some(ModelTexture {
+                image: ModelImageId::new(0),
+                texcoord_set: 0,
+            }),
+            ..PbrMaterial::default()
+        }],
+        vec![image],
+        glam::DMat4::IDENTITY,
+    )
+    .expect("valid headless model asset");
+    let position = rustial_math::GeoCoord::from_lat_lon(0.0, 0.0);
+    let placements = [
+        ModelPlacement {
+            scale: 1_000.0,
+            ..ModelPlacement::new(asset.clone(), position)
+        },
+        ModelPlacement {
+            scale: 1_000.0,
+            ..ModelPlacement::new(asset, position)
+        },
+    ];
+    let mut state = MapState::new();
+    state.set_viewport(WIDTH, HEIGHT);
+    state.set_camera_target(position);
+    state.set_camera_distance(5_000.0);
+    state.set_camera_pitch(35_f64.to_radians());
+    state.set_model_placements(placements.to_vec());
+    state.update();
+    let frame = state.frame_output();
+    assert_eq!(frame.models.len(), 4);
+    assert_eq!(frame.models[0].placement, 0);
+    assert_eq!(frame.models[2].placement, 1);
+
+    let mut renderer = WgpuMapRenderer::new(&device, &queue, format, WIDTH, HEIGHT);
+    let pixels = renderer
+        .render_to_buffer(&state, &device, &queue, &[], state.vector_meshes())
+        .expect("render prepared model draws");
+    assert!(pixels.chunks_exact(4).any(|pixel| pixel[0] > pixel[1]));
+
+    let diagnostics = renderer.model_cache_diagnostics();
+    assert_eq!(diagnostics.geometry_entries, 2);
+    assert_eq!(diagnostics.material_entries, 1);
+    assert_eq!(diagnostics.image_entries, 1);
 }
 
 fn build_visualization_state() -> MapState {
@@ -705,7 +802,6 @@ fn render_terrain_frame(include_hillshade: bool) -> Option<Vec<u8>> {
         color_view: &color_view,
         visible_tiles: state.visible_tiles(),
         vector_meshes: state.vector_meshes(),
-        model_instances: state.model_instances(),
         clear_color: state.background_color().unwrap_or([0.86, 0.91, 0.98, 1.0]),
     });
 
@@ -1179,7 +1275,6 @@ fn render_pitched_multi_frame(frame_count: usize) -> Option<Vec<Vec<u8>>> {
             color_view: &color_view,
             visible_tiles: state.visible_tiles(),
             vector_meshes: state.vector_meshes(),
-            model_instances: state.model_instances(),
             clear_color: state.background_color().unwrap_or([0.86, 0.91, 0.98, 1.0]),
         });
 
@@ -1303,7 +1398,6 @@ fn visualization_steady_state_reuses_retained_resources() {
         color_view: &color_view,
         visible_tiles: state.visible_tiles(),
         vector_meshes: state.vector_meshes(),
-        model_instances: state.model_instances(),
         clear_color: state.background_color().unwrap_or([0.86, 0.91, 0.98, 1.0]),
     });
     let first = renderer.visualization_perf_stats();
@@ -1318,7 +1412,6 @@ fn visualization_steady_state_reuses_retained_resources() {
         color_view: &color_view,
         visible_tiles: state.visible_tiles(),
         vector_meshes: state.vector_meshes(),
-        model_instances: state.model_instances(),
         clear_color: state.background_color().unwrap_or([0.86, 0.91, 0.98, 1.0]),
     });
     let second = renderer.visualization_perf_stats();
@@ -1364,7 +1457,6 @@ fn grid_scalar_value_update_uses_texture_update_without_rebuild() {
         color_view: &color_view,
         visible_tiles: state.visible_tiles(),
         vector_meshes: state.vector_meshes(),
-        model_instances: state.model_instances(),
         clear_color: state.background_color().unwrap_or([0.86, 0.91, 0.98, 1.0]),
     });
 
@@ -1408,7 +1500,6 @@ fn grid_scalar_value_update_uses_texture_update_without_rebuild() {
         color_view: &color_view,
         visible_tiles: state.visible_tiles(),
         vector_meshes: state.vector_meshes(),
-        model_instances: state.model_instances(),
         clear_color: state.background_color().unwrap_or([0.86, 0.91, 0.98, 1.0]),
     });
 
@@ -1452,7 +1543,6 @@ fn large_grid_scalar_value_update_records_single_retained_upload() {
         color_view: &color_view,
         visible_tiles: state.visible_tiles(),
         vector_meshes: state.vector_meshes(),
-        model_instances: state.model_instances(),
         clear_color: state.background_color().unwrap_or([0.86, 0.91, 0.98, 1.0]),
     });
 
@@ -1465,7 +1555,6 @@ fn large_grid_scalar_value_update_records_single_retained_upload() {
         color_view: &color_view,
         visible_tiles: state.visible_tiles(),
         vector_meshes: state.vector_meshes(),
-        model_instances: state.model_instances(),
         clear_color: state.background_color().unwrap_or([0.86, 0.91, 0.98, 1.0]),
     });
 
@@ -1507,7 +1596,6 @@ fn large_column_update_records_partial_retained_writes() {
         color_view: &color_view,
         visible_tiles: state.visible_tiles(),
         vector_meshes: state.vector_meshes(),
-        model_instances: state.model_instances(),
         clear_color: state.background_color().unwrap_or([0.86, 0.91, 0.98, 1.0]),
     });
 
@@ -1520,7 +1608,6 @@ fn large_column_update_records_partial_retained_writes() {
         color_view: &color_view,
         visible_tiles: state.visible_tiles(),
         vector_meshes: state.vector_meshes(),
-        model_instances: state.model_instances(),
         clear_color: state.background_color().unwrap_or([0.86, 0.91, 0.98, 1.0]),
     });
 
@@ -1563,7 +1650,6 @@ fn point_cloud_render_produces_retained_overlay_output() {
         color_view: &color_view,
         visible_tiles: state.visible_tiles(),
         vector_meshes: state.vector_meshes(),
-        model_instances: state.model_instances(),
         clear_color: state.background_color().unwrap_or([0.86, 0.91, 0.98, 1.0]),
     });
 
@@ -1653,7 +1739,6 @@ fn point_cloud_update_preserves_overlay_identity() {
         color_view: &color_view,
         visible_tiles: state.visible_tiles(),
         vector_meshes: state.vector_meshes(),
-        model_instances: state.model_instances(),
         clear_color: state.background_color().unwrap_or([0.86, 0.91, 0.98, 1.0]),
     });
 
@@ -1693,7 +1778,6 @@ fn point_cloud_update_preserves_overlay_identity() {
         color_view: &color_view,
         visible_tiles: state.visible_tiles(),
         vector_meshes: state.vector_meshes(),
-        model_instances: state.model_instances(),
         clear_color: state.background_color().unwrap_or([0.86, 0.91, 0.98, 1.0]),
     });
 
@@ -1737,7 +1821,6 @@ fn large_point_cloud_update_records_partial_retained_writes() {
         color_view: &color_view,
         visible_tiles: state.visible_tiles(),
         vector_meshes: state.vector_meshes(),
-        model_instances: state.model_instances(),
         clear_color: state.background_color().unwrap_or([0.86, 0.91, 0.98, 1.0]),
     });
 
@@ -1750,7 +1833,6 @@ fn large_point_cloud_update_records_partial_retained_writes() {
         color_view: &color_view,
         visible_tiles: state.visible_tiles(),
         vector_meshes: state.vector_meshes(),
-        model_instances: state.model_instances(),
         clear_color: state.background_color().unwrap_or([0.86, 0.91, 0.98, 1.0]),
     });
 
@@ -2188,7 +2270,6 @@ fn render_vector_frame(layers: Vec<Box<dyn rustial_engine::Layer>>) -> Option<Ve
         color_view: &color_view,
         visible_tiles: state.visible_tiles(),
         vector_meshes: state.vector_meshes(),
-        model_instances: state.model_instances(),
         clear_color: [1.0, 1.0, 1.0, 1.0],
     });
 
@@ -2441,7 +2522,6 @@ fn vector_fill_extrusion_pipeline_renders_non_trivial_output() {
         color_view: &color_view,
         visible_tiles: state.visible_tiles(),
         vector_meshes: state.vector_meshes(),
-        model_instances: state.model_instances(),
         clear_color: [1.0, 1.0, 1.0, 1.0],
     });
 
@@ -2796,7 +2876,6 @@ fn render_streamed_vector_frame(
         color_view: &color_view,
         visible_tiles: state.visible_tiles(),
         vector_meshes: state.vector_meshes(),
-        model_instances: state.model_instances(),
         clear_color: [1.0, 1.0, 1.0, 1.0],
     });
 
@@ -3120,7 +3199,6 @@ fn streamed_source_reload_updates_rendered_output() {
         color_view: &color_view,
         visible_tiles: state.visible_tiles(),
         vector_meshes: state.vector_meshes(),
-        model_instances: state.model_instances(),
         clear_color: [1.0, 1.0, 1.0, 1.0],
     });
 
@@ -3305,7 +3383,6 @@ fn render_fog_frame(pitch_rad: f64, fog: Option<FogConfig>) -> Option<Vec<u8>> {
         color_view: &color_view,
         visible_tiles: state.visible_tiles(),
         vector_meshes: state.vector_meshes(),
-        model_instances: state.model_instances(),
         clear_color: state.computed_fog().clear_color,
     });
 
@@ -3601,7 +3678,6 @@ fn render_draped_terrain_frame() -> Option<Vec<u8>> {
         color_view: &color_view,
         visible_tiles: state.visible_tiles(),
         vector_meshes: state.vector_meshes(),
-        model_instances: state.model_instances(),
         clear_color: state.background_color().unwrap_or([0.86, 0.91, 0.98, 1.0]),
     });
 

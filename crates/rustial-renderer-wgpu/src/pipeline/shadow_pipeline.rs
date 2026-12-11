@@ -11,6 +11,7 @@ use crate::gpu::depth::DEPTH_FORMAT;
 use crate::gpu::fill_extrusion_vertex::FillExtrusionVertex;
 use crate::gpu::model_vertex::ModelVertex;
 use crate::gpu::VertexLayout;
+use crate::pipeline::model_pipeline::ModelTransformUniform;
 
 /// Uniform for the shadow depth pass (single light VP per cascade).
 #[repr(C)]
@@ -143,7 +144,9 @@ impl ShadowModelPipeline {
                     ty: wgpu::BindingType::Buffer {
                         ty: wgpu::BufferBindingType::Uniform,
                         has_dynamic_offset: true,
-                        min_binding_size: wgpu::BufferSize::new(64), // mat4x4<f32>
+                        min_binding_size: wgpu::BufferSize::new(std::mem::size_of::<
+                            ModelTransformUniform,
+                        >() as u64),
                     },
                     count: None,
                 }],

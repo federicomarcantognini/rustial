@@ -22,6 +22,10 @@ use crate::expression::{ExprEvalContext, Expression};
 use crate::geometry::{Feature, FeatureCollection, Geometry, PropertyValue};
 use crate::layer::{Layer, LayerId};
 use crate::query::{feature_id_for_feature, intrinsic_feature_id, FeatureState, FeatureStateId};
+#[cfg(feature = "text-shaping")]
+use crate::symbols::text_shaper::{
+    shape_text_with_global_registry, ShapeTextOptions, TextAnchor, TextJustify, ONE_EM,
+};
 use crate::symbols::{
     SymbolAnchor, SymbolCandidate, SymbolIconTextFit, SymbolPlacement, SymbolTextJustify,
     SymbolTextTransform, SymbolWritingMode,
@@ -31,9 +35,10 @@ use crate::tessellator;
 use crate::visualization::ColorRamp;
 use rustial_math::{GeoBounds, GeoCoord, TileId, WorldCoord};
 use std::any::Any;
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::{Hash, Hasher};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock, RwLock};
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -807,6 +812,203 @@ struct LinePlacementAnchor {
     distance: f64,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct LineLabelTextRunKey {
+    text: String,
+    font_stack: String,
+    size_px_bits: u32,
+    line_height_bits: u32,
+    letter_spacing_bits: u32,
+    writing_mode: SymbolWritingMode,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct LineLabelTextRunMetrics {
+    width_px: f64,
+    height_px: f64,
+}
+
+/// Runtime diagnostics for the shared line-label metrics cache.
+///
+/// These counters are intended for performance analysis and benchmarks so
+/// maintainers can quantify cache behavior under representative workloads.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct LineLabelMetricsCacheDiagnostics {
+    /// Number of cache hits observed by lookups.
+    pub hits: u64,
+    /// Number of cache misses observed by lookups.
+    pub misses: u64,
+    /// Number of new cache insertions.
+    pub inserts: u64,
+    /// Number of entries evicted by capacity pressure.
+    pub evictions: u64,
+    /// Number of entries currently resident across all shards.
+    pub resident_entries: usize,
+}
+
+struct LineLabelMetricsCacheShard {
+    text_runs: HashMap<LineLabelTextRunKey, LineLabelTextRunMetrics>,
+    lru_order: VecDeque<LineLabelTextRunKey>,
+    capacity: usize,
+}
+
+impl LineLabelMetricsCacheShard {
+    fn with_capacity(capacity: usize) -> Self {
+        Self {
+            text_runs: HashMap::new(),
+            lru_order: VecDeque::new(),
+            capacity: capacity.max(1),
+        }
+    }
+
+    fn get(&mut self, key: &LineLabelTextRunKey) -> Option<LineLabelTextRunMetrics> {
+        let metrics = self.text_runs.get(key).copied();
+        if metrics.is_some() {
+            // Refresh recency on hits so eviction is true LRU rather than
+            // insertion-order FIFO within this cache shard.
+            if let Some(position) = self.lru_order.iter().position(|entry| entry == key) {
+                let key = self.lru_order.remove(position).expect("position exists");
+                self.lru_order.push_back(key);
+            }
+        }
+        metrics
+    }
+
+    fn insert(
+        &mut self,
+        key: LineLabelTextRunKey,
+        metrics: LineLabelTextRunMetrics,
+    ) -> (bool, bool) {
+        if let std::collections::hash_map::Entry::Occupied(mut entry) =
+            self.text_runs.entry(key.clone())
+        {
+            entry.insert(metrics);
+            if let Some(position) = self.lru_order.iter().position(|entry| entry == &key) {
+                let key = self.lru_order.remove(position).expect("position exists");
+                self.lru_order.push_back(key);
+            }
+            return (false, false);
+        }
+        self.text_runs.insert(key.clone(), metrics);
+        self.lru_order.push_back(key);
+        let mut evicted = false;
+        while self.text_runs.len() > self.capacity {
+            if let Some(evict_key) = self.lru_order.pop_front() {
+                self.text_runs.remove(&evict_key);
+                evicted = true;
+            }
+        }
+        (true, evicted)
+    }
+}
+
+const LINE_LABEL_METRICS_CACHE_SHARDS: usize = 16;
+
+const LINE_LABEL_METRICS_CACHE_CAPACITY: usize = 4096;
+static LINE_LABEL_METRICS_CACHE_HITS: AtomicU64 = AtomicU64::new(0);
+static LINE_LABEL_METRICS_CACHE_MISSES: AtomicU64 = AtomicU64::new(0);
+static LINE_LABEL_METRICS_CACHE_INSERTS: AtomicU64 = AtomicU64::new(0);
+static LINE_LABEL_METRICS_CACHE_EVICTIONS: AtomicU64 = AtomicU64::new(0);
+
+/// The cache is sharded because label candidate generation may run across
+/// multiple threads. Each shard has an independent read/write lock and its
+/// own bounded LRU; misses measure outside the cache, and hit updates remain
+/// isolated to the selected shard.
+fn global_line_label_metrics_shards(
+) -> &'static [RwLock<LineLabelMetricsCacheShard>; LINE_LABEL_METRICS_CACHE_SHARDS] {
+    static CACHE: OnceLock<[RwLock<LineLabelMetricsCacheShard>; LINE_LABEL_METRICS_CACHE_SHARDS]> =
+        OnceLock::new();
+    CACHE.get_or_init(|| {
+        let shard_capacity =
+            LINE_LABEL_METRICS_CACHE_CAPACITY.div_ceil(LINE_LABEL_METRICS_CACHE_SHARDS);
+        std::array::from_fn(|_| {
+            RwLock::new(LineLabelMetricsCacheShard::with_capacity(shard_capacity))
+        })
+    })
+}
+
+fn line_label_metrics_shard_index(key: &LineLabelTextRunKey) -> usize {
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    key.hash(&mut hasher);
+    (hasher.finish() as usize) & (LINE_LABEL_METRICS_CACHE_SHARDS - 1)
+}
+
+fn line_label_metrics_cache_get(key: &LineLabelTextRunKey) -> Option<LineLabelTextRunMetrics> {
+    let shard_index = line_label_metrics_shard_index(key);
+    let metrics = global_line_label_metrics_shards()[shard_index]
+        .write()
+        .unwrap_or_else(|err| err.into_inner())
+        .get(key);
+    if metrics.is_some() {
+        LINE_LABEL_METRICS_CACHE_HITS.fetch_add(1, Ordering::Relaxed);
+    } else {
+        LINE_LABEL_METRICS_CACHE_MISSES.fetch_add(1, Ordering::Relaxed);
+    }
+    metrics
+}
+
+fn line_label_metrics_cache_insert(key: LineLabelTextRunKey, metrics: LineLabelTextRunMetrics) {
+    let shard_index = line_label_metrics_shard_index(&key);
+    let mut shard = global_line_label_metrics_shards()[shard_index]
+        .write()
+        .unwrap_or_else(|err| err.into_inner());
+    let (inserted_new, evicted) = shard.insert(key, metrics);
+    if inserted_new {
+        LINE_LABEL_METRICS_CACHE_INSERTS.fetch_add(1, Ordering::Relaxed);
+    }
+    if evicted {
+        LINE_LABEL_METRICS_CACHE_EVICTIONS.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+/// Returns aggregate counters for the global line-label metrics cache.
+pub fn line_label_metrics_cache_diagnostics() -> LineLabelMetricsCacheDiagnostics {
+    let resident_entries = global_line_label_metrics_shards()
+        .iter()
+        .map(|shard| {
+            shard
+                .read()
+                .unwrap_or_else(|err| err.into_inner())
+                .text_runs
+                .len()
+        })
+        .sum();
+    LineLabelMetricsCacheDiagnostics {
+        hits: LINE_LABEL_METRICS_CACHE_HITS.load(Ordering::Relaxed),
+        misses: LINE_LABEL_METRICS_CACHE_MISSES.load(Ordering::Relaxed),
+        inserts: LINE_LABEL_METRICS_CACHE_INSERTS.load(Ordering::Relaxed),
+        evictions: LINE_LABEL_METRICS_CACHE_EVICTIONS.load(Ordering::Relaxed),
+        resident_entries,
+    }
+}
+
+/// Resets aggregate line-label metrics cache counters.
+pub fn reset_line_label_metrics_cache_diagnostics() {
+    LINE_LABEL_METRICS_CACHE_HITS.store(0, Ordering::Relaxed);
+    LINE_LABEL_METRICS_CACHE_MISSES.store(0, Ordering::Relaxed);
+    LINE_LABEL_METRICS_CACHE_INSERTS.store(0, Ordering::Relaxed);
+    LINE_LABEL_METRICS_CACHE_EVICTIONS.store(0, Ordering::Relaxed);
+}
+
+#[cfg(test)]
+fn clear_line_label_metrics_cache_for_tests() {
+    for shard in global_line_label_metrics_shards() {
+        let mut cache = shard.write().unwrap_or_else(|err| err.into_inner());
+        cache.text_runs.clear();
+        cache.lru_order.clear();
+    }
+}
+
+#[cfg(test)]
+fn line_label_metrics_cache_keys_for_tests() -> Vec<LineLabelTextRunKey> {
+    let mut keys = Vec::new();
+    for shard in global_line_label_metrics_shards() {
+        let cache = shard.read().unwrap_or_else(|err| err.into_inner());
+        keys.extend(cache.text_runs.keys().cloned());
+    }
+    keys
+}
+
 // ---------------------------------------------------------------------------
 // VectorMeshData
 // ---------------------------------------------------------------------------
@@ -848,6 +1050,11 @@ pub struct VectorMeshData {
     pub data_generation: u64,
     /// Index of this batch within the layer (0 when the layer emits one mesh).
     pub batch_index: u32,
+    /// Precomputed content fingerprint used by renderers for cache invalidation.
+    ///
+    /// This hash is computed when tessellation/building finishes so renderers
+    /// can avoid re-hashing full mesh payloads on every frame.
+    pub cache_fingerprint: u64,
     /// Vertex positions in world space `[x, y, z]` (f64 for precision).
     pub positions: Vec<[f64; 3]>,
     /// Per-vertex colour `[r, g, b, a]` (0--1 range, linear).
@@ -984,6 +1191,8 @@ impl VectorMeshData {
         self.circle_instances
             .extend_from_slice(&other.circle_instances);
         self.heatmap_points.extend_from_slice(&other.heatmap_points);
+        // Keep cache metadata coherent for callers that merge meshes.
+        self.refresh_cache_fingerprint();
     }
 
     /// Remove all vertices and indices.
@@ -1004,6 +1213,47 @@ impl VectorMeshData {
         self.fill_pattern_uvs.clear();
         self.line_pattern = None;
         self.line_pattern_uvs.clear();
+        self.refresh_cache_fingerprint();
+    }
+
+    /// Recompute the mesh content fingerprint after in-place edits.
+    pub fn refresh_cache_fingerprint(&mut self) {
+        self.cache_fingerprint = self.compute_cache_fingerprint();
+    }
+
+    /// Compute a stable content fingerprint from mesh fields that influence
+    /// GPU buffer contents and draw semantics.
+    pub fn compute_cache_fingerprint(&self) -> u64 {
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        vector_render_mode_tag(self.render_mode).hash(&mut hasher);
+        hash_f64_vec3_slice(&self.positions, &mut hasher);
+        hash_f32_array_slice(&self.colors, &mut hasher);
+        hash_f32_array_slice(&self.normals, &mut hasher);
+        self.indices.hash(&mut hasher);
+        hash_f32_slice(&self.line_distances, &mut hasher);
+        hash_f32_array_slice(&self.line_normals, &mut hasher);
+        hash_f32_slice(&self.line_cap_joins, &mut hasher);
+        self.line_params.map(f32::to_bits).hash(&mut hasher);
+        self.circle_instances.len().hash(&mut hasher);
+        for circle in &self.circle_instances {
+            circle.center.map(f64::to_bits).hash(&mut hasher);
+            circle.radius.to_bits().hash(&mut hasher);
+            circle.color.map(f32::to_bits).hash(&mut hasher);
+            circle.stroke_color.map(f32::to_bits).hash(&mut hasher);
+            circle.stroke_width.to_bits().hash(&mut hasher);
+            circle.blur.to_bits().hash(&mut hasher);
+        }
+        hash_f64_array4_slice(&self.heatmap_points, &mut hasher);
+        self.heatmap_intensity.to_bits().hash(&mut hasher);
+        self.fill_translate.map(f32::to_bits).hash(&mut hasher);
+        self.fill_opacity.to_bits().hash(&mut hasher);
+        self.fill_antialias.hash(&mut hasher);
+        self.fill_outline_color.map(f32::to_bits).hash(&mut hasher);
+        hash_pattern_image(self.fill_pattern.as_deref(), &mut hasher);
+        hash_f32_array_slice(&self.fill_pattern_uvs, &mut hasher);
+        hash_pattern_image(self.line_pattern.as_deref(), &mut hasher);
+        hash_f32_array_slice(&self.line_pattern_uvs, &mut hasher);
+        hasher.finish()
     }
 }
 
@@ -1013,6 +1263,7 @@ impl Default for VectorMeshData {
             layer_name: String::new(),
             data_generation: 0,
             batch_index: 0,
+            cache_fingerprint: 0,
             positions: Vec::new(),
             colors: Vec::new(),
             normals: Vec::new(),
@@ -1033,6 +1284,75 @@ impl Default for VectorMeshData {
             fill_pattern_uvs: Vec::new(),
             line_pattern: None,
             line_pattern_uvs: Vec::new(),
+        }
+    }
+}
+
+fn vector_render_mode_tag(mode: VectorRenderMode) -> u8 {
+    match mode {
+        VectorRenderMode::Generic => 0,
+        VectorRenderMode::Fill => 1,
+        VectorRenderMode::Line => 2,
+        VectorRenderMode::Circle => 3,
+        VectorRenderMode::Heatmap => 4,
+        VectorRenderMode::FillExtrusion => 5,
+        VectorRenderMode::Symbol => 6,
+    }
+}
+
+fn hash_pattern_image(
+    image: Option<&PatternImage>,
+    hasher: &mut std::collections::hash_map::DefaultHasher,
+) {
+    if let Some(image) = image {
+        true.hash(hasher);
+        image.width.hash(hasher);
+        image.height.hash(hasher);
+        image.data.hash(hasher);
+    } else {
+        false.hash(hasher);
+    }
+}
+
+fn hash_f32_array_slice<const N: usize>(
+    values: &[[f32; N]],
+    hasher: &mut std::collections::hash_map::DefaultHasher,
+) {
+    values.len().hash(hasher);
+    for item in values {
+        for value in item {
+            value.to_bits().hash(hasher);
+        }
+    }
+}
+
+fn hash_f64_array4_slice(
+    values: &[[f64; 4]],
+    hasher: &mut std::collections::hash_map::DefaultHasher,
+) {
+    values.len().hash(hasher);
+    for item in values {
+        for value in item {
+            value.to_bits().hash(hasher);
+        }
+    }
+}
+
+fn hash_f32_slice(values: &[f32], hasher: &mut std::collections::hash_map::DefaultHasher) {
+    values.len().hash(hasher);
+    for value in values {
+        value.to_bits().hash(hasher);
+    }
+}
+
+fn hash_f64_vec3_slice(
+    values: &[[f64; 3]],
+    hasher: &mut std::collections::hash_map::DefaultHasher,
+) {
+    values.len().hash(hasher);
+    for item in values {
+        for value in item {
+            value.to_bits().hash(hasher);
         }
     }
 }
@@ -1839,6 +2159,8 @@ impl VectorLayer {
             mesh.line_params = [dash_len, gap_len, cap_round, 0.0];
         }
 
+        // Compute once at build time so renderers can reuse this compact key.
+        mesh.refresh_cache_fingerprint();
         mesh
     }
 
@@ -1902,6 +2224,27 @@ fn set_feature_id(feature: &mut crate::geometry::Feature, id: &str) {
         "id".to_owned(),
         crate::geometry::PropertyValue::String(id.to_owned()),
     );
+}
+
+/// Apply style-driven text transformation before measurement and placement.
+///
+/// Mapbox and MapLibre transform text before shaping, so rendered glyphs and
+/// measured footprint use the same transformed content.
+fn transform_symbol_text(text: String, transform: SymbolTextTransform) -> String {
+    match transform {
+        SymbolTextTransform::None => text,
+        SymbolTextTransform::Uppercase => text.to_uppercase(),
+        SymbolTextTransform::Lowercase => text.to_lowercase(),
+    }
+}
+
+fn transformed_symbol_text_for_feature(feature: &Feature, style: &VectorStyle) -> Option<String> {
+    style
+        .symbol_text_field
+        .as_deref()
+        .and_then(|field| feature.property(field))
+        .and_then(symbol_text_from_property)
+        .map(|text| transform_symbol_text(text, style.symbol_text_transform))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2109,30 +2452,11 @@ fn symbol_candidates_at_anchor(
     line_slot_index: Option<usize>,
 ) -> Vec<SymbolCandidate> {
     let feature_id = feature_id_for_feature(feature, feature_index);
-    let text = style
-        .symbol_text_field
-        .as_deref()
-        .and_then(|field| feature.property(field))
-        .and_then(symbol_text_from_property)
-        .map(|text| transform_symbol_text(text, style.symbol_text_transform));
+    let text = transformed_symbol_text_for_feature(feature, style);
     let icon_image = style.symbol_icon_image.clone();
 
     if text.is_none() && icon_image.is_none() {
         return Vec::new();
-    }
-
-    /// Apply style-driven text transformation before measurement and placement.
-    ///
-    /// Mapbox and MapLibre transform text before shaping, which means the rendered
-    /// label content and its measured footprint both use the transformed string.
-    /// The engine mirrors that ordering here so uppercase and lowercase styles
-    /// affect candidate text, wrapping, and collision estimates consistently.
-    fn transform_symbol_text(text: String, transform: SymbolTextTransform) -> String {
-        match transform {
-            SymbolTextTransform::None => text,
-            SymbolTextTransform::Uppercase => text.to_uppercase(),
-            SymbolTextTransform::Lowercase => text.to_lowercase(),
-        }
     }
 
     let cross_tile_id = symbol_cross_tile_id(
@@ -2476,25 +2800,114 @@ fn line_placement_anchors(
 
 /// Estimate the on-line footprint of a label in world meters.
 ///
-/// The engine does not yet run full text shaping during candidate generation,
-/// so this uses the same lightweight text/icon size heuristic as the placeholder
-/// symbol mesh. That keeps line-anchor spacing and angle filtering consistent
-/// with the current symbol collision approximation.
+/// This path caches text-run metrics by transformed text + font + style inputs.
+/// With `text-shaping`, it first tries shaped metrics from the shaping engine;
+/// otherwise it falls back to the engine's deterministic placeholder estimate.
 fn estimated_line_label_length_meters(feature: &Feature, style: &VectorStyle) -> f64 {
-    let text = style
-        .symbol_text_field
-        .as_deref()
-        .and_then(|field| feature.property(field))
-        .and_then(symbol_text_from_property);
-    let icon = style.symbol_icon_image.as_deref();
+    let text = transformed_symbol_text_for_feature(feature, style);
+    let has_icon = style.symbol_icon_image.is_some();
     let size_px = style.symbol_size.max(1.0) as f64;
-    let text_width_px = text
+    let text_metrics = text
         .as_deref()
-        .map(|value| value.chars().count() as f64 * size_px * 0.6)
-        .unwrap_or(0.0);
-    let icon_width_px = if icon.is_some() { size_px * 1.2 } else { 0.0 };
-    (text_width_px.max(size_px) + icon_width_px + style.symbol_padding.max(0.0) as f64 * 2.0)
+        .map(|value| line_label_text_run_metrics(style, value))
+        .unwrap_or(LineLabelTextRunMetrics {
+            width_px: 0.0,
+            height_px: 0.0,
+        });
+    let icon_width_px = if has_icon { size_px * 1.2 } else { 0.0 };
+    let base_width_px = match style.symbol_writing_mode {
+        SymbolWritingMode::Horizontal => text_metrics.width_px,
+        SymbolWritingMode::Vertical => text_metrics.height_px.max(size_px),
+    };
+    (base_width_px.max(size_px) + icon_width_px + style.symbol_padding.max(0.0) as f64 * 2.0)
         * METERS_PER_PIXEL_APPROX
+}
+
+fn line_label_text_run_metrics(style: &VectorStyle, text: &str) -> LineLabelTextRunMetrics {
+    let key = LineLabelTextRunKey {
+        text: text.to_owned(),
+        font_stack: style.symbol_font_stack.clone(),
+        size_px_bits: style.symbol_size.to_bits(),
+        line_height_bits: style.symbol_text_line_height.unwrap_or(1.2).to_bits(),
+        letter_spacing_bits: style.symbol_text_letter_spacing.unwrap_or(0.0).to_bits(),
+        writing_mode: style.symbol_writing_mode,
+    };
+    if let Some(cached) = line_label_metrics_cache_get(&key) {
+        return cached;
+    }
+
+    let measured = measure_line_label_text_run(style, text);
+    if measured.cacheable {
+        if let Some(cached) = line_label_metrics_cache_get(&key) {
+            return cached;
+        }
+        line_label_metrics_cache_insert(key, measured.metrics);
+    }
+    measured.metrics
+}
+
+struct LineLabelMeasurement {
+    metrics: LineLabelTextRunMetrics,
+    cacheable: bool,
+}
+
+fn measure_line_label_text_run(style: &VectorStyle, text: &str) -> LineLabelMeasurement {
+    #[cfg(feature = "text-shaping")]
+    if let Some(shaped) = shape_line_label_text_run(style, text) {
+        return LineLabelMeasurement {
+            metrics: shaped,
+            cacheable: true,
+        };
+    }
+    LineLabelMeasurement {
+        metrics: fallback_line_label_text_run(style, text),
+        // Cache fallback measurements as well so repeated candidate-generation
+        // calls do not keep re-measuring the same text runs when shaping is
+        // unavailable for a given font stack.
+        cacheable: true,
+    }
+}
+
+fn fallback_line_label_text_run(style: &VectorStyle, text: &str) -> LineLabelTextRunMetrics {
+    let size_px = style.symbol_size.max(1.0) as f64;
+    let line_height_px = size_px * style.symbol_text_line_height.unwrap_or(1.2).max(0.1) as f64;
+    let letter_spacing_px =
+        style.symbol_text_letter_spacing.unwrap_or(0.0).max(0.0) as f64 * size_px;
+    let mut max_line_width_px = 0.0_f64;
+    let mut line_count = 0_usize;
+
+    for line in text.split('\n') {
+        line_count += 1;
+        let glyph_count = line.chars().count() as f64;
+        let glyph_width = glyph_count * size_px * 0.6;
+        let spacing_width = (glyph_count - 1.0).max(0.0) * letter_spacing_px;
+        max_line_width_px = max_line_width_px.max(glyph_width + spacing_width);
+    }
+
+    LineLabelTextRunMetrics {
+        width_px: max_line_width_px,
+        height_px: (line_count.max(1) as f64) * line_height_px,
+    }
+}
+
+#[cfg(feature = "text-shaping")]
+fn shape_line_label_text_run(style: &VectorStyle, text: &str) -> Option<LineLabelTextRunMetrics> {
+    let options = ShapeTextOptions {
+        font_stack: style.symbol_font_stack.clone(),
+        max_width: None,
+        line_height: style.symbol_text_line_height.unwrap_or(1.2),
+        letter_spacing: style.symbol_text_letter_spacing.unwrap_or(0.0),
+        justify: TextJustify::Center,
+        anchor: TextAnchor::Center,
+        writing_mode: style.symbol_writing_mode,
+        text_transform: SymbolTextTransform::None,
+    };
+    let shaped = shape_text_with_global_registry(text, &options)?;
+    let px_per_layout = style.symbol_size.max(1.0) / ONE_EM;
+    Some(LineLabelTextRunMetrics {
+        width_px: f64::from(shaped.width()) * f64::from(px_per_layout),
+        height_px: f64::from(shaped.height()) * f64::from(px_per_layout),
+    })
 }
 
 /// Reject line anchors whose surrounding path bends too sharply.
@@ -3769,7 +4182,7 @@ mod tests {
     use crate::BoolExpression;
     use rustial_math::{ElevationGrid, TileId, WebMercator, WorldBounds, WorldCoord};
     use std::collections::HashMap;
-    use std::sync::Mutex;
+    use std::sync::{Mutex, OnceLock};
 
     // =====================================================================
     // Helpers
@@ -3783,6 +4196,11 @@ mod tests {
             }],
         };
         VectorLayer::new("test", features, VectorStyle::default())
+    }
+
+    fn line_label_metrics_test_lock() -> &'static Mutex<()> {
+        static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+        LOCK.get_or_init(|| Mutex::new(()))
     }
 
     fn identified_feature(id: &str, geometry: Geometry) -> Feature {
@@ -4263,6 +4681,32 @@ mod tests {
         mesh.clear();
         assert!(mesh.is_empty());
         assert_eq!(mesh.vertex_count(), 0);
+    }
+
+    #[test]
+    fn tessellate_sets_non_zero_cache_fingerprint() {
+        let layer = make_layer(Geometry::Polygon(square_polygon()));
+        let mesh = layer.tessellate(CameraProjection::WebMercator, 1.0);
+        assert_ne!(mesh.cache_fingerprint, 0);
+    }
+
+    #[test]
+    fn cache_fingerprint_changes_when_same_size_content_changes() {
+        let mut mesh = VectorMeshData {
+            positions: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]],
+            colors: vec![[1.0, 1.0, 1.0, 1.0], [1.0, 1.0, 1.0, 1.0]],
+            indices: vec![0, 1, 0],
+            ..Default::default()
+        };
+        mesh.refresh_cache_fingerprint();
+        let before = mesh.cache_fingerprint;
+
+        // Keep lengths unchanged to guard stale-cache scenarios that only
+        // modify payload values.
+        mesh.positions[0][0] = 2.0;
+        mesh.refresh_cache_fingerprint();
+
+        assert_ne!(before, mesh.cache_fingerprint);
     }
 
     // =====================================================================
@@ -5374,6 +5818,107 @@ mod tests {
             .iter()
             .all(|candidate| candidate.rotation_rad.abs() < 1e-6));
         assert_eq!(candidates[0].text.as_deref(), Some("Road"));
+    }
+
+    #[test]
+    fn line_label_metrics_lru_refreshes_hits_before_eviction() {
+        let mut cache = LineLabelMetricsCacheShard::with_capacity(2);
+        let key_a = LineLabelTextRunKey {
+            text: "Alpha".to_owned(),
+            font_stack: "Test".to_owned(),
+            size_px_bits: 12.0_f32.to_bits(),
+            line_height_bits: 1.2_f32.to_bits(),
+            letter_spacing_bits: 0.0_f32.to_bits(),
+            writing_mode: SymbolWritingMode::Horizontal,
+        };
+        let key_b = LineLabelTextRunKey {
+            text: "Beta".to_owned(),
+            ..key_a.clone()
+        };
+        let key_c = LineLabelTextRunKey {
+            text: "Gamma".to_owned(),
+            ..key_a.clone()
+        };
+        let metrics = LineLabelTextRunMetrics {
+            width_px: 10.0,
+            height_px: 12.0,
+        };
+
+        cache.insert(key_a.clone(), metrics);
+        cache.insert(key_b.clone(), metrics);
+        assert_eq!(cache.get(&key_a), Some(metrics));
+        cache.insert(key_c.clone(), metrics);
+
+        assert!(cache.get(&key_a).is_some());
+        assert!(cache.get(&key_b).is_none());
+        assert!(cache.get(&key_c).is_some());
+    }
+
+    #[test]
+    fn line_label_length_cache_reuses_same_text_font_style_run() {
+        let _lock = line_label_metrics_test_lock()
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
+        clear_line_label_metrics_cache_for_tests();
+        let mut style = VectorStyle::symbol([0.1, 0.2, 0.9, 1.0], [1.0, 1.0, 1.0, 1.0], 12.0);
+        style.symbol_text_field = Some("name".to_owned());
+        style.symbol_placement = SymbolPlacement::Line;
+
+        let mut properties = HashMap::new();
+        properties.insert(
+            "name".to_owned(),
+            crate::geometry::PropertyValue::String("Main Street".to_owned()),
+        );
+        let feature = Feature {
+            geometry: Geometry::LineString(LineString {
+                coords: vec![
+                    GeoCoord::from_lat_lon(0.0, 0.0),
+                    GeoCoord::from_lat_lon(0.0, 0.01),
+                ],
+            }),
+            properties,
+        };
+        let first = estimated_line_label_length_meters(&feature, &style);
+        let second = estimated_line_label_length_meters(&feature, &style);
+        assert!(first > 0.0);
+        assert_eq!(first, second);
+        assert!(
+            !line_label_metrics_cache_keys_for_tests().is_empty(),
+            "expected at least one cached text run"
+        );
+    }
+
+    #[test]
+    fn line_label_length_uses_transformed_text_in_cached_run_key() {
+        let _lock = line_label_metrics_test_lock()
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
+        clear_line_label_metrics_cache_for_tests();
+        let mut style = VectorStyle::symbol([0.1, 0.2, 0.9, 1.0], [1.0, 1.0, 1.0, 1.0], 10.0);
+        style.symbol_text_field = Some("name".to_owned());
+        style.symbol_placement = SymbolPlacement::Line;
+        style.symbol_text_transform = SymbolTextTransform::Uppercase;
+
+        let mut properties = HashMap::new();
+        properties.insert(
+            "name".to_owned(),
+            crate::geometry::PropertyValue::String("main".to_owned()),
+        );
+        let feature = Feature {
+            geometry: Geometry::LineString(LineString {
+                coords: vec![
+                    GeoCoord::from_lat_lon(0.0, 0.0),
+                    GeoCoord::from_lat_lon(0.0, 0.01),
+                ],
+            }),
+            properties,
+        };
+        let _ = estimated_line_label_length_meters(&feature, &style);
+        let keys = line_label_metrics_cache_keys_for_tests();
+        assert!(
+            keys.iter().any(|key| key.text == "MAIN"),
+            "line label metrics cache should include transformed text"
+        );
     }
 
     #[test]

@@ -1,7 +1,7 @@
 //! Model layer for placing 3D objects on the map.
 
 use crate::layer::{Layer, LayerId};
-use crate::models::ModelInstance;
+use crate::models::ModelPlacement;
 use std::any::Any;
 
 /// A layer containing placed 3D model instances.
@@ -14,8 +14,8 @@ pub struct ModelLayer {
     pub query_layer_id: Option<String>,
     /// Optional originating style source id for query APIs.
     pub query_source_id: Option<String>,
-    /// The model instances in this layer.
-    pub instances: Vec<ModelInstance>,
+    /// The model placements in this layer.
+    pub placements: Vec<ModelPlacement>,
 }
 
 impl ModelLayer {
@@ -28,7 +28,7 @@ impl ModelLayer {
             opacity: 1.0,
             query_layer_id: None,
             query_source_id: None,
-            instances: Vec::new(),
+            placements: Vec::new(),
         }
     }
 
@@ -49,9 +49,9 @@ impl ModelLayer {
         self.query_source_id = source_id;
     }
 
-    /// Add a model instance to the layer.
-    pub fn add(&mut self, instance: ModelInstance) {
-        self.instances.push(instance);
+    /// Add a model placement to the layer.
+    pub fn add(&mut self, placement: ModelPlacement) {
+        self.placements.push(placement);
     }
 }
 

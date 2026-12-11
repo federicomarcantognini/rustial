@@ -1,385 +1,1007 @@
-#[cfg(any(feature = "gltf", feature = "obj"))]
-use super::ModelMesh;
-#[cfg(feature = "gltf")]
-use super::{AlphaMode, PbrMaterial, TextureImage};
+//! In-memory glTF and OBJ model loaders.
+
+use super::{ModelAsset, ModelResources, ModelValidationError};
 use thiserror::Error;
 
-/// Errors from 3D model loading.
+/// Failure while loading a format-specific model asset.
 #[derive(Debug, Clone, Error)]
 pub enum ModelLoadError {
-    /// The file format could not be parsed.
-    #[error("parse error: {0}")]
+    /// Source syntax or container structure is malformed.
+    #[error("model parse error: {0}")]
     Parse(String),
-    /// The file contains no usable mesh geometry.
-    #[error("no mesh found: {0}")]
-    NoMesh(String),
+    /// A referenced external buffer, material, or image is absent.
+    #[error("missing model resource: {0}")]
+    MissingResource(String),
+    /// A supported format contains a geometry feature Rustial cannot process.
+    #[error("unsupported model geometry: {0}")]
+    UnsupportedGeometry(String),
+    /// The constructed asset failed strict validation.
+    #[error(transparent)]
+    Validation(#[from] ModelValidationError),
+    /// The requested loader Cargo feature is disabled.
+    #[error("{0} model loader feature is disabled")]
+    FeatureDisabled(&'static str),
 }
 
-// ---------------------------------------------------------------------------
-// GLTF loader
-// ---------------------------------------------------------------------------
+#[cfg(not(feature = "gltf"))]
+/// Load a glTF or GLB asset.
+pub fn load_gltf_asset(
+    _bytes: &[u8],
+    _resources: &ModelResources,
+) -> Result<ModelAsset, ModelLoadError> {
+    Err(ModelLoadError::FeatureDisabled("gltf"))
+}
+
+#[cfg(not(feature = "obj"))]
+/// Load an OBJ asset.
+pub fn load_obj_asset(
+    _bytes: &[u8],
+    _resources: &ModelResources,
+) -> Result<ModelAsset, ModelLoadError> {
+    Err(ModelLoadError::FeatureDisabled("obj"))
+}
 
 #[cfg(feature = "gltf")]
-impl ModelMesh {
-    /// Load the first mesh from a glTF binary (`.glb`) or JSON (`.gltf`)
-    /// buffer.
-    ///
-    /// Extracts positions, normals, texture coordinates, and triangle
-    /// indices from the first primitive of the first mesh in the file.
-    /// Missing normals default to `[0, 0, 1]`; missing UVs default to
-    /// `[0, 0]`.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`ModelLoadError::Parse`] if the glTF data is malformed,
-    /// or [`ModelLoadError::NoMesh`] if the file contains no mesh
-    /// primitives.
-    pub fn from_gltf(bytes: &[u8]) -> Result<Self, ModelLoadError> {
-        let (document, buffers, images) =
-            gltf::import_slice(bytes).map_err(|e| ModelLoadError::Parse(e.to_string()))?;
+mod gltf_loader {
+    use super::ModelLoadError;
+    use crate::models::{
+        AlphaMode, ModelAsset, ModelGeometry, ModelGeometryId, ModelImage, ModelImageId,
+        ModelMaterialId, ModelNode, ModelNodeId, ModelPrimitive, ModelResources, ModelScene,
+        ModelSceneId, ModelTexture, PbrMaterial,
+    };
+    use glam::{DMat4, DQuat, DVec3, DVec4};
+    use std::collections::BTreeSet;
 
-        let mesh = document
+    pub fn load(bytes: &[u8], resources: &ModelResources) -> Result<ModelAsset, ModelLoadError> {
+        let probe = gltf::Gltf::from_slice_without_validation(bytes)
+            .map_err(|error| ModelLoadError::Parse(error.to_string()))?;
+        reject_unsupported_extensions(&probe.document)?;
+        let gltf::Gltf { document, blob } = gltf::Gltf::from_slice(bytes)
+            .map_err(|error| ModelLoadError::Parse(error.to_string()))?;
+        reject_unsupported_extensions(&document)?;
+        let buffers = load_buffers(&document, blob, resources)?;
+        let images = load_images(&document, &buffers, resources)?;
+        let mut materials: Vec<PbrMaterial> = document
+            .materials()
+            .map(|material| extract_material(&document, &material))
+            .collect();
+        let default_material = ModelMaterialId::new(materials.len());
+        materials.push(PbrMaterial::default());
+        let geometries = load_geometries(&document, &buffers, default_material)?;
+        let nodes = load_nodes(&document)?;
+        let scenes: Vec<ModelScene> = document
+            .scenes()
+            .map(|scene| ModelScene {
+                name: scene.name().map(str::to_owned),
+                roots: scene
+                    .nodes()
+                    .map(|node| ModelNodeId::new(node.index()))
+                    .collect(),
+            })
+            .collect();
+        let default_scene = document
+            .default_scene()
+            .map(|scene| ModelSceneId::new(scene.index()));
+        ModelAsset::new(
+            scenes,
+            default_scene,
+            nodes,
+            geometries,
+            materials,
+            images,
+            gltf_to_engine_root(),
+        )
+        .map_err(Into::into)
+    }
+
+    fn reject_unsupported_extensions(document: &gltf::Document) -> Result<(), ModelLoadError> {
+        let geometry_extensions = [
+            "KHR_draco_mesh_compression",
+            "EXT_meshopt_compression",
+            "KHR_mesh_quantization",
+        ];
+        for extension in document
+            .extensions_used()
+            .chain(document.extensions_required())
+        {
+            if geometry_extensions.contains(&extension) {
+                return Err(ModelLoadError::UnsupportedGeometry(extension.to_owned()));
+            }
+        }
+        for mesh in document.meshes() {
+            if mesh
+                .extensions()
+                .is_some_and(|extensions| !extensions.is_empty())
+            {
+                return Err(ModelLoadError::UnsupportedGeometry(format!(
+                    "mesh extension on mesh {}",
+                    mesh.index()
+                )));
+            }
+            for primitive in mesh.primitives() {
+                if primitive
+                    .extensions()
+                    .is_some_and(|extensions| !extensions.is_empty())
+                {
+                    return Err(ModelLoadError::UnsupportedGeometry(format!(
+                        "primitive extension on mesh {} primitive {}",
+                        mesh.index(),
+                        primitive.index()
+                    )));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn load_buffers(
+        document: &gltf::Document,
+        mut blob: Option<Vec<u8>>,
+        resources: &ModelResources,
+    ) -> Result<Vec<gltf::buffer::Data>, ModelLoadError> {
+        let mut output = Vec::with_capacity(document.buffers().len());
+        for buffer in document.buffers() {
+            let data = match buffer.source() {
+                gltf::buffer::Source::Bin => blob
+                    .take()
+                    .map(gltf::buffer::Data)
+                    .ok_or_else(|| ModelLoadError::MissingResource("GLB BIN chunk".into()))?,
+                gltf::buffer::Source::Uri(uri) if uri.starts_with("data:") => {
+                    gltf::buffer::Data::from_source_and_blob(buffer.source(), None, &mut blob)
+                        .map_err(|error| ModelLoadError::Parse(error.to_string()))?
+                }
+                gltf::buffer::Source::Uri(uri) => {
+                    let bytes = resources
+                        .get(uri)
+                        .ok_or_else(|| ModelLoadError::MissingResource(uri.to_owned()))?;
+                    gltf::buffer::Data(bytes.to_vec())
+                }
+            };
+            if data.len() < buffer.length() {
+                return Err(ModelLoadError::Parse(format!(
+                    "buffer {} is {} bytes, expected at least {}",
+                    buffer.index(),
+                    data.len(),
+                    buffer.length()
+                )));
+            }
+            output.push(data);
+        }
+        Ok(output)
+    }
+
+    fn load_images(
+        document: &gltf::Document,
+        buffers: &[gltf::buffer::Data],
+        resources: &ModelResources,
+    ) -> Result<Vec<ModelImage>, ModelLoadError> {
+        document
+            .images()
+            .map(|source| match source.source() {
+                gltf::image::Source::View { view, .. } => {
+                    let buffer = buffers.get(view.buffer().index()).ok_or_else(|| {
+                        ModelLoadError::MissingResource(format!(
+                            "image {} buffer {}",
+                            source.index(),
+                            view.buffer().index()
+                        ))
+                    })?;
+                    let end = view
+                        .offset()
+                        .checked_add(view.length())
+                        .ok_or_else(|| ModelLoadError::Parse("image view overflow".into()))?;
+                    let encoded = buffer.get(view.offset()..end).ok_or_else(|| {
+                        ModelLoadError::Parse("image view is out of range".into())
+                    })?;
+                    decode_image(encoded, source.name().map(str::to_owned), source.index())
+                }
+                gltf::image::Source::Uri { uri, .. } if uri.starts_with("data:") => {
+                    let encoded = decode_data_uri(uri)?;
+                    decode_image(&encoded, source.name().map(str::to_owned), source.index())
+                }
+                gltf::image::Source::Uri { uri, .. } => {
+                    let encoded = resources
+                        .get(uri)
+                        .ok_or_else(|| ModelLoadError::MissingResource(uri.to_owned()))?;
+                    decode_image(
+                        encoded,
+                        Some(source.name().unwrap_or(uri).to_owned()),
+                        source.index(),
+                    )
+                }
+            })
+            .collect()
+    }
+
+    fn decode_image(
+        encoded: &[u8],
+        name: Option<String>,
+        index: usize,
+    ) -> Result<ModelImage, ModelLoadError> {
+        let decoded = image::load_from_memory(encoded)
+            .map_err(|error| ModelLoadError::Parse(format!("image {index}: {error}")))?;
+        let rgba = decoded.to_rgba8();
+        Ok(ModelImage::new(
+            rgba.width(),
+            rgba.height(),
+            rgba.into_raw().into_boxed_slice(),
+            name,
+        ))
+    }
+
+    fn decode_data_uri(uri: &str) -> Result<Vec<u8>, ModelLoadError> {
+        let (_, encoded) = uri
+            .split_once(",")
+            .ok_or_else(|| ModelLoadError::Parse("malformed data URI".into()))?;
+        base64::decode(encoded).map_err(|error| ModelLoadError::Parse(error.to_string()))
+    }
+
+    fn load_geometries(
+        document: &gltf::Document,
+        buffers: &[gltf::buffer::Data],
+        default_material: ModelMaterialId,
+    ) -> Result<Vec<ModelGeometry>, ModelLoadError> {
+        document
             .meshes()
-            .next()
-            .ok_or_else(|| ModelLoadError::NoMesh("glTF contains no meshes".into()))?;
+            .map(|mesh| {
+                if mesh.weights().is_some() {
+                    return Err(ModelLoadError::UnsupportedGeometry(format!(
+                        "morph weights on mesh {}",
+                        mesh.index()
+                    )));
+                }
+                let primitives = mesh
+                    .primitives()
+                    .map(|primitive| {
+                        load_primitive(&primitive, buffers, default_material, mesh.index())
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+                Ok(ModelGeometry {
+                    name: mesh.name().map(str::to_owned),
+                    primitives,
+                })
+            })
+            .collect()
+    }
 
-        let primitive = mesh
-            .primitives()
-            .next()
-            .ok_or_else(|| ModelLoadError::NoMesh("mesh contains no primitives".into()))?;
-
-        let reader = primitive.reader(|buffer| Some(&buffers[buffer.index()]));
-
+    fn load_primitive(
+        primitive: &gltf::Primitive<'_>,
+        buffers: &[gltf::buffer::Data],
+        default_material: ModelMaterialId,
+        mesh_index: usize,
+    ) -> Result<ModelPrimitive, ModelLoadError> {
+        if primitive.mode() != gltf::mesh::Mode::Triangles {
+            return Err(ModelLoadError::UnsupportedGeometry(format!(
+                "mesh {mesh_index} primitive {} is not triangles",
+                primitive.index()
+            )));
+        }
+        let mut texcoord_sets = BTreeSet::new();
+        let mut color_sets = BTreeSet::new();
+        for (semantic, _) in primitive.attributes() {
+            match semantic {
+                gltf::Semantic::Positions | gltf::Semantic::Normals | gltf::Semantic::Tangents => {}
+                gltf::Semantic::TexCoords(set) => {
+                    texcoord_sets.insert(set);
+                }
+                gltf::Semantic::Colors(set) => {
+                    color_sets.insert(set);
+                }
+                _ => {
+                    return Err(ModelLoadError::UnsupportedGeometry(format!(
+                        "mesh {mesh_index} primitive {} uses {semantic:?}",
+                        primitive.index()
+                    )));
+                }
+            }
+        }
+        if primitive.morph_targets().next().is_some() {
+            return Err(ModelLoadError::UnsupportedGeometry(format!(
+                "mesh {mesh_index} primitive {} has morph targets",
+                primitive.index()
+            )));
+        }
+        let reader =
+            primitive.reader(|buffer| buffers.get(buffer.index()).map(|data| data.0.as_slice()));
         let positions: Vec<[f32; 3]> = reader
             .read_positions()
-            .ok_or_else(|| ModelLoadError::NoMesh("primitive has no POSITION attribute".into()))?
+            .ok_or_else(|| {
+                ModelLoadError::UnsupportedGeometry(format!(
+                    "mesh {mesh_index} primitive {} has no POSITION",
+                    primitive.index()
+                ))
+            })?
             .collect();
-
-        let normals: Vec<[f32; 3]> = reader
-            .read_normals()
-            .map(|iter| iter.collect())
-            .unwrap_or_else(|| vec![[0.0, 0.0, 1.0]; positions.len()]);
-
-        let uvs: Vec<[f32; 2]> = reader
-            .read_tex_coords(0)
-            .map(|tc| tc.into_f32().collect())
-            .unwrap_or_else(|| vec![[0.0, 0.0]; positions.len()]);
-
         let indices: Vec<u32> = reader
             .read_indices()
-            .map(|idx| idx.into_u32().collect())
+            .map(|values| values.into_u32().collect())
             .unwrap_or_else(|| (0..positions.len() as u32).collect());
-
-        // -- Extract PBR material ----------------------------------------
-        let material = extract_gltf_material(&document, &primitive, &images);
-
-        Ok(ModelMesh {
+        let normals = if let Some(values) = reader.read_normals() {
+            values.collect()
+        } else {
+            generate_normals(&positions, &indices)?
+        };
+        let tangents = reader
+            .read_tangents()
+            .map(|values| values.collect::<Vec<_>>());
+        let max_texcoord_set = texcoord_sets.iter().next_back().copied();
+        let mut texcoords = Vec::new();
+        if let Some(max) = max_texcoord_set {
+            texcoords.resize_with(max as usize + 1, || vec![[0.0, 0.0]; positions.len()]);
+            for set in texcoord_sets {
+                texcoords[set as usize] = reader
+                    .read_tex_coords(set)
+                    .ok_or_else(|| ModelLoadError::Parse(format!("missing TEXCOORD_{set} reader")))?
+                    .into_f32()
+                    .collect();
+            }
+        }
+        let mut colors = vec![
+            vec![[1.0, 1.0, 1.0, 1.0]; positions.len()];
+            color_sets
+                .iter()
+                .next_back()
+                .map_or(0, |value| *value as usize + 1)
+        ];
+        for set in color_sets {
+            colors[set as usize] = reader
+                .read_colors(set)
+                .ok_or_else(|| ModelLoadError::Parse(format!("missing COLOR_{set} reader")))?
+                .into_rgba_f32()
+                .collect();
+        }
+        let material = primitive
+            .material()
+            .index()
+            .map(ModelMaterialId::new)
+            .unwrap_or(default_material);
+        Ok(ModelPrimitive {
             positions,
             normals,
-            uvs,
+            tangents,
+            texcoords,
+            colors,
             indices,
             material,
         })
     }
-}
 
-/// Convert a glTF image to a [`TextureImage`] (RGBA8).
-#[cfg(feature = "gltf")]
-fn gltf_image_to_texture(image: &gltf::image::Data) -> Option<TextureImage> {
-    use gltf::image::Format;
-    let (w, h) = (image.width, image.height);
-    let rgba = match image.format {
-        Format::R8G8B8A8 => image.pixels.clone(),
-        Format::R8G8B8 => {
-            let mut out = Vec::with_capacity((w * h * 4) as usize);
-            for rgb in image.pixels.chunks_exact(3) {
-                out.extend_from_slice(rgb);
-                out.push(255);
-            }
-            out
+    fn load_nodes(document: &gltf::Document) -> Result<Vec<ModelNode>, ModelLoadError> {
+        document
+            .nodes()
+            .map(|node| {
+                if node.skin().is_some() {
+                    return Err(ModelLoadError::UnsupportedGeometry(format!(
+                        "skinning on node {}",
+                        node.index()
+                    )));
+                }
+                if node.weights().is_some() {
+                    return Err(ModelLoadError::UnsupportedGeometry(format!(
+                        "morph weights on node {}",
+                        node.index()
+                    )));
+                }
+                if node
+                    .extensions()
+                    .is_some_and(|extensions| !extensions.is_empty())
+                {
+                    return Err(ModelLoadError::UnsupportedGeometry(format!(
+                        "node extension on node {}",
+                        node.index()
+                    )));
+                }
+                let local_transform = match node.transform() {
+                    gltf::scene::Transform::Matrix { matrix } => {
+                        DMat4::from_cols_array_2d(&matrix.map(|column| column.map(f64::from)))
+                    }
+                    gltf::scene::Transform::Decomposed {
+                        translation,
+                        rotation,
+                        scale,
+                    } => {
+                        let quaternion = DQuat::from_xyzw(
+                            rotation[0] as f64,
+                            rotation[1] as f64,
+                            rotation[2] as f64,
+                            rotation[3] as f64,
+                        );
+                        DMat4::from_scale_rotation_translation(
+                            DVec3::new(scale[0] as f64, scale[1] as f64, scale[2] as f64),
+                            quaternion,
+                            DVec3::new(
+                                translation[0] as f64,
+                                translation[1] as f64,
+                                translation[2] as f64,
+                            ),
+                        )
+                    }
+                };
+                Ok(ModelNode {
+                    name: node.name().map(str::to_owned),
+                    local_transform,
+                    geometry: node.mesh().map(|mesh| ModelGeometryId::new(mesh.index())),
+                    children: node
+                        .children()
+                        .map(|child| ModelNodeId::new(child.index()))
+                        .collect(),
+                })
+            })
+            .collect()
+    }
+
+    fn extract_material(document: &gltf::Document, material: &gltf::Material<'_>) -> PbrMaterial {
+        let pbr = material.pbr_metallic_roughness();
+        PbrMaterial {
+            name: material.name().map(str::to_owned),
+            base_color_factor: pbr.base_color_factor(),
+            metallic_factor: pbr.metallic_factor(),
+            roughness_factor: pbr.roughness_factor(),
+            emissive_factor: material.emissive_factor(),
+            emissive_strength: material.emissive_strength().unwrap_or(1.0),
+            alpha_mode: match material.alpha_mode() {
+                gltf::material::AlphaMode::Opaque => AlphaMode::Opaque,
+                gltf::material::AlphaMode::Mask => AlphaMode::Mask,
+                gltf::material::AlphaMode::Blend => AlphaMode::Blend,
+            },
+            alpha_cutoff: material.alpha_cutoff().unwrap_or(0.5),
+            double_sided: material.double_sided(),
+            base_color_texture: pbr
+                .base_color_texture()
+                .and_then(|info| texture_reference(document, info.texture(), info.tex_coord())),
+            normal_texture: material
+                .normal_texture()
+                .and_then(|info| texture_reference(document, info.texture(), info.tex_coord())),
+            metallic_roughness_texture: pbr
+                .metallic_roughness_texture()
+                .and_then(|info| texture_reference(document, info.texture(), info.tex_coord())),
+            occlusion_texture: material
+                .occlusion_texture()
+                .and_then(|info| texture_reference(document, info.texture(), info.tex_coord())),
+            emissive_texture: material
+                .emissive_texture()
+                .and_then(|info| texture_reference(document, info.texture(), info.tex_coord())),
+            ambient_factor: [0.0; 3],
+            specular_factor: [0.0; 3],
+            ambient_texture: None,
+            specular_texture: None,
+            shininess: None,
+            shininess_texture: None,
+            opacity_texture: None,
         }
-        Format::R8 => {
-            let mut out = Vec::with_capacity((w * h * 4) as usize);
-            for &r in &image.pixels {
-                out.extend_from_slice(&[r, r, r, 255]);
-            }
-            out
+    }
+
+    fn texture_reference(
+        document: &gltf::Document,
+        texture: gltf::Texture<'_>,
+        texcoord_set: u32,
+    ) -> Option<ModelTexture> {
+        let image = document.as_json().textures[texture.index()].source.value();
+        Some(ModelTexture {
+            image: ModelImageId::new(image),
+            texcoord_set,
+        })
+    }
+
+    fn gltf_to_engine_root() -> DMat4 {
+        DMat4::from_cols(
+            DVec4::new(1.0, 0.0, 0.0, 0.0),
+            DVec4::new(0.0, 0.0, 1.0, 0.0),
+            DVec4::new(0.0, -1.0, 0.0, 0.0),
+            DVec4::W,
+        )
+    }
+
+    fn generate_normals(
+        positions: &[[f32; 3]],
+        indices: &[u32],
+    ) -> Result<Vec<[f32; 3]>, ModelLoadError> {
+        if !indices.len().is_multiple_of(3)
+            || indices
+                .iter()
+                .any(|index| *index as usize >= positions.len())
+        {
+            return Err(ModelLoadError::Parse(
+                "invalid triangle indices while generating normals".into(),
+            ));
         }
-        Format::R8G8 => {
-            let mut out = Vec::with_capacity((w * h * 4) as usize);
-            for rg in image.pixels.chunks_exact(2) {
-                out.extend_from_slice(&[rg[0], rg[1], 0, 255]);
+        let mut normals = vec![glam::Vec3::ZERO; positions.len()];
+        for triangle in indices.chunks_exact(3) {
+            let a = glam::Vec3::from(positions[triangle[0] as usize]);
+            let b = glam::Vec3::from(positions[triangle[1] as usize]);
+            let c = glam::Vec3::from(positions[triangle[2] as usize]);
+            let normal = (b - a).cross(c - a);
+            for &index in triangle {
+                normals[index as usize] += normal;
             }
-            out
         }
-        _ => return None,
-    };
-    Some(TextureImage {
-        width: w,
-        height: h,
-        data: std::sync::Arc::new(rgba),
-    })
-}
-
-/// Extract [`PbrMaterial`] from a glTF primitive's material.
-#[cfg(feature = "gltf")]
-fn extract_gltf_material(
-    document: &gltf::Document,
-    primitive: &gltf::Primitive<'_>,
-    images: &[gltf::image::Data],
-) -> PbrMaterial {
-    let mat = primitive.material();
-    let pbr = mat.pbr_metallic_roughness();
-
-    let base_color_factor = pbr.base_color_factor();
-    let metallic_factor = pbr.metallic_factor();
-    let roughness_factor = pbr.roughness_factor();
-    let emissive_factor = mat.emissive_factor();
-    let emissive_strength = 1.0;
-    let alpha_mode = match mat.alpha_mode() {
-        gltf::material::AlphaMode::Opaque => AlphaMode::Opaque,
-        gltf::material::AlphaMode::Mask => AlphaMode::Mask,
-        gltf::material::AlphaMode::Blend => AlphaMode::Blend,
-    };
-    let alpha_cutoff = mat.alpha_cutoff().unwrap_or(0.5);
-    let double_sided = mat.double_sided();
-
-    // Read the validated document's image IDs directly: Texture::source() changes
-    // its return type when another renderer enables gltf's allow_empty_texture.
-    let texture_image = |texture: gltf::Texture<'_>| {
-        let source = document.as_json().textures[texture.index()].source.value();
-        images.get(source).and_then(gltf_image_to_texture)
-    };
-
-    PbrMaterial {
-        base_color_factor,
-        metallic_factor,
-        roughness_factor,
-        emissive_factor,
-        emissive_strength,
-        alpha_mode,
-        alpha_cutoff,
-        double_sided,
-        base_color_texture: pbr
-            .base_color_texture()
-            .and_then(|info| texture_image(info.texture())),
-        normal_texture: mat
-            .normal_texture()
-            .and_then(|info| texture_image(info.texture())),
-        metallic_roughness_texture: pbr
-            .metallic_roughness_texture()
-            .and_then(|info| texture_image(info.texture())),
-        occlusion_texture: mat
-            .occlusion_texture()
-            .and_then(|info| texture_image(info.texture())),
-        emissive_texture: mat
-            .emissive_texture()
-            .and_then(|info| texture_image(info.texture())),
+        Ok(normals
+            .into_iter()
+            .map(|normal| normal.normalize_or(glam::Vec3::Z).to_array())
+            .collect())
     }
 }
 
-// ---------------------------------------------------------------------------
-// OBJ loader
-// ---------------------------------------------------------------------------
+#[cfg(feature = "gltf")]
+/// Load every mesh, primitive, scene node, material, and image from glTF/GLB bytes.
+pub fn load_gltf_asset(
+    bytes: &[u8],
+    resources: &ModelResources,
+) -> Result<ModelAsset, ModelLoadError> {
+    gltf_loader::load(bytes, resources)
+}
 
 #[cfg(feature = "obj")]
-impl ModelMesh {
-    /// Load the first mesh from a Wavefront OBJ buffer.
-    ///
-    /// Parses the OBJ data (no MTL material support). Extracts
-    /// positions, normals, and texture coordinates from the first
-    /// model. Missing normals default to `[0, 0, 1]`; missing UVs
-    /// default to `[0, 0]`.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`ModelLoadError::Parse`] if the OBJ data is malformed,
-    /// or [`ModelLoadError::NoMesh`] if the file contains no models.
-    pub fn from_obj(bytes: &[u8]) -> Result<Self, ModelLoadError> {
+mod obj_loader {
+    use super::ModelLoadError;
+    use crate::models::{
+        ModelAsset, ModelGeometry, ModelGeometryId, ModelImage, ModelImageId, ModelMaterialId,
+        ModelNode, ModelNodeId, ModelPrimitive, ModelResources, ModelScene, ModelSceneId,
+        ModelTexture, PbrMaterial,
+    };
+    use glam::DMat4;
+    use std::collections::{HashMap, HashSet};
+
+    pub fn load(bytes: &[u8], resources: &ModelResources) -> Result<ModelAsset, ModelLoadError> {
+        let source = std::str::from_utf8(bytes)
+            .map_err(|error| ModelLoadError::Parse(format!("OBJ is not UTF-8: {error}")))?;
+        let mut material_libraries = Vec::new();
+        let mut used_materials = HashSet::new();
+        for line in source.lines() {
+            let line = line.trim();
+            if let Some(value) = line.strip_prefix("mtllib") {
+                material_libraries.extend(
+                    value
+                        .split_whitespace()
+                        .filter(|part| !part.is_empty())
+                        .map(str::to_owned),
+                );
+            } else if let Some(value) = line.strip_prefix("usemtl") {
+                let name = value.trim();
+                if !name.is_empty() {
+                    used_materials.insert(name.to_owned());
+                }
+            }
+        }
+        for library in &material_libraries {
+            if resources.get(library).is_none() {
+                return Err(ModelLoadError::MissingResource(library.clone()));
+            }
+        }
         let mut cursor = std::io::Cursor::new(bytes);
-        let (models, _materials) = tobj::load_obj_buf(
+        let (models, source_materials) = tobj::load_obj_buf(
             &mut cursor,
             &tobj::LoadOptions {
                 triangulate: true,
                 single_index: true,
                 ..Default::default()
             },
-            |_path| Err(tobj::LoadError::OpenFileFailed),
+            |path| {
+                let names = path.to_string_lossy();
+                let mut materials = Vec::new();
+                let mut material_map = HashMap::new();
+                for name in names.split_whitespace() {
+                    let bytes = resources.get(name).ok_or(tobj::LoadError::OpenFileFailed)?;
+                    let mut cursor = std::io::Cursor::new(bytes);
+                    let (loaded, loaded_map) = tobj::load_mtl_buf(&mut cursor)?;
+                    let offset = materials.len();
+                    materials.extend(loaded);
+                    for (name, index) in loaded_map {
+                        material_map.insert(name, index + offset);
+                    }
+                }
+                Ok((materials, material_map))
+            },
         )
-        .map_err(|e| ModelLoadError::Parse(e.to_string()))?;
-
-        let model = models
-            .first()
-            .ok_or_else(|| ModelLoadError::NoMesh("OBJ contains no models".into()))?;
-
-        let mesh = &model.mesh;
-        let vertex_count = mesh.positions.len() / 3;
-
-        let positions: Vec<[f32; 3]> = mesh
-            .positions
-            .chunks_exact(3)
-            .map(|c| [c[0], c[1], c[2]])
+        .map_err(|error| ModelLoadError::Parse(error.to_string()))?;
+        let source_materials =
+            source_materials.map_err(|error| ModelLoadError::Parse(error.to_string()))?;
+        let loaded_names: HashSet<&str> = source_materials
+            .iter()
+            .map(|material| material.name.as_str())
             .collect();
+        if let Some(missing) = used_materials
+            .iter()
+            .find(|name| !loaded_names.contains(name.as_str()))
+        {
+            return Err(ModelLoadError::MissingResource(format!(
+                "OBJ material {missing}"
+            )));
+        }
+        if models.is_empty() {
+            return Err(ModelLoadError::UnsupportedGeometry(
+                "OBJ contains no models or groups".into(),
+            ));
+        }
+        let mut image_names = HashMap::new();
+        let mut images = Vec::new();
+        for material in &source_materials {
+            for texture in [
+                material.ambient_texture.as_deref(),
+                material.diffuse_texture.as_deref(),
+                material.normal_texture.as_deref(),
+                material.shininess_texture.as_deref(),
+                material.specular_texture.as_deref(),
+                material.dissolve_texture.as_deref(),
+                material.unknown_param.get("map_Ke").map(String::as_str),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                if image_names.contains_key(texture) {
+                    continue;
+                }
+                let encoded = resources
+                    .get(texture)
+                    .ok_or_else(|| ModelLoadError::MissingResource(texture.to_owned()))?;
+                let decoded = image::load_from_memory(encoded).map_err(|error| {
+                    ModelLoadError::Parse(format!("texture {texture}: {error}"))
+                })?;
+                let rgba = decoded.to_rgba8();
+                let id = ModelImageId::new(images.len());
+                images.push(ModelImage::new(
+                    rgba.width(),
+                    rgba.height(),
+                    rgba.into_raw().into_boxed_slice(),
+                    Some(texture.to_owned()),
+                ));
+                image_names.insert(texture.to_owned(), id);
+            }
+        }
+        let mut materials: Vec<PbrMaterial> = source_materials
+            .iter()
+            .map(|material| convert_material(material, &image_names))
+            .collect();
+        let default_material = ModelMaterialId::new(materials.len());
+        materials.push(PbrMaterial::default());
+        let mut geometries = Vec::with_capacity(models.len());
+        let mut nodes = Vec::with_capacity(models.len());
+        for (index, model) in models.iter().enumerate() {
+            let vertex_count = model.mesh.positions.len() / 3;
+            if model.mesh.positions.len() % 3 != 0 {
+                return Err(ModelLoadError::Parse(format!(
+                    "OBJ model {} has a partial position",
+                    model.name
+                )));
+            }
+            if model.mesh.normals.is_empty() {
+                if !model.mesh.normal_indices.is_empty() {
+                    return Err(ModelLoadError::Parse(format!(
+                        "OBJ model {} has invalid normal indices",
+                        model.name
+                    )));
+                }
+            } else if model.mesh.normals.len() / 3 != vertex_count {
+                return Err(ModelLoadError::Parse(format!(
+                    "OBJ model {} has mismatched normal data",
+                    model.name
+                )));
+            }
+            if !model.mesh.texcoords.is_empty() && model.mesh.texcoords.len() / 2 != vertex_count {
+                return Err(ModelLoadError::Parse(format!(
+                    "OBJ model {} has mismatched texture-coordinate data",
+                    model.name
+                )));
+            }
+            let positions = chunks_3(&model.mesh.positions);
+            let indices = model.mesh.indices.clone();
+            let normals = if model.mesh.normals.is_empty() {
+                generate_normals(&positions, &indices)?
+            } else {
+                chunks_3(&model.mesh.normals)
+            };
+            let texcoords = if model.mesh.texcoords.is_empty() {
+                Vec::new()
+            } else {
+                model
+                    .mesh
+                    .texcoords
+                    .chunks_exact(2)
+                    .map(|values| [values[0], values[1]])
+                    .collect()
+            };
+            let material = model
+                .mesh
+                .material_id
+                .map(ModelMaterialId::new)
+                .unwrap_or(default_material);
+            geometries.push(ModelGeometry {
+                name: Some(model.name.clone()),
+                primitives: vec![ModelPrimitive {
+                    positions,
+                    normals,
+                    tangents: None,
+                    texcoords: if texcoords.is_empty() {
+                        Vec::new()
+                    } else {
+                        vec![texcoords]
+                    },
+                    colors: Vec::new(),
+                    indices,
+                    material,
+                }],
+            });
+            let geometry = ModelGeometryId::new(index);
+            nodes.push(ModelNode {
+                name: Some(model.name.clone()),
+                local_transform: DMat4::IDENTITY,
+                geometry: Some(geometry),
+                children: Vec::new(),
+            });
+        }
+        let roots = (0..nodes.len()).map(ModelNodeId::new).collect();
+        ModelAsset::new(
+            vec![ModelScene {
+                name: Some("OBJ".into()),
+                roots,
+            }],
+            Some(ModelSceneId::new(0)),
+            nodes,
+            geometries,
+            materials,
+            images,
+            DMat4::IDENTITY,
+        )
+        .map_err(Into::into)
+    }
 
-        let normals: Vec<[f32; 3]> = if mesh.normals.len() == mesh.positions.len() {
-            mesh.normals
-                .chunks_exact(3)
-                .map(|c| [c[0], c[1], c[2]])
-                .collect()
-        } else {
-            vec![[0.0, 0.0, 1.0]; vertex_count]
+    fn convert_material(
+        source: &tobj::Material,
+        images: &HashMap<String, ModelImageId>,
+    ) -> PbrMaterial {
+        let diffuse = source.diffuse.unwrap_or([0.8, 0.8, 0.8]);
+        let alpha = source.dissolve.unwrap_or(1.0);
+        let texture = |name: Option<&str>| {
+            name.map(|name| ModelTexture {
+                image: images[name],
+                texcoord_set: 0,
+            })
         };
+        PbrMaterial {
+            name: Some(source.name.clone()),
+            base_color_factor: [diffuse[0], diffuse[1], diffuse[2], alpha],
+            metallic_factor: 0.0,
+            roughness_factor: source
+                .shininess
+                .map_or(1.0, |shininess| (2.0 / (shininess.max(0.0) + 2.0)).sqrt()),
+            emissive_factor: source.emissive.unwrap_or([0.0; 3]),
+            emissive_strength: 1.0,
+            alpha_mode: if alpha < 1.0 || source.dissolve_texture.is_some() {
+                crate::models::AlphaMode::Blend
+            } else {
+                crate::models::AlphaMode::Opaque
+            },
+            alpha_cutoff: 0.5,
+            double_sided: true,
+            base_color_texture: texture(source.diffuse_texture.as_deref()),
+            normal_texture: texture(source.normal_texture.as_deref()),
+            metallic_roughness_texture: None,
+            occlusion_texture: None,
+            emissive_texture: texture(source.unknown_param.get("map_Ke").map(String::as_str)),
+            ambient_factor: source.ambient.unwrap_or([0.0; 3]),
+            ambient_texture: texture(source.ambient_texture.as_deref()),
+            specular_factor: source.specular.unwrap_or([0.0; 3]),
+            specular_texture: texture(source.specular_texture.as_deref()),
+            shininess: source.shininess,
+            shininess_texture: texture(source.shininess_texture.as_deref()),
+            opacity_texture: texture(source.dissolve_texture.as_deref()),
+        }
+    }
 
-        let uvs: Vec<[f32; 2]> = if mesh.texcoords.len() >= vertex_count * 2 {
-            mesh.texcoords
-                .chunks_exact(2)
-                .map(|c| [c[0], c[1]])
-                .collect()
-        } else {
-            vec![[0.0, 0.0]; vertex_count]
-        };
+    fn chunks_3(values: &[f32]) -> Vec<[f32; 3]> {
+        values
+            .chunks_exact(3)
+            .map(|chunk| [chunk[0], chunk[1], chunk[2]])
+            .collect()
+    }
 
-        let indices: Vec<u32> = mesh.indices.clone();
-
-        Ok(ModelMesh {
-            positions,
-            normals,
-            uvs,
-            indices,
-            material: super::PbrMaterial::default(),
-        })
+    fn generate_normals(
+        positions: &[[f32; 3]],
+        indices: &[u32],
+    ) -> Result<Vec<[f32; 3]>, ModelLoadError> {
+        if !indices.len().is_multiple_of(3)
+            || indices
+                .iter()
+                .any(|index| *index as usize >= positions.len())
+        {
+            return Err(ModelLoadError::Parse(
+                "invalid OBJ triangle indices while generating normals".into(),
+            ));
+        }
+        let mut normals = vec![glam::Vec3::ZERO; positions.len()];
+        for triangle in indices.chunks_exact(3) {
+            let a = glam::Vec3::from(positions[triangle[0] as usize]);
+            let b = glam::Vec3::from(positions[triangle[1] as usize]);
+            let c = glam::Vec3::from(positions[triangle[2] as usize]);
+            let normal = (b - a).cross(c - a);
+            for &index in triangle {
+                normals[index as usize] += normal;
+            }
+        }
+        Ok(normals
+            .into_iter()
+            .map(|normal| normal.normalize_or(glam::Vec3::Z).to_array())
+            .collect())
     }
 }
 
-// ---------------------------------------------------------------------------
-// Tests
-// ---------------------------------------------------------------------------
+#[cfg(feature = "obj")]
+/// Load every OBJ model/group and referenced MTL material resource.
+pub fn load_obj_asset(
+    bytes: &[u8],
+    resources: &ModelResources,
+) -> Result<ModelAsset, ModelLoadError> {
+    obj_loader::load(bytes, resources)
+}
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::models::ModelFormat;
 
     #[test]
-    fn model_load_error_display() {
-        let e = ModelLoadError::Parse("bad data".into());
-        assert!(e.to_string().contains("bad data"));
-
-        let e = ModelLoadError::NoMesh("empty".into());
-        assert!(e.to_string().contains("empty"));
+    fn ifc_is_explicitly_unsupported() {
+        let error = super::super::import_model(ModelFormat::Ifc, b"IFC", &ModelResources::new())
+            .expect_err("IFC must not be imported natively");
+        assert!(matches!(
+            error,
+            super::super::ModelImportError::UnsupportedFormat(ModelFormat::Ifc)
+        ));
     }
 
-    #[cfg(feature = "gltf")]
+    #[cfg(feature = "obj")]
     #[test]
-    fn from_gltf_invalid_bytes() {
-        let result = ModelMesh::from_gltf(b"not a gltf file");
-        assert!(result.is_err());
-    }
-
-    #[cfg(feature = "gltf")]
-    fn textured_gltf_document() -> gltf::Document {
-        gltf::Gltf::from_slice(
-            br#"{
-                "asset": {"version": "2.0"},
-                "buffers": [{"byteLength": 36}],
-                "bufferViews": [{"buffer": 0, "byteLength": 36}],
-                "accessors": [{"bufferView": 0, "componentType": 5126, "count": 3,
-                    "type": "VEC3", "min": [0,0,0], "max": [1,1,0]}],
-                "images": [{"uri": "first.png"}, {"uri": "second.png"}],
-                "textures": [{"source": 1}, {"source": 0}],
-                "materials": [{
-                    "pbrMetallicRoughness": {
-                        "baseColorTexture": {"index": 0},
-                        "metallicRoughnessTexture": {"index": 1}
-                    },
-                    "normalTexture": {"index": 0},
-                    "occlusionTexture": {"index": 1},
-                    "emissiveTexture": {"index": 0}
-                }],
-                "meshes": [{"primitives": [{"attributes": {"POSITION": 0}, "material": 0}]}]
-            }"#,
-        )
-        .expect("valid textured glTF document")
-        .document
-    }
-
-    #[cfg(feature = "gltf")]
-    #[test]
-    fn gltf_material_resolves_image_ids_in_every_texture_slot() {
-        let document = textured_gltf_document();
-        let images = [vec![255, 0, 0, 255], vec![0, 0, 255, 255]].map(|pixels| gltf::image::Data {
-            pixels,
-            format: gltf::image::Format::R8G8B8A8,
-            width: 1,
-            height: 1,
-        });
-        let mesh = document.meshes().next().unwrap();
-        let primitive = mesh.primitives().next().unwrap();
-        let material = extract_gltf_material(&document, &primitive, &images);
-        for texture in [
-            material.base_color_texture,
-            material.normal_texture,
-            material.emissive_texture,
-        ] {
-            assert_eq!(texture.unwrap().data.as_slice(), images[1].pixels);
-        }
-        for texture in [
-            material.metallic_roughness_texture,
-            material.occlusion_texture,
-        ] {
-            assert_eq!(texture.unwrap().data.as_slice(), images[0].pixels);
-        }
-    }
-
-    #[cfg(feature = "gltf")]
-    #[test]
-    fn gltf_material_accepts_a_missing_image_source() {
-        let mut json = textured_gltf_document().into_json();
-        // This is gltf-json's absent-source sentinel under allow_empty_texture.
-        // Construct it directly so this test also runs without that feature.
-        json.textures[0].source = gltf::json::Index::new(u32::MAX);
-        let document = gltf::Document::from_json_without_validation(json);
-        let mesh = document.meshes().next().unwrap();
-        let primitive = mesh.primitives().next().unwrap();
-        let images = [gltf::image::Data {
-            pixels: vec![255, 0, 0, 255],
-            format: gltf::image::Format::R8G8B8A8,
-            width: 1,
-            height: 1,
-        }];
-        let material = extract_gltf_material(&document, &primitive, &images);
-        assert!(material.base_color_texture.is_none());
-        assert!(material.normal_texture.is_none());
-        assert!(material.emissive_texture.is_none());
-        assert_eq!(
-            material.metallic_roughness_texture.unwrap().data.as_slice(),
-            images[0].pixels
+    fn obj_import_preserves_all_groups_and_rejects_missing_mtl() {
+        let obj = b"mtllib scene.mtl\no first\nv 0 0 0\nv 1 0 0\nv 0 1 0\nusemtl red\nf 1 2 3\no second\nv 0 0 0\nv 0 1 0\nv 1 0 0\nusemtl blue\nf 4 5 6\n";
+        assert!(matches!(
+            load_obj_asset(obj, &ModelResources::new()),
+            Err(ModelLoadError::MissingResource(_))
+        ));
+        let mut resources = ModelResources::new();
+        resources.insert(
+            "scene.mtl",
+            b"newmtl red\nKd 1 0 0\nnewmtl blue\nKd 0 0 1\n".to_vec(),
         );
-        assert!(material.occlusion_texture.is_some());
+        let asset = load_obj_asset(obj, &resources).expect("load complete OBJ");
+        assert_eq!(asset.geometries().len(), 2);
+        assert_eq!(asset.materials().len(), 3);
+        assert_eq!(asset.nodes().len(), 2);
+    }
+
+    #[cfg(feature = "gltf")]
+    #[test]
+    fn gltf_imports_all_meshes_primitives_materials_images_and_nodes() {
+        let mut geometry = Vec::new();
+        for value in [
+            0.0_f32, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0,
+        ] {
+            geometry.extend_from_slice(&value.to_le_bytes());
+        }
+        let png = base64::decode(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+        )
+        .unwrap();
+        let json = br#"{
+          "asset":{"version":"2.0"},
+          "buffers":[{"uri":"geometry.bin","byteLength":60}],
+          "bufferViews":[{"buffer":0,"byteLength":36},{"buffer":0,"byteOffset":36,"byteLength":24}],
+          "accessors":[
+            {"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[1,1,0]},
+            {"bufferView":1,"componentType":5126,"count":3,"type":"VEC2"}
+          ],
+          "images":[{"uri":"first.png"},{"uri":"second.png"}],
+          "textures":[{"source":0},{"source":1}],
+          "materials":[
+            {"pbrMetallicRoughness":{"baseColorTexture":{"index":0}}},
+            {"pbrMetallicRoughness":{"baseColorTexture":{"index":1}}}
+          ],
+          "meshes":[
+            {"primitives":[{"attributes":{"POSITION":0,"TEXCOORD_0":1},"material":0},{"attributes":{"POSITION":0,"TEXCOORD_0":1},"material":1}]},
+            {"primitives":[{"attributes":{"POSITION":0,"TEXCOORD_0":1},"material":1}]}
+          ],
+          "nodes":[
+            {"translation":[2,3,4],"children":[1]},
+            {"mesh":0},
+            {"mesh":1}
+          ],
+          "scenes":[{"nodes":[0,2]}],
+          "scene":0
+        }"#;
+        assert!(load_gltf_asset(json, &ModelResources::new()).is_err());
+        let mut resources = ModelResources::new();
+        resources.insert("geometry.bin", geometry.into_boxed_slice());
+        resources.insert("first.png", png.clone().into_boxed_slice());
+        resources.insert("second.png", png.into_boxed_slice());
+        let asset = load_gltf_asset(json, &resources).unwrap();
+        assert_eq!(asset.geometries().len(), 2);
+        assert_eq!(asset.geometries()[0].primitives.len(), 2);
+        assert_eq!(asset.images().len(), 2);
+        assert_eq!(asset.materials().len(), 3);
+        assert_eq!(asset.nodes().len(), 3);
+        let draws = crate::models::process_model_scene(&asset, crate::models::ModelSceneId::new(0))
+            .unwrap();
+        assert_eq!(draws.len(), 3);
+        assert!((draws[0].transform.w_axis.x - 2.0).abs() < 1.0e-12);
+        assert!((draws[0].transform.w_axis.y - -4.0).abs() < 1.0e-12);
+        assert!((draws[0].transform.w_axis.z - 3.0).abs() < 1.0e-12);
+    }
+
+    #[cfg(feature = "gltf")]
+    #[test]
+    fn gltf_rejects_non_finite_geometry() {
+        let mut geometry = Vec::new();
+        for value in [f32::NAN, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0] {
+            geometry.extend_from_slice(&value.to_le_bytes());
+        }
+        let json = br#"{
+          "asset":{"version":"2.0"},
+          "buffers":[{"uri":"geometry.bin","byteLength":36}],
+          "bufferViews":[{"buffer":0,"byteLength":36}],
+          "accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[1,1,0]}],
+          "meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}],
+          "nodes":[{"mesh":0}],
+          "scenes":[{"nodes":[0]}],
+          "scene":0
+        }"#;
+        let mut resources = ModelResources::new();
+        resources.insert("geometry.bin", geometry.into_boxed_slice());
+        assert!(matches!(
+            load_gltf_asset(json, &resources),
+            Err(ModelLoadError::Validation(_))
+        ));
+    }
+
+    #[cfg(feature = "gltf")]
+    #[test]
+    fn gltf_rejects_unsupported_geometry_extensions() {
+        let json = br#"{
+          "asset":{"version":"2.0"},
+          "extensionsUsed":["KHR_draco_mesh_compression"],
+          "extensionsRequired":["KHR_draco_mesh_compression"],
+          "scenes":[{"nodes":[]}],
+          "scene":0
+        }"#;
+        assert!(matches!(
+            load_gltf_asset(json, &ModelResources::new()),
+            Err(ModelLoadError::UnsupportedGeometry(_))
+        ));
     }
 
     #[cfg(feature = "obj")]
     #[test]
-    fn from_obj_invalid_is_error() {
-        // Binary garbage should fail to parse.
-        let result = ModelMesh::from_obj(&[0xFF, 0xFE, 0x00, 0x01]);
-        // tobj may parse garbage as empty or error -- either is acceptable
-        // as long as we don't panic.
-        let _ = result;
+    fn obj_resolves_all_material_texture_resources() {
+        let obj = b"mtllib scene.mtl\nvt 0 0\nvt 1 0\nvt 0 1\nv 0 0 0\nv 1 0 0\nv 0 1 0\nusemtl textured\nf 1/1 2/2 3/3\n";
+        let mut resources = ModelResources::new();
+        resources.insert(
+            "scene.mtl",
+            b"newmtl textured\nKd 1 1 1\nmap_Kd diffuse.png\n".to_vec(),
+        );
+        resources.insert(
+            "diffuse.png",
+            base64::decode(
+                "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+            )
+            .unwrap()
+            .into_boxed_slice(),
+        );
+        let asset = load_obj_asset(obj, &resources).unwrap();
+        assert!(asset.materials()[0].base_color_texture.is_some());
+        assert_eq!(asset.images().len(), 1);
     }
 
     #[cfg(feature = "obj")]
     #[test]
-    fn from_obj_triangle() {
-        let obj = b"\
-v 0.0 0.0 0.0
-v 1.0 0.0 0.0
-v 0.0 1.0 0.0
-f 1 2 3
-";
-        let mesh = ModelMesh::from_obj(obj).expect("parse triangle");
-        assert_eq!(mesh.positions.len(), 3);
-        assert_eq!(mesh.indices.len(), 3);
-        assert_eq!(mesh.normals.len(), 3);
-        assert_eq!(mesh.uvs.len(), 3);
+    fn obj_rejects_missing_texture_resources() {
+        let obj =
+            b"mtllib scene.mtl\nvt 0 0\nvt 1 0\nvt 0 1\nv 0 0 0\nv 1 0 0\nv 0 1 0\nusemtl textured\nf 1/1 2/2 3/3\n";
+        let mut resources = ModelResources::new();
+        resources.insert(
+            "scene.mtl",
+            b"newmtl textured\nKd 1 1 1\nmap_Kd missing.png\n".to_vec(),
+        );
+        assert!(matches!(
+            load_obj_asset(obj, &resources),
+            Err(ModelLoadError::MissingResource(resource)) if resource == "missing.png"
+        ));
     }
 }

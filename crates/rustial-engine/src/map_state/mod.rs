@@ -27,7 +27,7 @@
 //!    viewport bounds, rebuilds terrain meshes, and iterates the layer
 //!    stack to update tile, vector, and model data.
 //! 3. **Read** -- the renderer reads derived state either through direct
-//!    field access (`camera`, `vector_meshes`, `model_instances`) or
+//!    field access (`camera`, `vector_meshes`, `model_placements`) or
 //!    through accessor methods (`visible_tiles()`, `terrain_meshes()`,
 //!    `zoom_level()`).  Alternatively, call
 //!    [`frame_output`](MapState::frame_output) to obtain a detached
@@ -42,7 +42,7 @@
 //!    - `visible_tiles` -- Visible tiles produced by the tile layer (or set externally).
 //! - **Per-frame layer output**:
 //!    - `vector_meshes` -- Tessellated vector meshes from the last `update()`.
-//!    - `model_instances` -- 3D model instances collected from all visible
+//!    - `model_placements` -- 3D model placements collected from all visible
 //!      [`ModelLayer`](crate::layers::ModelLayer)s during the last `update()`.
 //!    - `placed_symbols` -- Placed symbols after collision resolution.
 //!
@@ -76,7 +76,7 @@ use crate::layer::Layer;
 use crate::layer::LayerId;
 use crate::layers::{LayerStack, VectorMeshData, VectorStyle};
 use crate::loading_placeholder::{LoadingPlaceholder, PlaceholderGenerator, PlaceholderStyle};
-use crate::models::ModelInstance;
+use crate::models::{prepare_model_draws, ModelPlacement, PreparedModelDraw};
 use crate::picking::{HitCategory, HitProvenance, PickHit, PickOptions, PickQuery, PickResult};
 use crate::query::{
     feature_id_for_feature, geometry_hit_distance, FeatureState, FeatureStateId, QueriedFeature,
@@ -422,10 +422,10 @@ pub struct FrameOutput {
     /// Wrapped in `Arc` for zero-copy sharing with render threads.
     pub vectors: Arc<Vec<VectorMeshData>>,
 
-    /// Placed 3D model instances to render.
+    /// Prepared camera-relative 3D model primitive draws.
     ///
     /// Wrapped in `Arc` for zero-copy sharing with render threads.
-    pub models: Arc<Vec<ModelInstance>>,
+    pub models: Arc<Vec<PreparedModelDraw>>,
 
     /// Placed symbol instances after collision resolution.
     pub symbols: Arc<Vec<PlacedSymbol>>,
@@ -847,7 +847,7 @@ pub(crate) struct VectorElevationContextCacheEntry {
 /// | Add a layer | [`push_layer`](Self::push_layer) |
 /// | Read layers | [`layers()`](Self::layers) |
 /// | Read vector meshes | [`vector_meshes()`](Self::vector_meshes) |
-/// | Read model instances | [`model_instances()`](Self::model_instances) |
+/// | Read model placements | [`model_placements()`](Self::model_placements) |
 /// | Dispatch input | [`handle_input`](Self::handle_input) |
 /// | Animate camera | [`fly_to`](Self::fly_to) |
 /// | Check animator | [`animator()`](Self::animator) |
@@ -1051,12 +1051,15 @@ pub struct MapState {
     /// Manual vector output override to apply after the next update cycle.
     pending_vector_meshes: Option<Arc<Vec<VectorMeshData>>>,
 
-    /// 3D model instances collected from all visible
+    /// 3D model placements collected from all visible
     /// [`ModelLayer`](crate::layers::ModelLayer)s during the last `update()`.
-    pub(crate) model_instances: Arc<Vec<ModelInstance>>,
+    pub(crate) model_placements: Arc<Vec<ModelPlacement>>,
+
+    /// Engine-prepared primitive draws for the last `update()`.
+    pub(crate) prepared_model_draws: Arc<Vec<PreparedModelDraw>>,
 
     /// Manual model output override to apply after the next update cycle.
-    pending_model_instances: Option<Arc<Vec<ModelInstance>>>,
+    pending_model_placements: Option<Arc<Vec<ModelPlacement>>>,
 
     /// Placed symbols after collision resolution.
     placed_symbols: Arc<Vec<PlacedSymbol>>,
@@ -1306,8 +1309,9 @@ impl Default for MapState {
             last_vector_collect_signature: 0,
             vector_symbol_candidates: Arc::new(Vec::new()),
             pending_vector_meshes: None,
-            model_instances: Arc::new(Vec::new()),
-            pending_model_instances: None,
+            model_placements: Arc::new(Vec::new()),
+            prepared_model_draws: Arc::new(Vec::new()),
+            pending_model_placements: None,
             placed_symbols: Arc::new(Vec::new()),
             symbol_assets: SymbolAssetRegistry::new(),
             symbol_placement: SymbolPlacementEngine::new(),
@@ -1627,6 +1631,7 @@ impl MapState {
 
         let finalize_start = web_time::Instant::now();
         self.apply_pending_frame_overrides();
+        self.refresh_prepared_model_draws();
         self.sample_churn();
         self.sample_budget_undersized();
         self.pending_engine_update_breakdown_ms.finalize = stage_ms(finalize_start);
@@ -1870,7 +1875,7 @@ impl MapState {
             terrain: Arc::clone(&self.terrain_meshes),
             hillshade: Arc::clone(&self.hillshade_rasters),
             vectors: Arc::clone(&self.vector_meshes),
-            models: Arc::clone(&self.model_instances),
+            models: Arc::clone(&self.prepared_model_draws),
             symbols: Arc::clone(&self.placed_symbols),
             visualization: Arc::clone(&self.visualization_overlays),
             placeholders: Arc::clone(&self.loading_placeholders),
@@ -1878,6 +1883,22 @@ impl MapState {
             zoom_level: self.zoom_level,
             drape_enabled: terrain_active,
             frame_budget: self.frame_budget_diagnostics,
+        }
+    }
+
+    fn refresh_prepared_model_draws(&mut self) {
+        let result = prepare_model_draws(
+            &self.model_placements,
+            self.camera.projection(),
+            self.camera.target_world(),
+            |coord| self.terrain.elevation_at(coord),
+        );
+        match result {
+            Ok(draws) => self.prepared_model_draws = Arc::new(draws),
+            Err(error) => {
+                log::warn!("model draw preparation failed: {error}");
+                self.prepared_model_draws = Arc::new(Vec::new());
+            }
         }
     }
 

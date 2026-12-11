@@ -6,9 +6,10 @@ use super::setup::DEFAULT_TERRAIN_CACHE_SIZE;
 use super::*;
 use crate::components::HillshadeEntity;
 use crate::components::{MapCamera, ModelEntity, TerrainEntity, TileEntity, VectorEntity};
+use crate::materials::VectorGenericMaterial;
 use crate::tile_fog_material::TileFogMaterial;
 use bevy::camera::Projection;
-use bevy::mesh::VertexAttributeValues;
+use bevy::mesh::{UvChannel, VertexAttributeValues};
 use bevy::prelude::*;
 use glam::DVec3;
 use rustial_engine::rustial_math::{GeoCoord, TileId};
@@ -344,11 +345,22 @@ fn plugin_sync_vectors_with_data() {
 
     app.update();
 
-    let vec_count = {
+    let (vec_count, generic_material_count) = {
         let world = app.world_mut();
-        world.query::<&VectorEntity>().iter(world).count()
+        let vec_count = world.query::<&VectorEntity>().iter(world).count();
+        let generic_material_count = world
+            .query::<&MeshMaterial3d<VectorGenericMaterial>>()
+            .iter(world)
+            .count();
+        (vec_count, generic_material_count)
     };
     assert!(vec_count > 0, "expected at least one vector entity");
+    // Generic vector batches must bind the dedicated material so per-vertex
+    // colors from engine mesh data are rendered instead of uniform tinting.
+    assert!(
+        generic_material_count > 0,
+        "expected at least one generic vector material binding",
+    );
 }
 
 #[test]
@@ -357,29 +369,394 @@ fn plugin_sync_models_with_data() {
 
     {
         let mut state = app.world_mut().resource_mut::<MapStateResource>();
-        use rustial_engine::rustial_math::GeoCoord;
-        use rustial_engine::{ModelInstance, ModelMesh};
-        let mesh = ModelMesh {
-            positions: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
-            normals: vec![[0.0, 0.0, 1.0]; 3],
-            uvs: vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]],
-            indices: vec![0, 1, 2],
-            material: rustial_engine::PbrMaterial::default(),
+        use rustial_engine::{
+            AlphaMode as EngineAlphaMode, ModelImage, ModelMaterialId, ModelTexture, PbrMaterial,
         };
-        let instance = ModelInstance::new(GeoCoord::from_lat_lon(48.8566, 2.3522), mesh);
+
+        let texture = ModelTexture {
+            image: rustial_engine::ModelImageId::new(0),
+            texcoord_set: 0,
+        };
+        let textured_material = PbrMaterial {
+            base_color_texture: Some(ModelTexture {
+                texcoord_set: 1,
+                ..texture
+            }),
+            normal_texture: Some(texture),
+            metallic_roughness_texture: Some(ModelTexture {
+                texcoord_set: 1,
+                ..texture
+            }),
+            occlusion_texture: Some(texture),
+            emissive_texture: Some(ModelTexture {
+                texcoord_set: 1,
+                ..texture
+            }),
+            alpha_mode: EngineAlphaMode::Mask,
+            alpha_cutoff: 0.25,
+            ..Default::default()
+        };
+        let transparent_material = PbrMaterial {
+            base_color_factor: [0.2, 0.4, 0.8, 0.5],
+            alpha_mode: EngineAlphaMode::Blend,
+            double_sided: true,
+            ..Default::default()
+        };
+        let asset = test_model_asset(
+            vec![textured_material, transparent_material],
+            vec![
+                test_model_primitive(ModelMaterialId::new(0)),
+                test_model_primitive(ModelMaterialId::new(1)),
+            ],
+            vec![ModelImage::new(
+                1,
+                1,
+                vec![255, 128, 64, 192].into_boxed_slice(),
+                None,
+            )],
+        );
         let mut layer = ModelLayer::new("test_models");
-        layer.add(instance);
+        layer.add(rustial_engine::ModelPlacement::new(
+            asset.clone(),
+            GeoCoord::from_lat_lon(0.0, 0.0),
+        ));
+        layer.add(rustial_engine::ModelPlacement::new(
+            asset,
+            GeoCoord::from_lat_lon(0.0, 0.01),
+        ));
         state.0.push_layer(Box::new(layer));
     }
 
     app.update();
     app.update();
 
-    let model_count = {
+    let (markers, model_transforms, global_transforms, mesh_handles, material_handles) = {
         let world = app.world_mut();
-        world.query::<&ModelEntity>().iter(world).count()
+        let mut rows = world
+            .query::<(
+                &ModelEntity,
+                &Transform,
+                &GlobalTransform,
+                &Mesh3d,
+                &MeshMaterial3d<StandardMaterial>,
+            )>()
+            .iter(world)
+            .map(|(marker, transform, global, mesh, material)| {
+                (
+                    marker.draw_index,
+                    marker.asset_identity,
+                    marker.placement,
+                    marker.scene.index(),
+                    marker.geometry.index(),
+                    marker.primitive,
+                    marker.material.index(),
+                    marker.transform,
+                    *transform,
+                    global.to_matrix(),
+                    mesh.0.clone(),
+                    material.0.clone(),
+                )
+            })
+            .collect::<Vec<_>>();
+        rows.sort_by_key(|row| row.0);
+        let markers = rows
+            .iter()
+            .map(|row| (row.0, row.1, row.2, row.3, row.4, row.5, row.6, row.7))
+            .collect::<Vec<_>>();
+        let model_transforms = rows.iter().map(|row| row.8).collect::<Vec<_>>();
+        let global_transforms = rows.iter().map(|row| row.9).collect::<Vec<_>>();
+        let mesh_handles = rows.iter().map(|row| row.10.clone()).collect::<Vec<_>>();
+        let material_handles = rows.iter().map(|row| row.11.clone()).collect::<Vec<_>>();
+        (
+            markers,
+            model_transforms,
+            global_transforms,
+            mesh_handles,
+            material_handles,
+        )
     };
-    assert!(model_count > 0, "expected at least one model entity");
+    assert_eq!(markers.len(), 4, "one entity per prepared primitive draw");
+
+    let expected_draws = {
+        let state = app.world().resource::<MapStateResource>();
+        state
+            .0
+            .model_draws()
+            .iter()
+            .map(|draw| {
+                (
+                    draw.asset.identity(),
+                    draw.placement,
+                    draw.scene.index(),
+                    draw.geometry.index(),
+                    draw.primitive,
+                    draw.primitive().material.index(),
+                    draw.transform,
+                    Transform::from_matrix(draw.transform),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    for (draw_index, expected) in expected_draws.iter().enumerate() {
+        let marker = markers[draw_index];
+        assert_eq!(marker.0, draw_index);
+        assert_eq!(marker.1, expected.0);
+        assert_eq!(marker.2, expected.1);
+        assert_eq!(marker.3, expected.2);
+        assert_eq!(marker.4, expected.3);
+        assert_eq!(marker.5, expected.4);
+        assert_eq!(marker.6, expected.5);
+        assert_eq!(marker.7, expected.6);
+        assert_eq!(model_transforms[draw_index], expected.7);
+        assert_eq!(global_transforms[draw_index], expected.6);
+    }
+
+    assert_eq!(mesh_handles[0], mesh_handles[2]);
+    assert_eq!(mesh_handles[1], mesh_handles[3]);
+    assert_eq!(material_handles[0], material_handles[2]);
+    assert_eq!(material_handles[1], material_handles[3]);
+    assert_ne!(mesh_handles[0], mesh_handles[1]);
+    assert_ne!(material_handles[0], material_handles[1]);
+
+    {
+        let world = app.world();
+        let meshes = world.resource::<Assets<Mesh>>();
+        let materials = world.resource::<Assets<StandardMaterial>>();
+        let textured_mesh = meshes
+            .get(&mesh_handles[0])
+            .expect("textured primitive mesh");
+        assert!(textured_mesh.contains_attribute(Mesh::ATTRIBUTE_UV_1));
+        assert!(textured_mesh.contains_attribute(Mesh::ATTRIBUTE_TANGENT));
+
+        let textured = materials
+            .get(&material_handles[0])
+            .expect("textured material");
+        assert!(matches!(textured.alpha_mode, AlphaMode::Mask(0.25)));
+        assert!(!textured.double_sided);
+        assert_eq!(
+            textured.cull_mode,
+            Some(bevy::render::render_resource::Face::Back)
+        );
+        assert!(textured.base_color_texture.is_some());
+        assert_eq!(textured.base_color_channel, UvChannel::Uv1);
+        assert!(textured.normal_map_texture.is_some());
+        assert_eq!(textured.normal_map_channel, UvChannel::Uv0);
+        assert!(textured.metallic_roughness_texture.is_some());
+        assert_eq!(textured.metallic_roughness_channel, UvChannel::Uv1);
+        assert!(textured.occlusion_texture.is_some());
+        assert!(textured.emissive_texture.is_some());
+        assert_eq!(
+            textured.base_color_texture, textured.emissive_texture,
+            "sRGB slots share one image upload"
+        );
+        assert_eq!(
+            textured.normal_map_texture, textured.occlusion_texture,
+            "linear slots share one image upload"
+        );
+        assert_eq!(
+            textured.normal_map_texture,
+            textured.metallic_roughness_texture
+        );
+        assert_ne!(
+            textured.base_color_texture, textured.normal_map_texture,
+            "sRGB and linear image interpretations use distinct uploads"
+        );
+        let transparent = materials
+            .get(&material_handles[1])
+            .expect("transparent material");
+        assert!(matches!(transparent.alpha_mode, AlphaMode::Blend));
+        assert!(transparent.double_sided);
+        assert_eq!(transparent.cull_mode, None);
+    }
+}
+
+#[test]
+fn plugin_sync_models_invalidates_exact_origin_and_asset_revision() {
+    let mut app = test_app();
+    let original_asset = test_model_asset(
+        vec![rustial_engine::PbrMaterial::default()],
+        vec![test_model_primitive(rustial_engine::ModelMaterialId::new(
+            0,
+        ))],
+        Vec::new(),
+    );
+    let placement_position = GeoCoord::from_lat_lon(0.0, 0.0);
+
+    {
+        let mut state = app.world_mut().resource_mut::<MapStateResource>();
+        let mut layer = ModelLayer::new("model_cache");
+        layer.add(rustial_engine::ModelPlacement::new(
+            original_asset.clone(),
+            placement_position,
+        ));
+        state.0.push_layer(Box::new(layer));
+    }
+    app.update();
+    app.update();
+
+    let (entity, asset_before, transform_before, mesh_before, material_before) = {
+        let world = app.world_mut();
+        let row = world
+            .query::<(
+                Entity,
+                &ModelEntity,
+                &Transform,
+                &Mesh3d,
+                &MeshMaterial3d<StandardMaterial>,
+            )>()
+            .iter(world)
+            .next()
+            .expect("model entity");
+        (
+            row.0,
+            row.1.asset_identity,
+            *row.2,
+            row.3 .0.clone(),
+            row.4 .0.clone(),
+        )
+    };
+
+    {
+        let mut state = app.world_mut().resource_mut::<MapStateResource>();
+        let target = state.0.camera().target();
+        let (lat, lon) = (target.lat, target.lon);
+        state
+            .0
+            .set_camera_target(GeoCoord::from_lat_lon(lat, lon + 1.0e-8));
+    }
+    app.update();
+
+    let (origin_entity, transform_after, mesh_after, material_after) = {
+        let world = app.world_mut();
+        let row = world
+            .query::<(
+                Entity,
+                &ModelEntity,
+                &Transform,
+                &Mesh3d,
+                &MeshMaterial3d<StandardMaterial>,
+            )>()
+            .iter(world)
+            .next()
+            .expect("origin-updated model entity");
+        (row.0, *row.2, row.3 .0.clone(), row.4 .0.clone())
+    };
+    assert_eq!(
+        origin_entity, entity,
+        "origin movement retains the draw entity"
+    );
+    assert_ne!(
+        transform_after.translation, transform_before.translation,
+        "sub-centimetre origin movement must invalidate the prepared transform"
+    );
+    assert_eq!(mesh_after, mesh_before);
+    assert_eq!(material_after, material_before);
+
+    let replacement_asset = test_model_asset(
+        vec![rustial_engine::PbrMaterial {
+            base_color_factor: [1.0, 0.0, 0.0, 1.0],
+            ..Default::default()
+        }],
+        vec![test_model_primitive(rustial_engine::ModelMaterialId::new(
+            0,
+        ))],
+        Vec::new(),
+    );
+    {
+        let mut state = app.world_mut().resource_mut::<MapStateResource>();
+        state
+            .0
+            .set_model_placements(vec![rustial_engine::ModelPlacement::new(
+                replacement_asset,
+                placement_position,
+            )]);
+    }
+    app.update();
+
+    let (revision_entity, asset_after, mesh_revision, material_revision) = {
+        let world = app.world_mut();
+        let row = world
+            .query::<(
+                Entity,
+                &ModelEntity,
+                &Mesh3d,
+                &MeshMaterial3d<StandardMaterial>,
+            )>()
+            .iter(world)
+            .next()
+            .expect("revision-updated model entity");
+        (
+            row.0,
+            row.1.asset_identity,
+            row.2 .0.clone(),
+            row.3 .0.clone(),
+        )
+    };
+    assert_eq!(revision_entity, entity);
+    assert_ne!(asset_after, asset_before);
+    assert_ne!(
+        mesh_revision, mesh_before,
+        "new immutable asset revision gets a new mesh upload"
+    );
+    assert_ne!(
+        material_revision, material_before,
+        "new immutable asset revision gets a new material upload"
+    );
+}
+
+fn test_model_primitive(
+    material: rustial_engine::ModelMaterialId,
+) -> rustial_engine::ModelPrimitive {
+    rustial_engine::ModelPrimitive {
+        positions: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+        normals: vec![[0.0, 0.0, 1.0]; 3],
+        tangents: None,
+        texcoords: vec![
+            vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]],
+            vec![[0.0, 0.0], [0.5, 0.0], [0.0, 0.5]],
+        ],
+        colors: vec![vec![[1.0, 1.0, 1.0, 1.0]; 3]],
+        indices: vec![0, 1, 2],
+        material,
+    }
+}
+
+fn test_model_asset(
+    materials: Vec<rustial_engine::PbrMaterial>,
+    primitives: Vec<rustial_engine::ModelPrimitive>,
+    images: Vec<rustial_engine::ModelImage>,
+) -> rustial_engine::ModelAsset {
+    use glam::{DMat4, DVec4};
+    use rustial_engine::{
+        ModelGeometry, ModelGeometryId, ModelNode, ModelNodeId, ModelScene, ModelSceneId,
+    };
+
+    rustial_engine::ModelAsset::new(
+        vec![ModelScene {
+            name: Some("test-scene".into()),
+            roots: vec![ModelNodeId::new(0)],
+        }],
+        Some(ModelSceneId::new(0)),
+        vec![ModelNode {
+            name: Some("test-node".into()),
+            local_transform: DMat4::from_cols(
+                DVec4::new(1.0, 0.15, 0.0, 0.0),
+                DVec4::new(0.2, 1.0, 0.0, 0.0),
+                DVec4::new(0.0, 0.0, 1.0, 0.0),
+                DVec4::W,
+            ),
+            geometry: Some(ModelGeometryId::new(0)),
+            children: Vec::new(),
+        }],
+        vec![ModelGeometry {
+            name: Some("test-geometry".into()),
+            primitives,
+        }],
+        materials,
+        images,
+        DMat4::IDENTITY,
+    )
+    .expect("valid test model")
 }
 
 #[test]

@@ -81,7 +81,7 @@ pub struct AgentInstance {
     /// Geographic anchor position.
     pub position: GeoCoord,
     /// Heading in radians, clockwise from north (0 = north), matching the
-    /// convention used by [`crate::models::ModelInstance::heading`].
+    /// convention used by [`crate::models::ModelPlacement::heading`].
     pub heading: f32,
     /// Footprint length in meters, along the heading direction.
     pub length_meters: f32,

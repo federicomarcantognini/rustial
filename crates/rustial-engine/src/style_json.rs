@@ -3970,7 +3970,10 @@ fn expr_err(id: &str, field: &'static str, expected: &str) -> StyleSpecError {
 mod tests {
     use super::*;
     use crate::geometry::{Feature, FeatureCollection, Geometry, Point};
-    use crate::models::{ModelInstance, ModelMesh, PbrMaterial};
+    use crate::models::{
+        ModelAsset, ModelGeometry, ModelGeometryId, ModelMaterialId, ModelNode, ModelNodeId,
+        ModelPlacement, ModelPrimitive, ModelScene, ModelSceneId, PbrMaterial,
+    };
     use crate::style::{GeoJsonSource, ModelSource, VectorTileSource};
     use crate::tile_source::{TileResponse, TileSource};
     use rustial_math::{GeoCoord, TileId};
@@ -3994,6 +3997,38 @@ mod tests {
                 properties: HashMap::new(),
             }],
         }
+    }
+
+    fn sample_model_asset() -> ModelAsset {
+        ModelAsset::new(
+            vec![ModelScene {
+                name: None,
+                roots: vec![ModelNodeId::new(0)],
+            }],
+            Some(ModelSceneId::new(0)),
+            vec![ModelNode {
+                name: None,
+                local_transform: glam::DMat4::IDENTITY,
+                geometry: Some(ModelGeometryId::new(0)),
+                children: Vec::new(),
+            }],
+            vec![ModelGeometry {
+                name: None,
+                primitives: vec![ModelPrimitive {
+                    positions: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+                    normals: vec![[0.0, 0.0, 1.0]; 3],
+                    tangents: None,
+                    texcoords: Vec::new(),
+                    colors: Vec::new(),
+                    indices: vec![0, 1, 2],
+                    material: ModelMaterialId::new(0),
+                }],
+            }],
+            vec![PbrMaterial::default()],
+            Vec::new(),
+            glam::DMat4::IDENTITY,
+        )
+        .expect("valid sample model")
     }
 
     fn production_ingestion_style_json() -> &'static str {
@@ -4142,15 +4177,9 @@ mod tests {
         );
         registry.set_source(
             "hero",
-            StyleSource::Model(ModelSource::new(vec![ModelInstance::new(
+            StyleSource::Model(ModelSource::new(vec![ModelPlacement::new(
+                sample_model_asset(),
                 GeoCoord::from_lat_lon(0.0, 0.0),
-                ModelMesh {
-                    positions: vec![[0.0, 0.0, 0.0]],
-                    normals: vec![[0.0, 0.0, 1.0]],
-                    uvs: vec![[0.0, 0.0]],
-                    indices: vec![0],
-                    material: PbrMaterial::default(),
-                },
             )])),
         );
 

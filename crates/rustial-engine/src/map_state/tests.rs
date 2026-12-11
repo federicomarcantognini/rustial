@@ -14,7 +14,10 @@ mod tests {
         BackgroundLayer, ModelLayer, TileLayer, VectorEditBatch, VectorFeatureEdit, VectorLayer,
         VectorStyle,
     };
-    use crate::models::{ModelInstance, ModelMesh, PbrMaterial};
+    use crate::models::{
+        ModelAsset, ModelGeometry, ModelGeometryId, ModelMaterialId, ModelNode, ModelNodeId,
+        ModelPlacement, ModelPrimitive, ModelScene, ModelSceneId, PbrMaterial,
+    };
     use crate::style::{
         CircleStyleLayer, FillStyleLayer, GeoJsonSource, MapStyle, StyleDocument, StyleLayer,
         StyleSource, SymbolStyleLayer, VectorTileSource,
@@ -743,14 +746,40 @@ mod tests {
         }
     }
 
-    fn dummy_mesh() -> ModelMesh {
-        ModelMesh {
-            positions: vec![[0.0, 0.0, 0.0]],
-            normals: vec![[0.0, 1.0, 0.0]],
-            uvs: vec![[0.0, 0.0]],
-            indices: vec![0],
-            material: PbrMaterial::default(),
-        }
+    fn dummy_asset() -> ModelAsset {
+        ModelAsset::new(
+            vec![ModelScene {
+                name: None,
+                roots: vec![ModelNodeId::new(0)],
+            }],
+            Some(ModelSceneId::new(0)),
+            vec![ModelNode {
+                name: None,
+                local_transform: glam::DMat4::IDENTITY,
+                geometry: Some(ModelGeometryId::new(0)),
+                children: Vec::new(),
+            }],
+            vec![ModelGeometry {
+                name: None,
+                primitives: vec![ModelPrimitive {
+                    positions: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+                    normals: vec![[0.0, 0.0, 1.0]; 3],
+                    tangents: None,
+                    texcoords: Vec::new(),
+                    colors: Vec::new(),
+                    indices: vec![0, 1, 2],
+                    material: ModelMaterialId::new(0),
+                }],
+            }],
+            vec![PbrMaterial::default()],
+            Vec::new(),
+            glam::DMat4::IDENTITY,
+        )
+        .expect("valid dummy model asset")
+    }
+
+    fn dummy_placement(position: GeoCoord) -> ModelPlacement {
+        ModelPlacement::new(dummy_asset(), position)
     }
 
     fn point_feature_collection(coord: GeoCoord) -> FeatureCollection {
@@ -2036,12 +2065,13 @@ mod tests {
         state.set_camera_distance(1_000.0);
 
         let mut model_layer = ModelLayer::new("models");
-        model_layer
-            .instances
-            .push(ModelInstance::new(target, dummy_mesh()));
+        model_layer.placements.push(dummy_placement(target));
         state.push_layer(Box::new(model_layer));
         state.update();
 
+        assert_eq!(state.model_placements().len(), 1);
+        assert_eq!(state.model_draws().len(), 1);
+        assert_eq!(state.frame_output().models.len(), 1);
         let result = state.pick(PickQuery::geo(target), PickOptions::new());
         assert!(!result.is_empty(), "should find model hit");
     }
@@ -2235,9 +2265,7 @@ mod tests {
         state.set_camera_distance(1_000.0);
 
         let mut model_layer = ModelLayer::new("styled-model");
-        model_layer
-            .instances
-            .push(ModelInstance::new(target, dummy_mesh()));
+        model_layer.placements.push(dummy_placement(target));
         state.push_layer(Box::new(model_layer));
         state.update();
 
@@ -2329,7 +2357,7 @@ mod tests {
         state.set_camera_distance(2_000.0);
 
         let mut ml = ModelLayer::new("buildings");
-        ml.instances.push(ModelInstance::new(target, dummy_mesh()));
+        ml.placements.push(dummy_placement(target));
         state.push_layer(Box::new(ml));
         state.update();
 
@@ -2347,7 +2375,7 @@ mod tests {
         state.set_camera_distance(2_000.0);
 
         let mut ml = ModelLayer::new("buildings");
-        ml.instances.push(ModelInstance::new(target, dummy_mesh()));
+        ml.placements.push(dummy_placement(target));
         state.push_layer(Box::new(ml));
         state.update();
 
@@ -2413,7 +2441,7 @@ mod tests {
         state.set_camera_distance(1_000.0);
 
         let mut ml = ModelLayer::new("ortho-model");
-        ml.instances.push(ModelInstance::new(target, dummy_mesh()));
+        ml.placements.push(dummy_placement(target));
         state.push_layer(Box::new(ml));
         state.update();
 
@@ -2431,7 +2459,7 @@ mod tests {
         state.set_camera_distance(1_000.0);
 
         let mut ml = ModelLayer::new("ortho-model");
-        ml.instances.push(ModelInstance::new(target, dummy_mesh()));
+        ml.placements.push(dummy_placement(target));
         state.push_layer(Box::new(ml));
         state.update();
 
@@ -2459,7 +2487,7 @@ mod tests {
         state.set_camera_distance(1_000.0);
 
         let mut ml = ModelLayer::new("ortho-merc-model");
-        ml.instances.push(ModelInstance::new(target, dummy_mesh()));
+        ml.placements.push(dummy_placement(target));
         state.push_layer(Box::new(ml));
         state.update();
 

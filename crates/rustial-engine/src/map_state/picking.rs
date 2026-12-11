@@ -166,7 +166,17 @@ impl MapState {
         let (Some(a), Some(b)) = (geo1, geo2) else {
             return Vec::new();
         };
-        self.query_vector_features_in_bbox(&a, &b, &options)
+        let lon_span_hint = self
+            .camera
+            .screen_to_world_on_ground(x1, y1)
+            .zip(self.camera.screen_to_world_on_ground(x2, y2))
+            .map(|(wa, wb)| {
+                // Use world-space X span to preserve the viewport's intended
+                // longitude sweep at low zoom, where wrapped geo endpoints
+                // alone can collapse a wide box into its complement.
+                ((wb.position.x - wa.position.x) / rustial_math::EARTH_RADIUS_M).to_degrees()
+            });
+        self.query_vector_features_in_bbox(&a, &b, lon_span_hint, &options)
     }
 
     /// Query currently loaded features for a style source.
@@ -415,9 +425,18 @@ impl MapState {
                 continue;
             }
 
+            let candidate_bounds =
+                rustial_math::GeoBounds::from_center_radius(*coord, tolerance_meters);
+            let candidate_bbox = crate::query::GeoBBox::from_geo_coords(
+                &candidate_bounds.sw(),
+                &candidate_bounds.ne(),
+            );
             let streamed_payloads = self.streamed_payload_view_for(query_layer_id);
             if !streamed_payloads.is_empty() {
-                for entry in streamed_payloads.iter() {
+                // Streamed payloads keep per-tile and per-feature broad-phase
+                // bounds so point queries can avoid scanning every retained
+                // streamed feature before exact distance checks.
+                for entry in streamed_payloads.candidate_features_in_bbox(&candidate_bbox) {
                     let feature_source_layer = entry
                         .source_layer(vector_layer.query_source_layer.as_deref())
                         .map(str::to_owned);
@@ -455,8 +474,6 @@ impl MapState {
                 continue;
             }
 
-            let candidate_bounds =
-                rustial_math::GeoBounds::from_center_radius(*coord, tolerance_meters);
             for idx in vector_layer.feature_candidates(candidate_bounds) {
                 let feature = &vector_layer.features.features[idx];
                 if let Some(distance_meters) =
@@ -501,13 +518,14 @@ impl MapState {
         &self,
         a: &GeoCoord,
         b: &GeoCoord,
+        lon_span_hint_degrees: Option<f64>,
         options: &QueryOptions,
     ) -> Vec<QueriedFeature> {
         use crate::layer::LayerKind;
         use crate::layers::VectorLayer;
         use crate::query::{geometry_intersects_bbox, GeoBBox};
 
-        let bbox = GeoBBox::from_geo_coords(a, b);
+        let bbox = GeoBBox::from_geo_coords_with_lon_span_hint(a, b, lon_span_hint_degrees);
 
         let filter_layers: Option<HashSet<&str>> = if options.layers.is_empty() {
             None
@@ -562,7 +580,9 @@ impl MapState {
             // Streamed vector payloads.
             let streamed_payloads = self.streamed_payload_view_for(query_layer_id);
             if !streamed_payloads.is_empty() {
-                for entry in streamed_payloads.iter() {
+                // Streamed payload bounds provide a cheap shortlist before
+                // running exact geometry-vs-box predicates.
+                for entry in streamed_payloads.candidate_features_in_bbox(&bbox) {
                     if geometry_intersects_bbox(&entry.feature.geometry, &bbox) {
                         let feature_source_layer = entry
                             .source_layer(vector_layer.query_source_layer.as_deref())
@@ -675,8 +695,10 @@ impl MapState {
                         continue;
                     }
                     if let Some(model_layer) = layer.as_any().downcast_ref::<ModelLayer>() {
-                        for inst in &model_layer.instances {
-                            if let Some(dist) = model_hit_distance(inst, coord, tolerance_meters) {
+                        for placement in &model_layer.placements {
+                            if let Some(dist) =
+                                model_hit_distance(placement, coord, tolerance_meters)
+                            {
                                 hits.push(PickHit {
                                     category: HitCategory::Model,
                                     provenance: HitProvenance::GeometricApproximation,
@@ -690,7 +712,7 @@ impl MapState {
                                     properties: Default::default(),
                                     state: Default::default(),
                                     distance_meters: dist,
-                                    hit_coord: Some(inst.position),
+                                    hit_coord: Some(placement.position),
                                     layer_priority: priority as u32,
                                     from_symbol: false,
                                 });
@@ -1232,25 +1254,25 @@ fn marker_pick_radius_meters(
     width.max(height) * 0.5
 }
 
-fn model_hit_distance(instance: &ModelInstance, coord: &GeoCoord, tolerance: f64) -> Option<f64> {
-    let dlat = (coord.lat - instance.position.lat).to_radians();
-    let dlon = (coord.lon - instance.position.lon).to_radians();
+fn model_hit_distance(
+    placement: &crate::models::ModelPlacement,
+    coord: &GeoCoord,
+    tolerance: f64,
+) -> Option<f64> {
+    let dlat = (coord.lat - placement.position.lat).to_radians();
+    let dlon = (coord.lon - placement.position.lon).to_radians();
     let a = (dlat / 2.0).sin().powi(2)
         + coord.lat.to_radians().cos()
-            * instance.position.lat.to_radians().cos()
+            * placement.position.lat.to_radians().cos()
             * (dlon / 2.0).sin().powi(2);
     let c = 2.0 * a.sqrt().asin();
     let dist = 6_378_137.0 * c;
-    let radius = model_horizontal_radius(instance) + tolerance;
+    let radius = crate::models::model_placement_horizontal_radius(placement).ok()? + tolerance;
     if dist <= radius {
         Some(dist)
     } else {
         None
     }
-}
-
-fn model_horizontal_radius(instance: &ModelInstance) -> f64 {
-    instance.scale * 0.5
 }
 
 fn geo_distance_meters(a: &GeoCoord, b: &GeoCoord) -> f64 {

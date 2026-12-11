@@ -554,7 +554,7 @@ pub fn report_performance_trace(
             state.0.visible_tiles().len(),
             state.0.terrain_meshes().len(),
             state.0.vector_meshes().len(),
-            state.0.model_instances().len(),
+            state.0.model_draws().len(),
             state.0.placed_symbols().len(),
             diag.layer_name,
             diag.thrash_detected,
@@ -600,7 +600,7 @@ pub fn report_performance_trace(
             state.0.visible_tiles().len(),
             state.0.terrain_meshes().len(),
             state.0.vector_meshes().len(),
-            state.0.model_instances().len(),
+            state.0.model_draws().len(),
             state.0.placed_symbols().len(),
         );
     }

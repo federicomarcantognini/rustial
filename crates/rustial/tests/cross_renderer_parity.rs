@@ -204,14 +204,7 @@ fn render_wgpu(state: &MapState, visible_tiles: &[VisibleTile]) -> Option<Vec<u8
     let mut renderer =
         rustial_renderer_wgpu::WgpuMapRenderer::new(&device, &queue, format, WIDTH, HEIGHT);
 
-    renderer.render_to_buffer(
-        state,
-        &device,
-        &queue,
-        visible_tiles,
-        state.vector_meshes(),
-        state.model_instances(),
-    )
+    renderer.render_to_buffer(state, &device, &queue, visible_tiles, state.vector_meshes())
 }
 
 // ---------------------------------------------------------------------------

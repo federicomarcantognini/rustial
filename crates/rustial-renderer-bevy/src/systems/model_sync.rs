@@ -1,390 +1,399 @@
 // ---------------------------------------------------------------------------
-//! # Model instance sync system
+//! # Prepared model draw sync
 //!
-//! Synchronises 3D model instance data from the engine's
-//! [`MapState::model_instances`](rustial_engine::MapState) to Bevy
-//! mesh entities each frame.
+//! Mirrors [`MapState::model_draws`](rustial_engine::MapState::model_draws)
+//! into Bevy entities. The engine owns scene traversal, placement,
+//! projection, terrain altitude resolution, and camera-relative transform
+//! preparation; this adapter only uploads immutable geometry and material
+//! assets and mirrors the resulting primitive draws.
 //!
-//! ## Entity lifecycle
-//!
-//! Model entities are managed with a **rebuild-on-change** strategy:
-//!
-//! 1. If the instance list is empty, all existing [`ModelEntity`]
-//!    entities are despawned.
-//! 2. If the instance count has changed, all old entities are
-//!    despawned and new ones are spawned from scratch.
-//! 3. If the count is unchanged, the system updates the `Transform`
-//!    of existing entities in place (camera-relative repositioning)
-//!    without re-creating meshes or materials.
-//!
-//! This is simple and correct.  A future improvement could diff
-//! instance data to avoid re-uploading unchanged meshes.
-//!
-//! ## Coordinate pipeline
-//!
-//! ```text
-//! GeoCoord (lat/lon/alt)
-//!     |
-//!     |  WebMercator::project()
-//!     v
-//! WorldCoord (x, y, z) -- metres, absolute
-//!     |
-//!     |  subtract camera_origin
-//!     v
-//! camera-relative (f32) -- small values, no jitter
-//! ```
-//!
-//! ## Transform composition
-//!
-//! The model transform is built as **translate * rotateZ * rotateX *
-//! rotateY * scale**, applied right-to-left:
-//!
-//! 1. **Scale** -- uniform `instance.scale`.
-//! 2. **Roll** -- rotation around the local Y axis (`instance.roll`).
-//! 3. **Pitch** -- rotation around the local X axis (`instance.pitch`).
-//! 4. **Heading** -- rotation around the world Z (up) axis
-//!    (`instance.heading`, 0 = north, clockwise).
-//! 5. **Translation** -- camera-relative position from the coordinate
-//!    pipeline above.
-//!
-//! ## Altitude modes
-//!
-//! Altitude is resolved by
-//! [`ModelInstance::resolve_altitude`](rustial_engine::ModelInstance::resolve_altitude)
-//! using the terrain elevation at the instance's position.
-//! See [`AltitudeMode`](rustial_engine::AltitudeMode) for details.
-//!
-//! ## Scheduling
-//!
-//! Registered in [`Update`](bevy::prelude::Update) -- after
-//! `PreUpdate` has ticked the engine state and synced the camera.
+//! There is exactly one entity per prepared draw. Meshes, materials, and
+//! decoded images are cached per immutable [`ModelAsset`](rustial_engine::ModelAsset)
+//! identity and then by the engine IDs within that asset.
 // ---------------------------------------------------------------------------
 
 use crate::components::ModelEntity;
 use crate::plugin::MapStateResource;
 use crate::systems::frame_change_detection::FrameChangeDetection;
-use bevy::mesh::{Indices, PrimitiveTopology};
+use bevy::asset::RenderAssetUsages;
+use bevy::mesh::{Indices, PrimitiveTopology, UvChannel};
 use bevy::prelude::*;
-use rustial_engine::{AlphaMode as EngineAlphaMode, ModelInstance, ModelMesh, PbrMaterial};
+use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
+use rustial_engine::{
+    AlphaMode as EngineAlphaMode, ModelAsset, ModelAssetIdentity, ModelGeometryId, ModelImageId,
+    ModelMaterialId, ModelTexture, PbrMaterial, PreparedModelDraw,
+};
 use std::collections::HashMap;
 
-// ---------------------------------------------------------------------------
-// Resources
-// ---------------------------------------------------------------------------
-
-/// Tracks whether the model instance set and camera origin have changed
-/// since the last sync, so steady-state frames can skip the per-entity
-/// `Transform` rewrite entirely.
-#[derive(Resource, Default)]
-pub struct ModelSyncState {
-    /// Rolling fingerprint of the model instance list and camera origin.
-    fingerprint: u64,
-    /// Instance count from the previous sync.
-    instance_count: usize,
-    /// Quantised camera origin from the previous sync.
-    origin_key: [i64; 3],
-}
-
-impl ModelSyncState {
-    fn quantise_origin(origin: glam::DVec3) -> [i64; 3] {
-        [
-            (origin.x * 100.0) as i64,
-            (origin.y * 100.0) as i64,
-            (origin.z * 100.0) as i64,
-        ]
-    }
-
-    fn compute_fingerprint(instances: &[ModelInstance], origin: glam::DVec3) -> u64 {
-        let mut fp: u64 = instances.len() as u64;
-        let ok = Self::quantise_origin(origin);
-        fp = fp
-            .wrapping_mul(31)
-            .wrapping_add(ok[0] as u64)
-            .wrapping_mul(31)
-            .wrapping_add(ok[1] as u64)
-            .wrapping_mul(31)
-            .wrapping_add(ok[2] as u64);
-        for instance in instances {
-            fp = fp
-                .wrapping_mul(31)
-                .wrapping_add(instance.position.lat.to_bits())
-                .wrapping_mul(31)
-                .wrapping_add(instance.position.lon.to_bits())
-                .wrapping_mul(31)
-                .wrapping_add(instance.scale.to_bits())
-                .wrapping_mul(31)
-                .wrapping_add(instance.heading.to_bits());
-        }
-        fp
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-struct ModelMeshKey {
-    pos_len: usize,
-    idx_len: usize,
-    fingerprint: u64,
+enum ModelImageColorSpace {
+    Srgb,
+    Linear,
 }
 
-impl ModelMeshKey {
-    fn from_mesh(mesh: &ModelMesh) -> Self {
-        let mut fingerprint: u64 = mesh.positions.len() as u64;
-        if let Some(first) = mesh.positions.first() {
-            fingerprint = fingerprint
-                .wrapping_mul(31)
-                .wrapping_add(first[0].to_bits() as u64)
-                .wrapping_mul(31)
-                .wrapping_add(first[1].to_bits() as u64)
-                .wrapping_mul(31)
-                .wrapping_add(first[2].to_bits() as u64);
-        }
-        if let Some(first) = mesh.normals.first() {
-            fingerprint = fingerprint
-                .wrapping_mul(31)
-                .wrapping_add(first[0].to_bits() as u64)
-                .wrapping_mul(31)
-                .wrapping_add(first[1].to_bits() as u64)
-                .wrapping_mul(31)
-                .wrapping_add(first[2].to_bits() as u64);
-        }
-        if let Some(first) = mesh.uvs.first() {
-            fingerprint = fingerprint
-                .wrapping_mul(31)
-                .wrapping_add(first[0].to_bits() as u64)
-                .wrapping_mul(31)
-                .wrapping_add(first[1].to_bits() as u64);
-        }
-        if let Some(&first_idx) = mesh.indices.first() {
-            fingerprint = fingerprint.wrapping_mul(31).wrapping_add(first_idx as u64);
-        }
+struct CachedModelAsset {
+    source: ModelAsset,
+    meshes: HashMap<(ModelGeometryId, usize), Handle<Mesh>>,
+    materials: HashMap<ModelMaterialId, Handle<StandardMaterial>>,
+    images: HashMap<(ModelImageId, ModelImageColorSpace), Handle<Image>>,
+}
+
+impl CachedModelAsset {
+    fn new(source: ModelAsset) -> Self {
         Self {
-            pos_len: mesh.positions.len(),
-            idx_len: mesh.indices.len(),
-            fingerprint,
+            source,
+            meshes: HashMap::new(),
+            materials: HashMap::new(),
+            images: HashMap::new(),
         }
     }
 }
 
-/// Retained Bevy mesh/material cache for model instance rendering.
+/// Bevy assets uploaded for the engine's immutable model assets.
 ///
-/// This lets structural `sync_models` rebuilds reuse already-uploaded
-/// `Mesh` and `StandardMaterial` assets instead of recreating them on
-/// every entity respawn.
+/// The cached source handle keeps every keyed allocation alive, so the exact
+/// pointer identity cannot be reused while its renderer cache entry exists.
 #[derive(Resource, Default)]
 pub struct CachedModelAssets {
-    meshes: HashMap<ModelMeshKey, Handle<Mesh>>,
-    materials: HashMap<ModelMeshKey, Handle<StandardMaterial>>,
+    assets: HashMap<ModelAssetIdentity, CachedModelAsset>,
 }
 
-// ---------------------------------------------------------------------------
-// System
-// ---------------------------------------------------------------------------
-
-/// Synchronise engine model instances to Bevy mesh entities.
-///
-/// See the [module-level documentation](self) for the full entity
-/// lifecycle, coordinate pipeline, and transform composition.
+/// Mirror engine-prepared primitive draws into the Bevy ECS.
 #[allow(clippy::too_many_arguments)]
 pub fn sync_models(
     mut commands: Commands,
     state: Res<MapStateResource>,
-    existing: Query<(Entity, &ModelEntity)>,
+    mut existing: Query<(
+        Entity,
+        &mut ModelEntity,
+        &mut Transform,
+        &mut Mesh3d,
+        &mut MeshMaterial3d<StandardMaterial>,
+    )>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
+    mut images: ResMut<Assets<Image>>,
     mut cache: ResMut<CachedModelAssets>,
-    mut sync_state: ResMut<ModelSyncState>,
     detection: Res<FrameChangeDetection>,
 ) {
     let _phase_timer = crate::systems::performance::PhaseTimer::start("sync_models");
-    // Whole-frame skip: if nothing in the engine changed, model sync
-    // has no work to do.
     if !detection.changed() {
         return;
     }
 
-    let camera_origin = state.0.scene_world_origin();
-    let projection = state.0.camera().projection();
-    let model_data = &state.0.model_instances();
-
-    // -----------------------------------------------------------------
-    // Case 1: no model data -- despawn everything and return early.
-    // -----------------------------------------------------------------
-    if model_data.is_empty() {
-        for (entity, _) in existing.iter() {
+    let draws = state.0.model_draws();
+    if draws.is_empty() {
+        for (entity, _, _, _, _) in existing.iter_mut() {
             commands.entity(entity).despawn();
         }
-        sync_state.fingerprint = 0;
-        sync_state.instance_count = 0;
         return;
     }
 
-    let existing_count = existing.iter().count();
-    let new_fp = ModelSyncState::compute_fingerprint(model_data, camera_origin);
+    let mut entities_by_draw = HashMap::new();
+    for (entity, marker, _, _, _) in existing.iter_mut() {
+        entities_by_draw.insert(marker.draw_index, entity);
+    }
 
-    // -----------------------------------------------------------------
-    // Case 2: counts match -- update transforms in place (cheap path).
-    //
-    // When the instance list has not structurally changed, we only
-    // need to reposition entities because the camera may have moved.
-    // Meshes and materials stay as-is.
-    //
-    // If neither the camera origin nor the instance data has changed
-    // since the last sync (same fingerprint), skip entirely.
-    // -----------------------------------------------------------------
-    if existing_count == model_data.len() && existing_count == sync_state.instance_count {
-        if new_fp == sync_state.fingerprint {
-            return;
-        }
+    for (draw_index, draw) in draws.iter().enumerate() {
+        let marker = marker_for_draw(draw_index, draw);
+        let transform = Transform::from_matrix(draw.transform);
+        let material_id = draw.primitive().material;
+        let identity = draw.asset.identity();
+        let mesh_key = (draw.geometry, draw.primitive);
 
-        for (entity, marker) in existing.iter() {
-            let Some(instance) = model_data.get(marker.instance_index) else {
+        if let Some(entity) = entities_by_draw.remove(&draw_index) {
+            let Ok((_, mut current_marker, mut current_transform, mut mesh, mut material)) =
+                existing.get_mut(entity)
+            else {
                 continue;
             };
 
-            let terrain_elev = state.0.elevation_at(&instance.position);
-            let altitude = instance.resolve_altitude(terrain_elev);
+            let mesh_changed = current_marker.asset_identity != identity
+                || current_marker.geometry != draw.geometry
+                || current_marker.primitive != draw.primitive;
+            let material_changed =
+                current_marker.asset_identity != identity || current_marker.material != material_id;
 
-            let world_pos = projection.project(&instance.position);
-            let rel_x = (world_pos.position.x - camera_origin.x) as f32;
-            let rel_y = (world_pos.position.y - camera_origin.y) as f32;
-            let rel_z = (altitude - camera_origin.z) as f32;
-
-            let transform = build_model_transform(instance, rel_x, rel_y, rel_z);
-            commands.entity(entity).insert(transform);
-        }
-
-        sync_state.fingerprint = new_fp;
-        sync_state.origin_key = ModelSyncState::quantise_origin(camera_origin);
-        return;
-    }
-
-    // -----------------------------------------------------------------
-    // Case 3: structural change -- full despawn + respawn.
-    // -----------------------------------------------------------------
-    for (entity, _) in existing.iter() {
-        commands.entity(entity).despawn();
-    }
-
-    for (idx, instance) in model_data.iter().enumerate() {
-        // Skip degenerate instances with no geometry.
-        if instance.mesh.positions.is_empty() || instance.mesh.indices.is_empty() {
+            if mesh_changed {
+                mesh.0 = cached_mesh_handle(&mut cache, &mut meshes, draw, mesh_key);
+            }
+            if material_changed {
+                material.0 = cached_material_handle(
+                    &mut cache,
+                    &mut materials,
+                    &mut images,
+                    draw,
+                    material_id,
+                );
+            }
+            if current_marker.transform != draw.transform {
+                *current_transform = transform;
+            }
+            if mesh_changed
+                || material_changed
+                || current_marker.placement != marker.placement
+                || current_marker.scene != marker.scene
+                || current_marker.transform != marker.transform
+            {
+                *current_marker = marker;
+            }
             continue;
         }
 
-        // -- Position -----------------------------------------------------
-        let terrain_elev = state.0.elevation_at(&instance.position);
-        let altitude = instance.resolve_altitude(terrain_elev);
-
-        let world_pos = projection.project(&instance.position);
-        let rel_x = (world_pos.position.x - camera_origin.x) as f32;
-        let rel_y = (world_pos.position.y - camera_origin.y) as f32;
-        let rel_z = (altitude - camera_origin.z) as f32;
-
-        // -- Transform ----------------------------------------------------
-        let transform = build_model_transform(instance, rel_x, rel_y, rel_z);
-        let mesh_handle = cached_model_mesh_handle(&mut meshes, &mut cache, &instance.mesh);
-        let mat_key = ModelMeshKey::from_mesh(&instance.mesh);
-        let mat_handle = cache
-            .materials
-            .entry(mat_key)
-            .or_insert_with(|| materials.add(pbr_to_standard_material(&instance.mesh.material)))
-            .clone();
-
-        // -- Spawn --------------------------------------------------------
+        let mesh_handle = cached_mesh_handle(&mut cache, &mut meshes, draw, mesh_key);
+        let material_handle =
+            cached_material_handle(&mut cache, &mut materials, &mut images, draw, material_id);
         commands.spawn((
             Mesh3d(mesh_handle),
-            MeshMaterial3d(mat_handle),
+            MeshMaterial3d(material_handle),
             transform,
             Visibility::default(),
-            ModelEntity {
-                instance_index: idx,
-                layer_name: format!("model_{idx}"),
-            },
+            marker,
         ));
     }
 
-    sync_state.fingerprint = new_fp;
-    sync_state.instance_count = model_data.len();
-    sync_state.origin_key = ModelSyncState::quantise_origin(camera_origin);
+    for entity in entities_by_draw.into_values() {
+        commands.entity(entity).despawn();
+    }
 }
 
-fn cached_model_mesh_handle(
-    meshes: &mut Assets<Mesh>,
+/// Reapply exact affine engine transforms after Bevy transform propagation.
+///
+/// A Bevy [`Transform`] stores translation, rotation, and scale and therefore
+/// cannot represent a matrix containing shear. The engine's prepared draw is
+/// authoritative, so overwrite the render-facing [`GlobalTransform`] with it
+/// after Bevy has propagated the decomposed compatibility transform.
+pub fn finalize_model_transforms(mut draws: Query<(&ModelEntity, &mut GlobalTransform)>) {
+    for (marker, mut global) in &mut draws {
+        let exact = GlobalTransform::from(marker.transform);
+        if *global != exact {
+            *global = exact;
+        }
+    }
+}
+
+fn marker_for_draw(draw_index: usize, draw: &PreparedModelDraw) -> ModelEntity {
+    ModelEntity {
+        draw_index,
+        asset_identity: draw.asset.identity(),
+        placement: draw.placement,
+        scene: draw.scene,
+        geometry: draw.geometry,
+        primitive: draw.primitive,
+        material: draw.primitive().material,
+        transform: draw.transform,
+    }
+}
+
+fn cached_mesh_handle(
     cache: &mut CachedModelAssets,
-    mesh: &ModelMesh,
+    meshes: &mut Assets<Mesh>,
+    draw: &PreparedModelDraw,
+    key: (ModelGeometryId, usize),
 ) -> Handle<Mesh> {
-    let key = ModelMeshKey::from_mesh(mesh);
-    if let Some(handle) = cache.meshes.get(&key) {
+    let identity = draw.asset.identity();
+    let cached = cache
+        .assets
+        .entry(identity)
+        .or_insert_with(|| CachedModelAsset::new(draw.asset.clone()));
+    debug_assert!(cached.source.ptr_eq(&draw.asset));
+    cached
+        .meshes
+        .entry(key)
+        .or_insert_with(|| meshes.add(model_primitive_mesh(draw)))
+        .clone()
+}
+
+fn cached_material_handle(
+    cache: &mut CachedModelAssets,
+    materials: &mut Assets<StandardMaterial>,
+    images: &mut Assets<Image>,
+    draw: &PreparedModelDraw,
+    material_id: ModelMaterialId,
+) -> Handle<StandardMaterial> {
+    let identity = draw.asset.identity();
+    let cached = cache
+        .assets
+        .entry(identity)
+        .or_insert_with(|| CachedModelAsset::new(draw.asset.clone()));
+    debug_assert!(cached.source.ptr_eq(&draw.asset));
+    if let Some(handle) = cached.materials.get(&material_id) {
         return handle.clone();
     }
 
-    let mut bevy_mesh = Mesh::new(PrimitiveTopology::TriangleList, Default::default());
-    bevy_mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, mesh.positions.clone());
-    bevy_mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, mesh.normals.clone());
-    bevy_mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, mesh.uvs.clone());
-    bevy_mesh.insert_indices(Indices::U32(mesh.indices.clone()));
+    let material = &draw.asset.materials()[material_id.index()];
+    let base = cached.texture_binding(
+        material.base_color_texture,
+        ModelImageColorSpace::Srgb,
+        images,
+    );
+    let normal = cached.texture_binding(
+        material.normal_texture,
+        ModelImageColorSpace::Linear,
+        images,
+    );
+    let metallic_roughness = cached.texture_binding(
+        material.metallic_roughness_texture,
+        ModelImageColorSpace::Linear,
+        images,
+    );
+    let occlusion = cached.texture_binding(
+        material.occlusion_texture,
+        ModelImageColorSpace::Linear,
+        images,
+    );
+    let emissive = cached.texture_binding(
+        material.emissive_texture,
+        ModelImageColorSpace::Srgb,
+        images,
+    );
 
-    let handle = meshes.add(bevy_mesh);
-    cache.meshes.insert(key, handle.clone());
+    let handle = materials.add(pbr_to_standard_material(
+        material,
+        base,
+        normal,
+        metallic_roughness,
+        occlusion,
+        emissive,
+    ));
+    cached.materials.insert(material_id, handle.clone());
     handle
 }
 
-// ---------------------------------------------------------------------------
-// Helpers
-// ---------------------------------------------------------------------------
+impl CachedModelAsset {
+    fn texture_binding(
+        &mut self,
+        texture: Option<ModelTexture>,
+        color_space: ModelImageColorSpace,
+        images: &mut Assets<Image>,
+    ) -> Option<(Handle<Image>, UvChannel)> {
+        let texture = texture?;
+        let channel = match texture.texcoord_set {
+            0 => UvChannel::Uv0,
+            1 => UvChannel::Uv1,
+            unsupported => {
+                log::warn!(
+                    "model texture uses UV set {unsupported}, but Bevy StandardMaterial only supports UV0 and UV1"
+                );
+                return None;
+            }
+        };
+        let key = (texture.image, color_space);
+        if let Some(handle) = self.images.get(&key) {
+            return Some((handle.clone(), channel));
+        }
 
-/// Convert a [`PbrMaterial`] to a Bevy [`StandardMaterial`].
-fn pbr_to_standard_material(mat: &PbrMaterial) -> StandardMaterial {
-    let [r, g, b, a] = mat.base_color_factor;
-    let [er, eg, eb] = mat.emissive_factor;
+        let source = self.source.images()[texture.image.index()].clone();
+        let format = match color_space {
+            ModelImageColorSpace::Srgb => TextureFormat::Rgba8UnormSrgb,
+            ModelImageColorSpace::Linear => TextureFormat::Rgba8Unorm,
+        };
+        let image = Image::new(
+            Extent3d {
+                width: source.width,
+                height: source.height,
+                depth_or_array_layers: 1,
+            },
+            TextureDimension::D2,
+            source.data.to_vec(),
+            format,
+            RenderAssetUsages::default(),
+        );
+        let handle = images.add(image);
+        self.images.insert(key, handle.clone());
+        Some((handle, channel))
+    }
+}
 
-    StandardMaterial {
+fn model_primitive_mesh(draw: &PreparedModelDraw) -> Mesh {
+    let primitive = draw.primitive();
+    let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, Default::default());
+    mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, primitive.positions.clone());
+    mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, primitive.normals.clone());
+
+    if let Some(tangents) = &primitive.tangents {
+        mesh.insert_attribute(Mesh::ATTRIBUTE_TANGENT, tangents.clone());
+    }
+    if let Some(uvs) = primitive.texcoords.first() {
+        mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs.clone());
+    }
+    if let Some(uvs) = primitive.texcoords.get(1) {
+        mesh.insert_attribute(Mesh::ATTRIBUTE_UV_1, uvs.clone());
+    }
+    if let Some(colors) = primitive.colors.first() {
+        mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, colors.clone());
+    }
+    mesh.insert_indices(Indices::U32(primitive.indices.clone()));
+
+    let normal_texture_uses_uv0 = draw
+        .material()
+        .normal_texture
+        .is_some_and(|texture| texture.texcoord_set == 0);
+    if primitive.tangents.is_none() && normal_texture_uses_uv0 {
+        if let Err(error) = mesh.generate_tangents() {
+            log::warn!("could not generate model tangents: {error}");
+        }
+    }
+
+    mesh
+}
+
+type TextureBinding = Option<(Handle<Image>, UvChannel)>;
+
+fn pbr_to_standard_material(
+    material: &PbrMaterial,
+    base_color_texture: TextureBinding,
+    normal_map_texture: TextureBinding,
+    metallic_roughness_texture: TextureBinding,
+    occlusion_texture: TextureBinding,
+    emissive_texture: TextureBinding,
+) -> StandardMaterial {
+    let [r, g, b, a] = material.base_color_factor;
+    let [er, eg, eb] = material.emissive_factor;
+    let mut output = StandardMaterial {
         base_color: Color::linear_rgba(r, g, b, a),
-        metallic: mat.metallic_factor,
-        perceptual_roughness: mat.roughness_factor,
+        metallic: material.metallic_factor,
+        perceptual_roughness: material.roughness_factor,
         emissive: LinearRgba::new(
-            er * mat.emissive_strength,
-            eg * mat.emissive_strength,
-            eb * mat.emissive_strength,
+            er * material.emissive_strength,
+            eg * material.emissive_strength,
+            eb * material.emissive_strength,
             1.0,
         ),
-        double_sided: mat.double_sided,
-        cull_mode: if mat.double_sided {
+        double_sided: material.double_sided,
+        cull_mode: if material.double_sided {
             None
         } else {
             Some(bevy::render::render_resource::Face::Back)
         },
-        alpha_mode: match mat.alpha_mode {
+        alpha_mode: match material.alpha_mode {
             EngineAlphaMode::Opaque => AlphaMode::Opaque,
-            EngineAlphaMode::Mask => AlphaMode::Mask(mat.alpha_cutoff),
+            EngineAlphaMode::Mask => AlphaMode::Mask(material.alpha_cutoff),
             EngineAlphaMode::Blend => AlphaMode::Blend,
         },
         ..Default::default()
+    };
+
+    if let Some((handle, channel)) = base_color_texture {
+        output.base_color_texture = Some(handle);
+        output.base_color_channel = channel;
     }
-}
-
-/// Build the Bevy [`Transform`] for a model instance.
-///
-/// Composition order (applied right-to-left):
-/// **translate * rotateZ(heading) * rotateX(pitch) * rotateY(roll) * scale**
-fn build_model_transform(
-    instance: &ModelInstance,
-    rel_x: f32,
-    rel_y: f32,
-    rel_z: f32,
-) -> Transform {
-    let scale = instance.scale as f32;
-    let heading = instance.heading as f32;
-    let pitch = instance.pitch as f32;
-    let roll = instance.roll as f32;
-
-    // Build rotation: heading (Z) * pitch (X) * roll (Y).
-    let rotation =
-        Quat::from_rotation_z(heading) * Quat::from_rotation_x(pitch) * Quat::from_rotation_y(roll);
-
-    Transform {
-        translation: Vec3::new(rel_x, rel_y, rel_z),
-        rotation,
-        scale: Vec3::splat(scale),
+    if let Some((handle, channel)) = normal_map_texture {
+        output.normal_map_texture = Some(handle);
+        output.normal_map_channel = channel;
     }
+    if let Some((handle, channel)) = metallic_roughness_texture {
+        output.metallic_roughness_texture = Some(handle);
+        output.metallic_roughness_channel = channel;
+    }
+    if let Some((handle, channel)) = occlusion_texture {
+        output.occlusion_texture = Some(handle);
+        output.occlusion_channel = channel;
+    }
+    if let Some((handle, channel)) = emissive_texture {
+        output.emissive_texture = Some(handle);
+        output.emissive_channel = channel;
+    }
+
+    output
 }

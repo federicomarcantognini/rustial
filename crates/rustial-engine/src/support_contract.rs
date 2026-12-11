@@ -14,7 +14,11 @@ mod tests {
     use crate::camera::CameraMode;
     use crate::camera_projection::CameraProjection;
     use crate::geometry::{Feature, FeatureCollection, Geometry, LineString, Point, PropertyValue};
-    use crate::models::{AltitudeMode, ModelInstance, ModelMesh, PbrMaterial};
+    use crate::models::{
+        load_gltf_asset, load_obj_asset, ModelAsset, ModelGeometry, ModelGeometryId,
+        ModelMaterialId, ModelNode, ModelNodeId, ModelPlacement, ModelPrimitive, ModelResources,
+        ModelScene, ModelSceneId, PbrMaterial,
+    };
     use crate::style::{
         BackgroundStyleLayer, CircleStyleLayer, FillExtrusionStyleLayer, FillStyleLayer,
         GeoJsonSource, HeatmapStyleLayer, HillshadeStyleLayer, LineStyleLayer, ModelSource,
@@ -25,6 +29,38 @@ mod tests {
     use rustial_math::GeoCoord;
     use rustial_math::{ElevationGrid, Equirectangular, Projection, TileId, WebMercator};
     use std::collections::HashMap;
+
+    fn model_asset() -> ModelAsset {
+        ModelAsset::new(
+            vec![ModelScene {
+                name: None,
+                roots: vec![ModelNodeId::new(0)],
+            }],
+            Some(ModelSceneId::new(0)),
+            vec![ModelNode {
+                name: None,
+                local_transform: glam::DMat4::IDENTITY,
+                geometry: Some(ModelGeometryId::new(0)),
+                children: Vec::new(),
+            }],
+            vec![ModelGeometry {
+                name: None,
+                primitives: vec![ModelPrimitive {
+                    positions: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+                    normals: vec![[0.0, 0.0, 1.0]; 3],
+                    tangents: None,
+                    texcoords: Vec::new(),
+                    colors: Vec::new(),
+                    indices: vec![0, 1, 2],
+                    material: ModelMaterialId::new(0),
+                }],
+            }],
+            vec![PbrMaterial::default()],
+            Vec::new(),
+            glam::DMat4::IDENTITY,
+        )
+        .expect("valid support-contract model")
+    }
 
     // -----------------------------------------------------------------------
     // 2. Source families -- stable
@@ -110,21 +146,10 @@ mod tests {
 
     #[test]
     fn model_source_round_trip() {
-        let src = ModelSource::new(vec![ModelInstance {
-            mesh: ModelMesh {
-                positions: vec![[0.0, 0.0, 0.0]],
-                normals: vec![[0.0, 0.0, 1.0]],
-                uvs: vec![[0.0, 0.0]],
-                indices: vec![0],
-                material: PbrMaterial::default(),
-            },
-            position: GeoCoord::from_lat_lon(0.0, 0.0),
-            altitude_mode: AltitudeMode::Absolute,
-            scale: 1.0,
-            heading: 0.0,
-            pitch: 0.0,
-            roll: 0.0,
-        }]);
+        let src = ModelSource::new(vec![ModelPlacement::new(
+            model_asset(),
+            GeoCoord::from_lat_lon(0.0, 0.0),
+        )]);
         let ss = StyleSource::Model(src);
         assert_eq!(ss.kind(), StyleSourceKind::Model);
     }
@@ -209,16 +234,17 @@ mod tests {
     #[cfg(feature = "gltf")]
     #[test]
     fn gltf_loader_rejects_invalid() {
-        assert!(ModelMesh::from_gltf(b"not a gltf").is_err());
+        assert!(load_gltf_asset(b"not a gltf", &ModelResources::new()).is_err());
     }
 
     #[cfg(feature = "obj")]
     #[test]
     fn obj_loader_triangle() {
         let obj = b"v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n";
-        let mesh = ModelMesh::from_obj(obj).unwrap();
-        assert_eq!(mesh.positions.len(), 3);
-        assert_eq!(mesh.indices.len(), 3);
+        let asset = load_obj_asset(obj, &ModelResources::new()).unwrap();
+        let primitive = &asset.geometries()[0].primitives[0];
+        assert_eq!(primitive.positions.len(), 3);
+        assert_eq!(primitive.indices.len(), 3);
     }
 
     // -----------------------------------------------------------------------
