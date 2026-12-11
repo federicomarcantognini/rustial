@@ -22,7 +22,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 rust-version = "1.95"
 license = "MIT"
@@ -32,12 +32,12 @@ categories = ["graphics", "game-development", "science::geo"]
 
 [workspace.dependencies]
 # Internal crates
-rustial-geo = { path = "crates/rustial-geo", version = "0.1.0" }
-rustial-engine = { path = "crates/rustial-engine", version = "0.1.0" }
-rustial-renderer-wgpu = { path = "crates/rustial-renderer-wgpu", version = "0.1.0" }
-rustial-renderer-bevy = { path = "crates/rustial-renderer-bevy", version = "0.1.0" }
-rustial-renderer-scena = { path = "crates/rustial-renderer-scena", version = "0.1.0" }
-rustial = { path = "crates/rustial", version = "0.1.0" }
+rustial-geo = { path = "crates/rustial-geo", version = "0.2.0" }
+rustial-engine = { path = "crates/rustial-engine", version = "0.2.0" }
+rustial-renderer-wgpu = { path = "crates/rustial-renderer-wgpu", version = "0.2.0" }
+rustial-renderer-bevy = { path = "crates/rustial-renderer-bevy", version = "0.2.0" }
+rustial-renderer-scena = { path = "crates/rustial-renderer-scena", version = "0.2.0" }
+rustial = { path = "crates/rustial", version = "0.2.0" }
 
 # Math and linear algebra
 glam = { version = "0.32", features = ["serde"] }

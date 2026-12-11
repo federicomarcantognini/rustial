@@ -27,6 +27,39 @@ A scientific-grade precision geospatial library written in pure Rust.
 | `rustial-renderer-scena` | [Scena](https://github.com/johannesPettersson80/scena) scene-graph renderer |
 | `rustial` | Public API � thin wrapper, `MapBuilder`, `MapHandle`, re-exports |
 
+## Using Rustial in your project
+
+Rustial is not published on crates.io yet. Depend on it from Git, pinned to a
+release tag (see [`CHANGELOG.md`](CHANGELOG.md) for available versions and
+breaking changes). Depend only on the `rustial` facade crate; renderers are
+enabled through its feature flags and re-exported from it.
+
+```toml
+[dependencies]
+rustial = { git = "https://github.com/federicomarcantognini/rustial.git", tag = "v0.2.0", features = ["gltf", "obj"] }
+
+# Rustial ships fixed wgpu/naga/Bevy crates under `patches/`. Cargo never applies
+# `[patch]` sections declared by dependencies, so applications must repeat this
+# block. Keep every line on the same tag as the `rustial` dependency.
+[patch.crates-io]
+wgpu         = { git = "https://github.com/federicomarcantognini/rustial.git", tag = "v0.2.0" }
+naga         = { git = "https://github.com/federicomarcantognini/rustial.git", tag = "v0.2.0" }
+bevy_reflect = { git = "https://github.com/federicomarcantognini/rustial.git", tag = "v0.2.0" }
+bevy_render  = { git = "https://github.com/federicomarcantognini/rustial.git", tag = "v0.2.0" }
+bevy_pbr     = { git = "https://github.com/federicomarcantognini/rustial.git", tag = "v0.2.0" }
+# Only needed when the application itself depends on these crates:
+bevy_egui        = { git = "https://github.com/federicomarcantognini/rustial.git", tag = "v0.2.0" }
+bevy_mod_outline = { git = "https://github.com/federicomarcantognini/rustial.git", tag = "v0.2.0" }
+```
+
+- For Bevy apps, use Bevy 0.19, enable `bevy-renderer` (optionally with
+  `default-features = false` to drop the standalone WGPU renderer), and add
+  `RustialBevyPlugin`. The plugin owns the 3D camera; do not spawn another
+  `Camera3d`.
+- To upgrade, change the tag on every line together and run `cargo update`.
+- Do not depend on a moving branch (`branch = "main"`); builds would change
+  whenever new commits are pushed.
+
 ## Quick Start
 
 ```rust

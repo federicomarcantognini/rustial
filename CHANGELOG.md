@@ -7,11 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-11
+
 ### Changed
+- **BREAKING:** replaced the owned `ModelMesh`/`ModelInstance` model contract
+  with shared immutable `ModelAsset`, scene/node/geometry primitive data,
+  independent `ModelPlacement` values, and engine-prepared camera-relative
+  primitive draws. glTF import now preserves all meshes, primitives, materials,
+  images, scenes, nodes, and transforms; OBJ import preserves all models/groups
+  and resolves MTL and texture resources. Missing resources, unsupported
+  geometry extensions, malformed geometry, and non-finite data are rejected.
+  IFC is explicitly unsupported at the format import boundary.
 - **BREAKING:** replaced `VincentyConvergenceError` with `GeodesicError`
   (`NonFiniteInput`, `DidNotConverge { iterations }`). `geodesic_distance*` and
   `geodesic_destination*` now reject NaN/infinite inputs up front instead of
   reporting them as convergence failures.
+- Expanded `rustial-engine` hot-path benchmarks with streamed vector query-load,
+  polygon validation scaling, and repeated line-label metric-reuse scenarios.
+  Bench runs now separate streamed `update` from `query` cost, emit sparse/broad
+  query-result counts and selectivity against total visible features, and report
+  measured line-label cache hits/misses/evictions for regression/perf review
+  without changing engine runtime behavior.
 
 ### Fixed
 - Geodesic longitude wrapping is now O(1) (`rem_euclid`) instead of iterative
@@ -24,6 +40,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Streamed feature queries now deduplicate with source/layer and stable feature
   IDs instead of formatting geometry debug strings. Multi-geometry hit testing
   matches component references without temporary geometry allocations.
+- Streamed vector tile query payloads now build a per-tile spatial shortlist
+  grid at payload-build time. Box queries visit only intersecting grid cells
+  (plus conservative spill features) before exact geometry predicates.
+- Streamed payload index candidate deduplication now uses a sparse per-query
+  index set sized to visited cells/candidates, removing the prior full-feature
+  `Vec<bool>` allocation/clear cost for every indexed payload query.
+- Line-label text-run metrics now use a bounded global cache keyed by
+  transformed text and shaping inputs, so repeated candidate-generation calls
+  reuse measurements across frames instead of rebuilding per-call caches.
+- Line-label text metrics are now retained in 16 independent bounded cache
+  shards. Cache hits refresh per-shard LRU recency, while candidate
+  measurements run outside cache locks and concurrent label work is distributed
+  across independent shards instead of serialized by one process-wide mutex.
+- WGPU vector batch cache identity now fingerprints full live mesh content at
+  cache-key generation time, preventing stale GPU batch reuse when callers
+  mutate public mesh fields without refreshing precomputed mesh fingerprints.
+- WGPU vector-batch cache-key generation now hashes live mesh payload content
+  on every key build. This removes periodic revalidation windows so in-place
+  mesh edits invalidate cached GPU batches immediately.
+- WGPU tile, vector, symbol, terrain, and visualization cache keys now retain
+  exact camera-origin f64 bits instead of quantizing origins to centimeters.
+  Sub-centimeter origin shifts invalidate camera-relative GPU geometry and
+  uniforms without relying on lossy integer conversion.
+- WGPU model mesh/material and transform caches now pair compact fingerprints
+  with exact content identities. GPU reuse requires both a fingerprint match
+  and exact geometry/material/transform equality, preventing hash collisions
+  or mutated mesh fields from returning stale GPU resources.
 - Fallback feature IDs now use an explicitly versioned FNV-1a encoding over
   length-delimited little-endian bytes. Intrinsic `id`/`feature_id` properties
   remain preferred; fallback 64-bit hashes can collide and callers must treat
@@ -55,6 +98,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - WGPU vector-batch caching now fingerprints render-affecting mesh content
   (including data generation) plus projection/origin, preventing stale cached
   batches when geometry/style changes keep vertex/index counts unchanged.
+- Vector mesh cache fingerprints are now computed once during mesh build and
+  stored on `VectorMeshData`, so WGPU vector-batch cache keys no longer hash
+  full mesh payloads every frame.
+- WGPU symbol atlas/batch cache keys now include a glyph-provider revision.
+  Swapping glyph providers bumps the revision and forces deterministic atlas
+  and symbol-geometry rebuilds for unchanged text inputs.
+- WGPU model transform cache identity now hashes the exact camera-origin bits
+  used by transform generation, so sub-centimeter origin shifts invalidate
+  cached transforms instead of reusing stale matrices.
 - WGPU symbol rendering now retains glyph atlas uploads and symbol GPU batches
   across frames. Atlas uploads are invalidated only when glyph dependencies
   change; symbol batch rebuilds are keyed to symbol/layout/camera inputs.
@@ -85,6 +137,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Removed unused Cargo patch overrides for `bevy_egui` and
   `bevy_mod_outline`, eliminating persistent "patch not used" warnings during
   workspace validation.
+- WGPU model transform caching now fingerprints the full transform inputs
+  (altitude, altitude mode, heading/pitch/roll, projection mode, and resolved
+  terrain-relative altitude), preventing stale model transforms when those
+  values change without mesh-count changes.
+- Streamed picking/source queries now build and reuse per-feature and per-tile
+  conservative geographic bounds in retained tile payloads, so point/box
+  queries shortlist streamed candidates before exact geometry predicates.
+- WGPU model mesh/material caches now enforce explicit byte budgets with
+  end-of-frame LRU eviction, and expose model-cache diagnostics (bytes,
+  entry counts, and per-frame eviction counts) for tuning and monitoring.
+- Line-label candidate spacing now uses cached text-run metrics keyed by
+  transformed text/font/style inputs, with an optional text-shaping path
+  (`text-shaping` feature + global shaping registry) and a deterministic
+  fallback estimate when shaped metrics are unavailable.
+- Bevy generic vector fallback rendering now uses a dedicated
+  `VectorGenericMaterial` shader that consumes mesh `ATTRIBUTE_COLOR`,
+  restoring per-vertex colour parity with engine vector meshes instead of
+  a uniform fallback tint.
+- Box feature queries now preserve wide viewport longitude spans using a
+  world-space longitude-span hint, preventing low-zoom screen boxes from
+  collapsing into antimeridian complements.
 
 ## [0.1.0] - 2026-09-14
 
