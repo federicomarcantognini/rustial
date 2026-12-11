@@ -42,14 +42,23 @@ rustial = { git = "https://github.com/federicomarcantognini/rustial.git", tag = 
 # `[patch]` sections declared by dependencies, so applications must repeat this
 # block. Keep every line on the same tag as the `rustial` dependency.
 [patch.crates-io]
-wgpu         = { git = "https://github.com/federicomarcantognini/rustial.git", tag = "v0.2.0" }
-naga         = { git = "https://github.com/federicomarcantognini/rustial.git", tag = "v0.2.0" }
+wgpu = { git = "https://github.com/federicomarcantognini/rustial.git", tag = "v0.2.0" }
+naga = { git = "https://github.com/federicomarcantognini/rustial.git", tag = "v0.2.0" }
+# Only with the `bevy-renderer` feature (Cargo warns about unused patches otherwise):
 bevy_reflect = { git = "https://github.com/federicomarcantognini/rustial.git", tag = "v0.2.0" }
 bevy_render  = { git = "https://github.com/federicomarcantognini/rustial.git", tag = "v0.2.0" }
 bevy_pbr     = { git = "https://github.com/federicomarcantognini/rustial.git", tag = "v0.2.0" }
-# Only needed when the application itself depends on these crates:
+# Only when the application itself depends on these crates:
 bevy_egui        = { git = "https://github.com/federicomarcantognini/rustial.git", tag = "v0.2.0" }
 bevy_mod_outline = { git = "https://github.com/federicomarcantognini/rustial.git", tag = "v0.2.0" }
+```
+
+The repository is private: Cargo must fetch through the system `git` so your
+GitHub credentials are used. Add this to the application's `.cargo/config.toml`:
+
+```toml
+[net]
+git-fetch-with-cli = true
 ```
 
 - For Bevy apps, use Bevy 0.19, enable `bevy-renderer` (optionally with
