@@ -3,9 +3,9 @@
 # ─────────────────────────────────────────────────────────────────────
 #
 # Prerequisites:
-#   - Rust 1.95+ installed
+#   - Rust 1.97.1+ installed
 #   - wasm32-unknown-unknown target: rustup target add wasm32-unknown-unknown
-#   - MSRV toolchain: rustup toolchain install 1.95.0
+#   - MSRV toolchain: rustup toolchain install 1.97.1
 #   - cargo-audit installed: cargo install cargo-audit --locked
 #   - crates.io API token configured: cargo login
 #   - Owner access on crates.io for all published crates
@@ -238,7 +238,7 @@ function Write-ValidationEvidence {
 - PowerShell: $($PSVersionTable.PSVersion)
 - Cargo: $(Get-ReleaseToolLine -Command @("cargo", "--version"))
 - Rustc stable: $(Get-ReleaseToolLine -Command @("rustc", "--version"))
-- Rustc MSRV: $(Get-ReleaseToolLine -Command @("rustup", "run", "1.95.0", "rustc", "--version"))
+- Rustc MSRV: $(Get-ReleaseToolLine -Command @("rustup", "run", "1.97.1", "rustc", "--version"))
 
 ## Commands
 
@@ -254,10 +254,10 @@ function Invoke-Validation {
     $commands = @(
         @("./scripts/internal/validate-release-contract.ps1", $normalizedVersion),
         @("./scripts/internal/validate-style-compatibility-contract.ps1"),
-        # A single `--workspace --all-features` build is impossible: `scena`
-        # forces glam `scalar-math`, which is incompatible with Bevy's reflect
-        # types under feature unification. The gate covers every feature across
-        # three renderer-disjoint invocations: renderer-independent core, the
+        # `scena` forces glam `scalar-math`, which is incompatible with Bevy's
+        # reflect types whenever both share a glam release (today scena uses
+        # glam 0.32, Bevy glam 0.33). The gate covers every feature across three
+        # renderer-disjoint invocations: renderer-independent core, the
         # Bevy + wgpu column, and the scena + wgpu column.
         @("cargo", "build", "-p", "rustial-engine", "-p", "rustial-geo", "-p", "rustial-renderer-wgpu", "--all-features", "-j", "1"),
         @("cargo", "test", "-p", "rustial-engine", "-p", "rustial-geo", "-p", "rustial-renderer-wgpu", "--all-features", "-j", "1", "--", "--test-threads=1"),
@@ -274,9 +274,9 @@ function Invoke-Validation {
         @("cargo", "doc", "-p", "rustial-engine", "-p", "rustial-geo", "-p", "rustial-renderer-wgpu", "--no-deps", "--all-features"),
         @("cargo", "doc", "-p", "rustial", "--no-default-features", "--features", "bevy-renderer,wgpu-renderer,geojson,geopackage,shapefile,style-json,disk-cache,terrain-rgb,gltf,obj", "--no-deps"),
         @("cargo", "doc", "-p", "rustial", "--no-default-features", "--features", "scena-renderer,wgpu-renderer,geojson,geopackage,shapefile,style-json,disk-cache,terrain-rgb,gltf,obj", "--no-deps"),
-        @("cargo", "+1.95.0", "check", "-p", "rustial-engine", "-p", "rustial-geo", "-p", "rustial-renderer-wgpu", "--all-features"),
-        @("cargo", "+1.95.0", "check", "-p", "rustial", "--no-default-features", "--features", "bevy-renderer,wgpu-renderer,geojson,geopackage,shapefile,style-json,disk-cache,terrain-rgb,gltf,obj"),
-        @("cargo", "+1.95.0", "check", "-p", "rustial", "--no-default-features", "--features", "scena-renderer,wgpu-renderer,geojson,geopackage,shapefile,style-json,disk-cache,terrain-rgb,gltf,obj"),
+        @("cargo", "+1.97.1", "check", "-p", "rustial-engine", "-p", "rustial-geo", "-p", "rustial-renderer-wgpu", "--all-features"),
+        @("cargo", "+1.97.1", "check", "-p", "rustial", "--no-default-features", "--features", "bevy-renderer,wgpu-renderer,geojson,geopackage,shapefile,style-json,disk-cache,terrain-rgb,gltf,obj"),
+        @("cargo", "+1.97.1", "check", "-p", "rustial", "--no-default-features", "--features", "scena-renderer,wgpu-renderer,geojson,geopackage,shapefile,style-json,disk-cache,terrain-rgb,gltf,obj"),
         @("cargo", "audit"),
         @("cargo", "test", "--package", "rustial", "--features", "cross-parity", "--no-run"),
         @("cargo", "build", "--target", "wasm32-unknown-unknown", "-p", "rustial", "--features", "wgpu-renderer", "--no-default-features")

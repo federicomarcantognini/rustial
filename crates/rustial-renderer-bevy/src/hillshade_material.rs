@@ -29,11 +29,11 @@ pub struct HillshadeMaterial {
 
 impl Material for HillshadeMaterial {
     fn vertex_shader() -> ShaderRef {
-        "embedded://rustial_renderer_bevy/shaders/hillshade_overlay.wgsl".into()
+        "embedded://rustial_renderer_bevy/shaders/hillshade_overlay.wesl".into()
     }
 
     fn fragment_shader() -> ShaderRef {
-        "embedded://rustial_renderer_bevy/shaders/hillshade_overlay.wgsl".into()
+        "embedded://rustial_renderer_bevy/shaders/hillshade_overlay.wesl".into()
     }
 
     fn alpha_mode(&self) -> AlphaMode {

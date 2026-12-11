@@ -280,7 +280,7 @@ impl PrecipitationPipeline {
             vertex: wgpu::VertexState {
                 module: &shader,
                 entry_point: Some("vs_main"),
-                buffers: &[PrecipitationVertex::LAYOUT],
+                buffers: &[Some(PrecipitationVertex::LAYOUT)],
                 compilation_options: wgpu::PipelineCompilationOptions::default(),
             },
             fragment: Some(wgpu::FragmentState {

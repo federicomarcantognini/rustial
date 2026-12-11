@@ -121,7 +121,7 @@ Assert-Matches -Name "CHANGELOG.md" -Content $changelog -Pattern $releaseHeading
 $releasing = Read-TextFile -Path (Join-Path $workspaceRoot "RELEASING.md")
 Assert-Contains -Name "RELEASING.md" -Content $releasing -Needle "scripts/release.ps1 -ContractOnly"
 Assert-Contains -Name "RELEASING.md" -Content $releasing -Needle "cargo audit"
-Assert-Contains -Name "RELEASING.md" -Content $releasing -Needle "cargo +1.95.0 check -p rustial-engine -p rustial-geo -p rustial-renderer-wgpu --all-features"
+Assert-Contains -Name "RELEASING.md" -Content $releasing -Needle "cargo +1.97.1 check -p rustial-engine -p rustial-geo -p rustial-renderer-wgpu --all-features"
 Assert-Contains -Name "RELEASING.md" -Content $releasing -Needle "target/release-evidence/"
 
 $releaseScript = Read-TextFile -Path (Join-Path $workspaceRoot "scripts/release.ps1")
@@ -131,7 +131,7 @@ Assert-Contains -Name "scripts/release.ps1" -Content $releaseScript -Needle "Inv
 Assert-Contains -Name "scripts/release.ps1" -Content $releaseScript -Needle "scripts/internal/validate-release-contract.ps1"
 Assert-Contains -Name "scripts/release.ps1" -Content $releaseScript -Needle "scripts/internal/validate-style-compatibility-contract.ps1"
 Assert-Contains -Name "scripts/release.ps1" -Content $releaseScript -Needle "audit"
-Assert-Contains -Name "scripts/release.ps1" -Content $releaseScript -Needle "+1.95.0"
+Assert-Contains -Name "scripts/release.ps1" -Content $releaseScript -Needle "+1.97.1"
 Assert-Contains -Name "scripts/release.ps1" -Content $releaseScript -Needle "release-evidence"
 
 $ciWorkflow = Read-TextFile -Path (Join-Path $workspaceRoot ".github/workflows/ci.yml")
@@ -140,12 +140,12 @@ Assert-Contains -Name ".github/workflows/ci.yml" -Content $ciWorkflow -Needle "V
 Assert-Contains -Name ".github/workflows/ci.yml" -Content $ciWorkflow -Needle "scripts/release.ps1 -ContractOnly"
 Assert-Contains -Name ".github/workflows/ci.yml" -Content $ciWorkflow -Needle "scripts/internal/validate-style-compatibility-contract.ps1"
 Assert-Contains -Name ".github/workflows/ci.yml" -Content $ciWorkflow -Needle "cargo audit"
-Assert-Contains -Name ".github/workflows/ci.yml" -Content $ciWorkflow -Needle "MSRV (1.95)"
+Assert-Contains -Name ".github/workflows/ci.yml" -Content $ciWorkflow -Needle "MSRV (1.97.1)"
 Assert-Contains -Name ".github/workflows/ci.yml" -Content $ciWorkflow -Needle "wasm32-unknown-unknown"
 
 $releaseWorkflow = Read-TextFile -Path (Join-Path $workspaceRoot ".github/workflows/release.yml")
 Assert-Contains -Name ".github/workflows/release.yml" -Content $releaseWorkflow -Needle "cargo install cargo-audit --locked"
-Assert-Contains -Name ".github/workflows/release.yml" -Content $releaseWorkflow -Needle "rustup toolchain install 1.95.0"
+Assert-Contains -Name ".github/workflows/release.yml" -Content $releaseWorkflow -Needle "rustup toolchain install 1.97.1"
 
 $roadmap = Read-TextFile -Path (Join-Path $workspaceRoot "docs/roadmap.md")
 Assert-Contains -Name "docs/roadmap.md" -Content $roadmap -Needle "Release contract enforcement"

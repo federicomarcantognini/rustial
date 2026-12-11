@@ -26,7 +26,7 @@ _Last updated: 2026-11-12_
 | Renderer parity (WGPU ↔ Bevy) | Verified | Headless parity enforced for basemap, vector, terrain, and visualization overlays. |
 | Version metadata vs. roadmap | **Synchronized** | Workspace package and workspace dependency manifests reconciled to `0.1.0`. |
 | Feature builds | Verified | `cargo check --workspace --all-targets --all-features` and `cargo check -p rustial --all-features` pass 100%. |
-| Toolchain | Current | Bevy 0.19.1, WGPU 29.0.3, Rust 1.95. |
+| Toolchain | Current | Bevy 0.20.1, WGPU 30.0.2, Rust 1.97.1. |
 
 Overall: v0.1.0 release-hardened; all-features compilation, public facade re-exports,
 and headless integration test suites are fully verified.
@@ -112,7 +112,7 @@ engine gate.
 
 Showing the basemap in a WebGPU browser failed pipeline creation for the tile
 material, which invalidated every later command buffer and turned the whole
-canvas black. `tile_fog.wgsl` sampled the drape atlas inside the per-fragment
+canvas black. `tile_fog.wesl` sampled the drape atlas inside the per-fragment
 bounds test, and Tint (Chrome/Edge) rejects implicit-derivative operations
 (`textureSample`, `textureSampleCompare`, `dpdx`/`dpdy`/`fwidth`) outside
 uniform control flow. naga turns this fragment-stage rule off, so native builds
@@ -122,7 +122,7 @@ at the atlas edge are now well defined. Verified by compiling the composed modul
 with Tint in Edge: the old module fails with the browser's error, the new one
 compiles cleanly.
 
-Files: `crates/rustial-renderer-bevy/src/shaders/tile_fog.wgsl`.
+Files: `crates/rustial-renderer-bevy/src/shaders/tile_fog.wesl`.
 
 ### Validation
 

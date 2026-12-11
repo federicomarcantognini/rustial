@@ -100,6 +100,7 @@ impl ApplicationHandler for App {
             height: size.height.max(1),
             present_mode: wgpu::PresentMode::AutoVsync,
             alpha_mode: wgpu::CompositeAlphaMode::Auto,
+            color_space: wgpu::SurfaceColorSpace::Auto,
             view_formats: vec![],
             desired_maximum_frame_latency: 2,
         };
@@ -240,7 +241,7 @@ impl ApplicationHandler for App {
                     });
 
                     drop(view);
-                    frame.present();
+                    queue.present(frame);
                     if reconfigure_after_present {
                         surface.configure(device, config);
                     }

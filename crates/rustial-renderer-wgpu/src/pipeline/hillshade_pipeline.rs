@@ -126,7 +126,7 @@ impl HillshadePipeline {
             vertex: wgpu::VertexState {
                 module: &shader,
                 entry_point: Some("vs_main"),
-                buffers: &[TerrainVertex::layout()],
+                buffers: &[Some(TerrainVertex::layout())],
                 compilation_options: wgpu::PipelineCompilationOptions::default(),
             },
             fragment: Some(wgpu::FragmentState {
@@ -163,7 +163,7 @@ impl HillshadePipeline {
             vertex: wgpu::VertexState {
                 module: &shared_shader,
                 entry_point: Some("vs_main"),
-                buffers: &[TerrainGridVertex::layout()],
+                buffers: &[Some(TerrainGridVertex::layout())],
                 compilation_options: wgpu::PipelineCompilationOptions::default(),
             },
             fragment: Some(wgpu::FragmentState {

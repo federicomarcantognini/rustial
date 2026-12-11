@@ -80,7 +80,7 @@ impl HeatmapPipeline {
             vertex: wgpu::VertexState {
                 module: &shader,
                 entry_point: Some("vs_main"),
-                buffers: &[HeatmapVertex::layout()],
+                buffers: &[Some(HeatmapVertex::layout())],
                 compilation_options: wgpu::PipelineCompilationOptions::default(),
             },
             fragment: Some(wgpu::FragmentState {

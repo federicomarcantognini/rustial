@@ -13,7 +13,10 @@
 //! - Space: toggle perspective / orthographic
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+use bevy::picking::hover::Hovered;
 use bevy::prelude::*;
+use bevy::ui::Pressed;
+use bevy::ui_widgets::{Activate, Button};
 use rustial::{
     default_plugins, CameraMode, DebugConfig, MapStateResource, RustialBevyConfig,
     RustialBevyPlugin,
@@ -49,7 +52,11 @@ fn spawn_ui(mut commands: Commands) {
         .with_children(|parent| {
             parent
                 .spawn((
+                    // Bevy 0.20 headless button: emits `Activate` on click or
+                    // Enter/Space, and tracks `Pressed`; `Hovered` opts into
+                    // picking hover state for the visuals below.
                     Button,
+                    Hovered::default(),
                     Node {
                         padding: UiRect::axes(Val::Px(20.0), Val::Px(12.0)),
                         border_radius: BorderRadius::all(Val::Px(6.0)),
@@ -58,6 +65,7 @@ fn spawn_ui(mut commands: Commands) {
                     BackgroundColor(Color::srgba(0.15, 0.15, 0.15, 0.85)),
                     CameraModeButton,
                 ))
+                .observe(toggle_camera_mode)
                 .with_child((
                     Text::new("Perspective"),
                     TextFont {
@@ -70,26 +78,22 @@ fn spawn_ui(mut commands: Commands) {
         });
 }
 
-/// React to button presses and toggle the camera mode.
+/// Toggle the camera mode when the button is activated.
 fn toggle_camera_mode(
-    interaction: Query<&Interaction, (Changed<Interaction>, With<CameraModeButton>)>,
+    _activate: On<Activate>,
     mut state: ResMut<MapStateResource>,
     mut label: Query<&mut Text, With<CameraModeLabel>>,
 ) {
-    for &interaction in &interaction {
-        if interaction == Interaction::Pressed {
-            let new_mode = match state.camera().mode() {
-                CameraMode::Perspective => CameraMode::Orthographic,
-                CameraMode::Orthographic => CameraMode::Perspective,
-            };
-            state.set_camera_mode(new_mode);
-            if let Ok(mut text) = label.single_mut() {
-                *text = Text::new(match new_mode {
-                    CameraMode::Perspective => "Perspective",
-                    CameraMode::Orthographic => "Orthographic",
-                });
-            }
-        }
+    let new_mode = match state.camera().mode() {
+        CameraMode::Perspective => CameraMode::Orthographic,
+        CameraMode::Orthographic => CameraMode::Perspective,
+    };
+    state.set_camera_mode(new_mode);
+    if let Ok(mut text) = label.single_mut() {
+        *text = Text::new(match new_mode {
+            CameraMode::Perspective => "Perspective",
+            CameraMode::Orthographic => "Orthographic",
+        });
     }
 }
 
@@ -106,23 +110,22 @@ fn sync_label(state: Res<MapStateResource>, mut label: Query<&mut Text, With<Cam
     }
 }
 
-/// Visual feedback: lighten the button on hover.
-#[allow(clippy::type_complexity)]
+/// Visual feedback: lighten the button on hover and while pressed.
 fn button_visuals(
-    mut interaction_query: Query<
-        (&Interaction, &mut BackgroundColor),
-        (Changed<Interaction>, With<CameraModeButton>),
-    >,
+    mut buttons: Query<(Has<Pressed>, &Hovered, &mut BackgroundColor), With<CameraModeButton>>,
 ) {
-    for (&interaction, mut bg) in &mut interaction_query {
-        *bg = match interaction {
-            Interaction::Pressed => BackgroundColor(Color::srgba(0.30, 0.30, 0.30, 0.9)),
-            Interaction::Hovered => BackgroundColor(Color::srgba(0.25, 0.25, 0.25, 0.9)),
-            Interaction::None => BackgroundColor(Color::srgba(0.15, 0.15, 0.15, 0.85)),
+    for (pressed, hovered, mut bg) in &mut buttons {
+        let color = if pressed {
+            Color::srgba(0.30, 0.30, 0.30, 0.9)
+        } else if hovered.get() {
+            Color::srgba(0.25, 0.25, 0.25, 0.9)
+        } else {
+            Color::srgba(0.15, 0.15, 0.15, 0.85)
         };
+        // Only write on change so `Changed<BackgroundColor>` stays meaningful.
+        bg.set_if_neq(BackgroundColor(color));
     }
 }
-
 // ---------------------------------------------------------------------------
 // Main
 // ---------------------------------------------------------------------------
@@ -145,6 +148,6 @@ fn main() {
         })
         .add_plugins(RustialBevyPlugin)
         .add_systems(Startup, spawn_ui)
-        .add_systems(Update, (toggle_camera_mode, sync_label, button_visuals))
+        .add_systems(Update, (sync_label, button_visuals))
         .run();
 }

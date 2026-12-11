@@ -572,7 +572,7 @@ impl Plugin for BarsRendererPlugin {
 
         // Embed the WGSL shader so downstream applications don't need
         // to ship our `assets/` directory.
-        bevy::asset::embedded_asset!(app, "../shaders/instanced_bars.wgsl");
+        bevy::asset::embedded_asset!(app, "../shaders/instanced_bars.wesl");
 
         // Create the shared unit-cube mesh up front so the `on_add`
         // hook on `InstancedBars` can attach `Mesh3d` synchronously
@@ -629,12 +629,9 @@ fn ensure_shared_cube_mesh(world: &mut World) {
         return;
     }
     world.init_resource::<Assets<Mesh>>();
-    let handle =
-        world
-            .resource_mut::<Assets<Mesh>>()
-            .add(Mesh::from(bevy::math::primitives::Cuboid::new(
-                1.0, 1.0, 1.0,
-            )));
+    let handle = world
+        .resource_mut::<Assets<Mesh>>()
+        .add(Mesh::from(bevy::shape::Cuboid::new(1.0, 1.0, 1.0)));
     world.insert_resource(SharedBarMesh(handle));
 }
 
@@ -819,7 +816,9 @@ pub struct ExtractedBars {
     mesh_asset_id: AssetId<Mesh>,
 }
 
-impl ExtractComponent for InstancedBars {
+// Bevy 0.20 moved extraction into `bevy_extract`, generic over the target
+// sub-app; Rustial extracts into the main render world (`RenderApp`).
+impl ExtractComponent<RenderApp> for InstancedBars {
     type QueryData = (&'static InstancedBars, &'static Mesh3d);
     type QueryFilter = ();
     type Out = ExtractedBars;
@@ -877,7 +876,7 @@ impl Default for BarInstanceBuffer {
     }
 }
 
-impl SyncComponent for InstancedBars {
+impl SyncComponent<RenderApp> for InstancedBars {
     type Target = (ExtractedBars, BarInstanceBuffer);
 }
 
@@ -954,7 +953,7 @@ fn init_bars_pipeline(
         commands.entity(entity).remove::<BarInstanceBuffer>();
     }
     let shader: Handle<Shader> =
-        load_embedded_asset!(asset_server.as_ref(), "../shaders/instanced_bars.wgsl");
+        load_embedded_asset!(asset_server.as_ref(), "../shaders/instanced_bars.wesl");
     commands.insert_resource(BarsPipeline {
         mesh_pipeline: mesh_pipeline.clone(),
         shader,

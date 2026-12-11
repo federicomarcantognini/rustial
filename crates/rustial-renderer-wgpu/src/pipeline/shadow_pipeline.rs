@@ -66,7 +66,7 @@ impl ShadowFillExtrusionPipeline {
             vertex: wgpu::VertexState {
                 module: &shader,
                 entry_point: Some("vs_fill_extrusion"),
-                buffers: &[FillExtrusionVertex::layout()],
+                buffers: &[Some(FillExtrusionVertex::layout())],
                 compilation_options: wgpu::PipelineCompilationOptions::default(),
             },
             fragment: None,
@@ -167,7 +167,7 @@ impl ShadowModelPipeline {
             vertex: wgpu::VertexState {
                 module: &shader,
                 entry_point: Some("vs_model"),
-                buffers: &[ModelVertex::layout()],
+                buffers: &[Some(ModelVertex::layout())],
                 compilation_options: wgpu::PipelineCompilationOptions::default(),
             },
             fragment: None,

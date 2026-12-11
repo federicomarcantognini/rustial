@@ -85,7 +85,7 @@ impl LinePatternPipeline {
             vertex: wgpu::VertexState {
                 module: &shader,
                 entry_point: Some("vs_main"),
-                buffers: &[LinePatternVertex::layout()],
+                buffers: &[Some(LinePatternVertex::layout())],
                 compilation_options: wgpu::PipelineCompilationOptions::default(),
             },
             fragment: Some(wgpu::FragmentState {

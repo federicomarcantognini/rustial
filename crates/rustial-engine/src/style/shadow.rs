@@ -205,7 +205,7 @@ pub fn compute_shadow_cascades(
 
         // Translate light view to cascade center.
         let light_pos = snapped_center - light * radius * 2.0;
-        let light_view = DMat4::look_at_rh(light_pos, snapped_center, light_up);
+        let light_view = glam::dcamera::rh::view::look_at_mat4(light_pos, snapped_center, light_up);
 
         // Re-snap after look_at.
         let view_center = light_view * glam::DVec4::new(center.x, center.y, center.z, 1.0);
@@ -216,7 +216,14 @@ pub fn compute_shadow_cascades(
 
         // Orthographic projection covering the bounding sphere.
         // WGPU uses [0, 1] depth range, so near=0, far = 4*radius.
-        let ortho = DMat4::orthographic_rh(-radius, radius, -radius, radius, 0.0, radius * 4.0);
+        let ortho = glam::dcamera::rh::proj::directx::orthographic(
+            -radius,
+            radius,
+            -radius,
+            radius,
+            0.0,
+            radius * 4.0,
+        );
 
         let light_vp = ortho * snapped_view;
 

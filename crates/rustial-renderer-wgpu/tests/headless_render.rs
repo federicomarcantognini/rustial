@@ -87,6 +87,7 @@ fn create_device() -> Option<(wgpu::Device, wgpu::Queue, wgpu::TextureFormat)> {
         power_preference: wgpu::PowerPreference::LowPower,
         compatible_surface: None,
         force_fallback_adapter: false,
+        apply_limit_buckets: false,
     })) {
         Ok(adapter) => adapter,
         Err(err) => {
@@ -709,7 +710,10 @@ fn render_frame(include_tile: bool) -> Option<Vec<u8>> {
     let _ = device.poll(wgpu::PollType::wait_indefinitely());
     rx.recv().ok()?.ok()?;
 
-    let data = slice.get_mapped_range().to_vec();
+    let data = slice
+        .get_mapped_range()
+        .expect("map readback buffer")
+        .to_vec();
     readback.unmap();
     Some(data)
 }
@@ -848,7 +852,10 @@ fn render_terrain_frame(include_hillshade: bool) -> Option<Vec<u8>> {
     let _ = device.poll(wgpu::PollType::wait_indefinitely());
     rx.recv().ok()?.ok()?;
 
-    let data = slice.get_mapped_range().to_vec();
+    let data = slice
+        .get_mapped_range()
+        .expect("map readback buffer")
+        .to_vec();
     readback.unmap();
     Some(data)
 }
@@ -962,7 +969,10 @@ fn render_projected_tile_frame(
     let _ = device.poll(wgpu::PollType::wait_indefinitely());
     rx.recv().ok()?.ok()?;
 
-    let data = slice.get_mapped_range().to_vec();
+    let data = slice
+        .get_mapped_range()
+        .expect("map readback buffer")
+        .to_vec();
     readback.unmap();
     Some(data)
 }
@@ -1319,7 +1329,12 @@ fn render_pitched_multi_frame(frame_count: usize) -> Option<Vec<Vec<u8>>> {
         let _ = device.poll(wgpu::PollType::wait_indefinitely());
         rx.recv().ok()?.ok()?;
 
-        frames.push(slice.get_mapped_range().to_vec());
+        frames.push(
+            slice
+                .get_mapped_range()
+                .expect("map readback buffer")
+                .to_vec(),
+        );
         readback.unmap();
     }
 
@@ -1699,7 +1714,10 @@ fn point_cloud_render_produces_retained_overlay_output() {
         .and_then(Result::ok)
         .expect("point cloud readback");
 
-    let data = slice.get_mapped_range().to_vec();
+    let data = slice
+        .get_mapped_range()
+        .expect("map readback buffer")
+        .to_vec();
     readback.unmap();
     assert!(data.iter().any(|&b| b != 0));
 }
@@ -1963,7 +1981,10 @@ fn render_globe_tile_frame(mode: CameraMode, include_tile: bool) -> Option<Vec<u
     let _ = device.poll(wgpu::PollType::wait_indefinitely());
     rx.recv().ok()?.ok()?;
 
-    let data = slice.get_mapped_range().to_vec();
+    let data = slice
+        .get_mapped_range()
+        .expect("map readback buffer")
+        .to_vec();
     readback.unmap();
     Some(data)
 }
@@ -2080,7 +2101,10 @@ fn render_vertical_perspective_tile_frame(mode: CameraMode, include_tile: bool) 
     let _ = device.poll(wgpu::PollType::wait_indefinitely());
     rx.recv().ok()?.ok()?;
 
-    let data = slice.get_mapped_range().to_vec();
+    let data = slice
+        .get_mapped_range()
+        .expect("map readback buffer")
+        .to_vec();
     readback.unmap();
     Some(data)
 }
@@ -2317,7 +2341,10 @@ fn render_vector_frame(layers: Vec<Box<dyn rustial_engine::Layer>>) -> Option<Ve
     let _ = device.poll(wgpu::PollType::wait_indefinitely());
     rx.recv().ok()?.ok()?;
 
-    let data = slice.get_mapped_range().to_vec();
+    let data = slice
+        .get_mapped_range()
+        .expect("map readback buffer")
+        .to_vec();
     readback.unmap();
     Some(data)
 }
@@ -2570,7 +2597,10 @@ fn vector_fill_extrusion_pipeline_renders_non_trivial_output() {
         return;
     }
 
-    let pixels = slice.get_mapped_range().to_vec();
+    let pixels = slice
+        .get_mapped_range()
+        .expect("map readback buffer")
+        .to_vec();
     readback.unmap();
 
     let diff = pixel_diff_from_white(&pixels);
@@ -2923,7 +2953,10 @@ fn render_streamed_vector_frame(
     let _ = device.poll(wgpu::PollType::wait_indefinitely());
     rx.recv().ok()?.ok()?;
 
-    let data = slice.get_mapped_range().to_vec();
+    let data = slice
+        .get_mapped_range()
+        .expect("map readback buffer")
+        .to_vec();
     readback.unmap();
     Some(data)
 }
@@ -3243,7 +3276,10 @@ fn streamed_source_reload_updates_rendered_output() {
         });
         let _ = device.poll(wgpu::PollType::wait_indefinitely());
         rx.recv().unwrap().unwrap();
-        let data = slice.get_mapped_range().to_vec();
+        let data = slice
+            .get_mapped_range()
+            .expect("map readback buffer")
+            .to_vec();
         readback.unmap();
         data
     };
@@ -3428,7 +3464,10 @@ fn render_fog_frame(pitch_rad: f64, fog: Option<FogConfig>) -> Option<Vec<u8>> {
     let _ = device.poll(wgpu::PollType::wait_indefinitely());
     rx.recv().ok()?.ok()?;
 
-    let data = slice.get_mapped_range().to_vec();
+    let data = slice
+        .get_mapped_range()
+        .expect("map readback buffer")
+        .to_vec();
     readback.unmap();
     Some(data)
 }
@@ -3724,7 +3763,10 @@ fn render_draped_terrain_frame() -> Option<Vec<u8>> {
     let _ = device.poll(wgpu::PollType::wait_indefinitely());
     rx.recv().ok()?.ok()?;
 
-    let data = slice.get_mapped_range().to_vec();
+    let data = slice
+        .get_mapped_range()
+        .expect("map readback buffer")
+        .to_vec();
     readback.unmap();
     Some(data)
 }

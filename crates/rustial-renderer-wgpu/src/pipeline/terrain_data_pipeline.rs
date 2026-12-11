@@ -81,7 +81,7 @@ impl TerrainDataPipeline {
             vertex: wgpu::VertexState {
                 module: &shader,
                 entry_point: Some("vs_main"),
-                buffers: &[TerrainGridVertex::layout()],
+                buffers: &[Some(TerrainGridVertex::layout())],
                 compilation_options: wgpu::PipelineCompilationOptions::default(),
             },
             fragment: Some(wgpu::FragmentState {

@@ -434,7 +434,7 @@ impl Camera {
         let eye = target_world + self.eye_offset();
         let up = self.view_up_from_eye(eye, target_world);
 
-        DMat4::look_at_rh(eye, target_world, up)
+        glam::dcamera::rh::view::look_at_mat4(eye, target_world, up)
     }
 
     /// Build a perspective projection matrix (right-handed, depth [0, 1]).
@@ -456,7 +456,7 @@ impl Camera {
             1.0
         };
         let far = self.distance * 10.0 * pitch_far_scale;
-        DMat4::perspective_rh(self.fov_y, aspect, near, far)
+        glam::dcamera::rh::proj::directx::perspective(self.fov_y, aspect, near, far)
     }
 
     /// Build an orthographic projection matrix (right-handed).
@@ -470,7 +470,7 @@ impl Camera {
         let half_w = half_h * aspect;
         let near = -self.distance * 100.0;
         let far = self.distance * 100.0;
-        DMat4::orthographic_rh(-half_w, half_w, -half_h, half_h, near, far)
+        glam::dcamera::rh::proj::directx::orthographic(-half_w, half_w, -half_h, half_h, near, far)
     }
 
     /// Build the projection matrix based on the current [`mode`](Self::mode).

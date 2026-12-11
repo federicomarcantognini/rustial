@@ -184,11 +184,11 @@ pub struct TileFogMaterial {
 
 impl Material for TileFogMaterial {
     fn vertex_shader() -> ShaderRef {
-        "embedded://rustial_renderer_bevy/shaders/tile_fog.wgsl".into()
+        "embedded://rustial_renderer_bevy/shaders/tile_fog.wesl".into()
     }
 
     fn fragment_shader() -> ShaderRef {
-        "embedded://rustial_renderer_bevy/shaders/tile_fog.wgsl".into()
+        "embedded://rustial_renderer_bevy/shaders/tile_fog.wesl".into()
     }
 
     fn alpha_mode(&self) -> AlphaMode {

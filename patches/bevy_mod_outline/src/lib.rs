@@ -42,10 +42,11 @@ use std::any::TypeId;
 
 use bevy::anti_alias::fxaa::fxaa;
 use bevy::anti_alias::smaa::smaa;
-use bevy::asset::{load_internal_asset, AssetEventSystems};
+use bevy::asset::{embedded_asset, AssetEventSystems};
 use bevy::camera::visibility::{RenderLayers, VisibilitySystems};
 use bevy::core_pipeline::tonemapping::tonemapping;
 use bevy::core_pipeline::{Core3d, Core3dSystems};
+use bevy::curve::{Curve, Ease, FunctionCurve, Interval};
 use bevy::mesh::MeshVertexAttribute;
 use bevy::pbr::{MeshInputUniform, MeshUniform};
 use bevy::prelude::*;
@@ -67,6 +68,7 @@ use bevy::render::{
     init_gpu_resource, GpuResourceAppExt, Render, RenderApp, RenderDebugFlags, RenderStartup,
     RenderSystems,
 };
+use bevy::shader::load_shader_library;
 
 use crate::culling::{
     check_outline_view_visibility, collect_outline_cpu_culled_entities,
@@ -78,10 +80,7 @@ use crate::msaa::{
     prepare_outline_view_textures, ResolvedOutlineMsaa,
 };
 use crate::node::{outline_render_pass, OpaqueOutline, StencilOutline, TransparentOutline};
-use crate::pipeline::{
-    init_outline_pipeline, OutlinePipeline, COMMON_SHADER_HANDLE, FRAGMENT_SHADER_HANDLE,
-    OUTLINE_SHADER_HANDLE,
-};
+use crate::pipeline::{init_outline_pipeline, OutlinePipeline};
 use crate::pipeline_key::compute_outline_key;
 use crate::queue::{
     check_outline_entities_needing_specialisation, clear_dirty_outline_specialisations,
@@ -112,6 +111,7 @@ mod propagate;
 mod queue;
 mod render;
 mod uniforms;
+mod util;
 mod view_uniforms;
 
 pub use computed::*;
@@ -485,19 +485,9 @@ impl OutlinePlugin {
 
 impl Plugin for OutlinePlugin {
     fn build(&self, app: &mut App) {
-        load_internal_asset!(app, COMMON_SHADER_HANDLE, "common.wgsl", Shader::from_wgsl);
-        load_internal_asset!(
-            app,
-            OUTLINE_SHADER_HANDLE,
-            "outline.wgsl",
-            Shader::from_wgsl
-        );
-        load_internal_asset!(
-            app,
-            FRAGMENT_SHADER_HANDLE,
-            "fragment.wgsl",
-            Shader::from_wgsl
-        );
+        load_shader_library!(app, "common.wesl");
+        embedded_asset!(app, "outline.wesl");
+        embedded_asset!(app, "fragment.wesl");
 
         app.add_plugins((
             ExtractComponentPlugin::<ResolvedOutlineMsaa>::default(),

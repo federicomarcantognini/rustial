@@ -32,11 +32,11 @@ pub struct VectorSymbolMaterial {
 
 impl Material for VectorSymbolMaterial {
     fn vertex_shader() -> ShaderRef {
-        "embedded://rustial_renderer_bevy/shaders/vector_symbol.wgsl".into()
+        "embedded://rustial_renderer_bevy/shaders/vector_symbol.wesl".into()
     }
 
     fn fragment_shader() -> ShaderRef {
-        "embedded://rustial_renderer_bevy/shaders/vector_symbol.wgsl".into()
+        "embedded://rustial_renderer_bevy/shaders/vector_symbol.wesl".into()
     }
 
     fn alpha_mode(&self) -> AlphaMode {

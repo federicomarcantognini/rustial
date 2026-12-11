@@ -47,11 +47,11 @@ pub struct VectorLineMaterial {
 
 impl Material for VectorLineMaterial {
     fn vertex_shader() -> ShaderRef {
-        "embedded://rustial_renderer_bevy/shaders/vector_line.wgsl".into()
+        "embedded://rustial_renderer_bevy/shaders/vector_line.wesl".into()
     }
 
     fn fragment_shader() -> ShaderRef {
-        "embedded://rustial_renderer_bevy/shaders/vector_line.wgsl".into()
+        "embedded://rustial_renderer_bevy/shaders/vector_line.wesl".into()
     }
 
     fn alpha_mode(&self) -> AlphaMode {

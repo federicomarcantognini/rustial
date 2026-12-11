@@ -50,11 +50,11 @@ pub struct GridScalarMaterial {
 
 impl Material for GridScalarMaterial {
     fn vertex_shader() -> ShaderRef {
-        "embedded://rustial_renderer_bevy/shaders/grid_scalar_overlay.wgsl".into()
+        "embedded://rustial_renderer_bevy/shaders/grid_scalar_overlay.wesl".into()
     }
 
     fn fragment_shader() -> ShaderRef {
-        "embedded://rustial_renderer_bevy/shaders/grid_scalar_overlay.wgsl".into()
+        "embedded://rustial_renderer_bevy/shaders/grid_scalar_overlay.wesl".into()
     }
 
     fn alpha_mode(&self) -> AlphaMode {

@@ -82,6 +82,11 @@ pub(crate) fn register(app: &mut App) {
     // pipeline is available.  Headless test apps (no DefaultPlugins /
     // RenderPlugin) skip this -- they only exercise ECS logic.
     if app.is_plugin_added::<bevy::render::RenderPlugin>() {
+        // Embedded shaders must be registered before any `MaterialPlugin`:
+        // Bevy 0.20 starts loading each material's `ShaderRef::Path` inside
+        // `MaterialPlugin::build`, and an `embedded://` load issued before the
+        // asset is inserted fails with "Path not found" and is never retried.
+        crate::embed_shaders::register(app);
         app.add_plugins(MaterialPlugin::<TileFogMaterial>::default());
         app.add_plugins(MaterialPlugin::<HillshadeMaterial>::default());
         app.add_plugins(MaterialPlugin::<GridScalarMaterial>::default());
@@ -96,7 +101,6 @@ pub(crate) fn register(app: &mut App) {
         app.add_plugins(MaterialPlugin::<crate::materials::VectorSymbolMaterial>::default());
         app.add_plugins(MaterialPlugin::<crate::materials::MapMarkerMaterial>::default());
         app.add_plugins(MaterialPlugin::<crate::materials::DrapeMaterial>::default());
-        crate::embed_shaders::register(app);
 
         // Built-in instanced overlays (e.g. GPU-instanced bars).
         // The plugin is itself idempotent so repeat-adds are safe.

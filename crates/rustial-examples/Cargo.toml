@@ -9,9 +9,10 @@ publish = false
 default-run = "wgpu_basic"
 description = "Example binaries for the rustial library"
 
-# Bevy and scena both depend on glam, but scena enables `scalar-math` which
-# breaks Bevy's reflect types. Keep the two renderer demo sets on separate
-# features so they are never unified in one build graph.
+# scena enables glam `scalar-math`, which breaks Bevy's reflect types whenever
+# both resolve to the same glam release (today scena uses glam 0.32 and Bevy
+# glam 0.33). Keep the two renderer demo sets on separate features so each can
+# be built without the other in its graph.
 [features]
 default = ["bevy-examples", "wgpu-examples"]
 bevy-examples = [

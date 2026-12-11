@@ -103,7 +103,7 @@ impl FillPatternPipeline {
             vertex: wgpu::VertexState {
                 module: &shader,
                 entry_point: Some("vs_main"),
-                buffers: &[FillPatternVertex::layout()],
+                buffers: &[Some(FillPatternVertex::layout())],
                 compilation_options: wgpu::PipelineCompilationOptions::default(),
             },
             fragment: Some(wgpu::FragmentState {

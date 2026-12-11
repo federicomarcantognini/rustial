@@ -141,7 +141,7 @@ impl ModelPipeline {
                 vertex: wgpu::VertexState {
                     module: &shader,
                     entry_point: Some("vs_main"),
-                    buffers: &[ModelVertex::layout()],
+                    buffers: &[Some(ModelVertex::layout())],
                     compilation_options: wgpu::PipelineCompilationOptions::default(),
                 },
                 fragment: Some(wgpu::FragmentState {

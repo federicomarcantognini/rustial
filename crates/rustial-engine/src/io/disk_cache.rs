@@ -44,7 +44,7 @@ use thiserror::Error;
 // ---------------------------------------------------------------------------
 
 /// Two-byte magic header identifying a rustial cache file.
-const MAGIC: [u8; 2] = [b'R', b'M'];
+const MAGIC: [u8; 2] = *b"RM";
 
 /// Current format version.  Bump when the on-disk layout changes.
 const VERSION: u8 = 1;

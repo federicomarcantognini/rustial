@@ -19,7 +19,8 @@ use bevy::{
         renderer::{RenderContext, RenderDevice, ViewQuery},
         sync_component::SyncComponent,
         texture::{CachedTexture, TextureCache},
-        view::{Msaa, ViewDepthTexture, ViewTarget},
+        view::{Msaa, ViewDepthStencilTexture, ViewTarget},
+        RenderApp,
     },
 };
 
@@ -29,11 +30,11 @@ use crate::OutlineMsaa;
 #[derive(Component, Copy, Clone, Deref)]
 pub(crate) struct ResolvedOutlineMsaa(pub Msaa);
 
-impl SyncComponent for ResolvedOutlineMsaa {
+impl SyncComponent<RenderApp> for ResolvedOutlineMsaa {
     type Target = ResolvedOutlineMsaa;
 }
 
-impl ExtractComponent for ResolvedOutlineMsaa {
+impl ExtractComponent<RenderApp> for ResolvedOutlineMsaa {
     type QueryData = (&'static Msaa, Option<&'static OutlineMsaa>);
     type QueryFilter = ();
     type Out = ResolvedOutlineMsaa;
@@ -52,14 +53,14 @@ impl ExtractComponent for ResolvedOutlineMsaa {
 #[derive(Component)]
 pub(crate) struct OutlineViewTextures {
     pub color: Option<CachedTexture>,
-    pub depth: ViewDepthTexture,
+    pub depth: ViewDepthStencilTexture,
 }
 
 pub(crate) fn prepare_outline_view_textures(
     mut commands: Commands,
     mut texture_cache: ResMut<TextureCache>,
     render_device: Res<RenderDevice>,
-    views: Query<
+    cameras: Query<
         (
             Entity,
             &Msaa,
@@ -69,8 +70,9 @@ pub(crate) fn prepare_outline_view_textures(
         ),
         With<OutlineViewUniform>,
     >,
+    old_cameras: Query<Entity, (With<OutlineViewTextures>, Without<OutlineViewUniform>)>,
 ) {
-    for (entity, msaa, resolved, camera, view_target) in views.iter() {
+    for (entity, msaa, resolved, camera, view_target) in cameras.iter() {
         if resolved.0 == *msaa {
             commands.entity(entity).remove::<OutlineViewTextures>();
             continue;
@@ -122,8 +124,12 @@ pub(crate) fn prepare_outline_view_textures(
 
         commands.entity(entity).insert(OutlineViewTextures {
             color,
-            depth: ViewDepthTexture::new(depth, Some(0.0)),
+            depth: ViewDepthStencilTexture::new(depth, Some(0.0), None),
         });
+    }
+
+    for entity in old_cameras.iter() {
+        commands.entity(entity).remove::<OutlineViewTextures>();
     }
 }
 

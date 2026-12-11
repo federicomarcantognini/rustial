@@ -7,6 +7,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- **BREAKING:** upgraded the renderer stack to Bevy 0.20.1, WGPU/Naga 30.0.2,
+  glam 0.33, `bevy_egui` 0.43 and `bevy_mod_outline` 0.14. The MSRV is now
+  Rust 1.97.1 (required by Bevy 0.20).
+- **BREAKING (consumers):** the `[patch.crates-io]` block shrinks to six
+  entries (`wgpu`, `naga`, `bevy_render`, `bevy_pbr`, `bevy_egui`,
+  `bevy_mod_outline`); remove the `bevy_reflect` line, which Bevy 0.20 no
+  longer needs. All six patches were re-ported onto the new upstream releases;
+  WGPU 30 upstreamed the fallible mapped-range API, so the WGPU patch now only
+  hardens `create_buffer_init` and pins the companion Naga release.
+- Engine and renderer camera matrices use glam 0.33's explicit
+  `glam::dcamera::rh::{view, proj::directx}` constructors instead of the
+  deprecated `DMat4::{look_at_rh, perspective_rh, orthographic_rh}`.
+- `scena` is constrained to `~1.7`: scena 1.8+ enables gltf's
+  `allow_empty_texture`, which breaks `bevy_gltf` 0.20 under feature
+  unification. scena keeps its own unpatched WGPU 29 / glam 0.32 stack, so the
+  Scena backend does not receive the vendored HLSL and device-loss fixes.
+- WGPU renderer frame readback now treats a failed `get_mapped_range` (WGPU 30
+  `Result`) as a dropped frame instead of panicking.
+- Bevy renderer shaders were translated from the naga_oil dialect to WESL
+  (`src/shaders/*.wesl`), as Bevy 0.20 removed naga_oil. Embedded shaders are
+  now registered before the material plugins, because Bevy 0.20 loads
+  material shaders while those plugins are being built.
+
+### Fixed
+- The Bevy grid-scalar overlay used a non-existent WGSL `isNan` builtin, and
+  the hillshade overlay used `Vertex` without importing it, so neither pipeline
+  compiled. Both shaders now compile; NaN cells are detected with `value != value`.
+- The Bevy map camera disables deband dithering, which Bevy 0.20 rejects
+  alongside `Tonemapping::None`.
+
 ## [0.2.0] - 2026-12-11
 
 ### Changed

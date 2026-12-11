@@ -5,8 +5,8 @@ use crate::plugin::MapStateResource;
 use crate::systems::frame_change_detection::FrameChangeDetection;
 use crate::systems::visualization_sync_stats::VisualizationSyncStats;
 use crate::systems::visualization_visibility::points_intersect_scene_viewport;
-use bevy::math::primitives::Cuboid;
 use bevy::prelude::*;
+use bevy::shape::Cuboid;
 use rustial_engine::{LayerId, PointInstance, VisualizationOverlay};
 use std::collections::{HashMap, HashSet};
 

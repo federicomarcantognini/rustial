@@ -8,14 +8,14 @@ use bevy::{
         render_resource::{
             BlendState, CachedRenderPipelineId, ColorTargetState, ColorWrites, FragmentState,
             MultisampleState, PipelineCache, PolygonMode, PrimitiveState, RenderPipelineDescriptor,
-            SpecializedRenderPipeline, SpecializedRenderPipelines,
+            SpecializedRenderPipeline, SpecializedRenderPipelines, VertexState,
         },
         sync_world::RenderEntity,
     },
 };
 use bevy_camera::RenderTarget;
 use bevy_egui::{
-    EguiContexts, EguiGlobalSettings, EguiMultipassSchedule, EguiPlugin, EguiPrimaryContextPass,
+    EguiContexts, EguiGlobalSettings, EguiPlugin, EguiPrimaryContextPass, EguiSchedule,
     PrimaryEguiContext,
     render::{EguiBevyPaintCallback, EguiBevyPaintCallbackImpl, EguiPipelineKey},
 };
@@ -138,11 +138,12 @@ impl SpecializedRenderPipeline for CustomPipeline {
             label: Some("custom pipeline".into()),
             layout: vec![],
             immediate_size: 0,
-            vertex: bevy::render::render_resource::VertexState {
+            vertex: VertexState {
                 shader: self.shader.clone(),
                 shader_defs: vec![],
                 entry_point: Some("vertex".into()),
                 buffers: vec![],
+                constants: vec![],
             },
             primitive: PrimitiveState {
                 topology: PrimitiveTopology::TriangleStrip,
@@ -164,6 +165,7 @@ impl SpecializedRenderPipeline for CustomPipeline {
                     blend: Some(BlendState::ALPHA_BLENDING),
                     write_mask: ColorWrites::ALL,
                 })],
+                constants: vec![],
             }),
             zero_initialize_workgroup_memory: false,
         }
@@ -241,7 +243,7 @@ fn setup_worldspace_system(
             ..default()
         })
         .insert(RenderTarget::Image(output_texture.into()))
-        .insert(EguiMultipassSchedule::new(WorldspaceContextPass));
+        .insert(EguiSchedule::new(WorldspaceContextPass));
 }
 
 fn ui_render_to_image_example_system(

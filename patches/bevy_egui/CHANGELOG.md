@@ -5,6 +5,40 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.43.2] - 25-Oct-2026
+
+### Fixed
+
+- Update existing texture instead of creating a new handle when possible (#[507](https://github.com/vladbat00/bevy_egui/pull/507) by @ElouanPetereau).
+
+## [0.43.1] - 10-Oct-2026
+
+### Fixed
+
+- Fix the egui shader in Wasm.
+
+## [0.43.0] - 9-Oct-2026
+
+### Fixed
+
+- Send `ModifiersChanged` only when the modifiers change to fix the reactive low power mode ([#505](https://github.com/vladbat00/bevy_egui/pull/505) by @barafael).
+
+### Changed
+
+- Update to Bevy 0.20 ([#500](https://github.com/vladbat00/bevy_egui/pull/500) by @taboky-dev).
+
+## [0.42.0] - 16-Aug-2026
+
+### Fixed
+
+- Fix panics when using the `Disabled` component.
+- Preserve cursor and mouse button event order ([#496](https://github.com/vladbat00/bevy_egui/pull/496) by @kevthedawg).
+
+### Changed
+
+- Update to egui 0.36 ([#493](https://github.com/vladbat00/bevy_egui/pull/493) by @barsoosayque).
+- Remove the deprecated egui single-pass mode support. 
+
 ## [0.41.1] - 18-Jul-2026
 
 ### Fixed

@@ -12,7 +12,7 @@
 [package]
 edition = "2021"
 name = "bevy_mod_outline"
-version = "0.13.0"
+version = "0.14.0"
 build = false
 autolib = false
 autobins = false
@@ -102,12 +102,13 @@ name = "ui_mode"
 path = "examples/ui_mode.rs"
 
 [dependencies.bevy]
-version = "0.19.0"
+version = "0.20.1"
 features = [
     "std",
     "async_executor",
     "bevy_log",
     "bevy_color",
+    "bevy_curve",
     "bevy_image",
     "bevy_anti_alias",
     "bevy_pbr",
@@ -115,7 +116,7 @@ features = [
 default-features = false
 
 [dependencies.bitfield]
-version = "0.15"
+version = "0.20"
 
 [dependencies.indexmap]
 version = "2"
@@ -135,10 +136,10 @@ version = "0.5"
 version = "1.0"
 
 [dependencies.wgpu-types]
-version = "29"
+version = "30"
 
 [dev-dependencies.bevy]
-version = "0.19.0"
+version = "0.20.1"
 features = [
     "gltf_animation",
     "bevy_anti_alias",
@@ -156,6 +157,7 @@ features = [
     "bevy_ui_render",
     "bevy_window",
     "bevy_winit",
+    "custom_cursor",
     "default_font",
     "reflect_auto_register",
     "png",

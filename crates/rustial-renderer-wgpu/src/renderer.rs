@@ -676,7 +676,7 @@ fn create_marker_pipeline(
         vertex: wgpu::VertexState {
             module: shader,
             entry_point: Some("vs_main"),
-            buffers: &[MarkerVertex::layout()],
+            buffers: &[Some(MarkerVertex::layout())],
             compilation_options: wgpu::PipelineCompilationOptions::default(),
         },
         fragment: Some(wgpu::FragmentState {
@@ -6169,7 +6169,7 @@ impl WgpuMapRenderer {
         let bottom = (se_w.position.y - scene_origin.y) as f32;
         let top = (nw_w.position.y - scene_origin.y) as f32;
 
-        glam::Mat4::orthographic_rh(left, right, bottom, top, -1.0, 1.0)
+        glam::camera::rh::proj::directx::orthographic(left, right, bottom, top, -1.0, 1.0)
     }
 
     /// Create or retrieve a cached drape texture and bind group for a tile.
@@ -6542,7 +6542,16 @@ impl WgpuMapRenderer {
         let _ = device.poll(wgpu::PollType::wait_indefinitely());
         rx.recv().ok()?.ok()?;
 
-        let data = slice.get_mapped_range().to_vec();
+        // wgpu 30 reports an unusable mapping (for example after device loss)
+        // as an error; release the mapping and report "no frame" instead.
+        let data = match slice.get_mapped_range() {
+            Ok(view) => view.to_vec(),
+            Err(error) => {
+                log::warn!("Frame readback mapping failed: {error}");
+                readback.unmap();
+                return None;
+            }
+        };
         readback.unmap();
         Some(data)
     }

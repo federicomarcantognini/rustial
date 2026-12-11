@@ -249,7 +249,7 @@ impl FreeCamera {
         let eye = self.position.position - target_world;
         let forward = self.forward();
         let up = self.up();
-        DMat4::look_at_rh(eye, eye + forward, up)
+        glam::dcamera::rh::view::look_at_mat4(eye, eye + forward, up)
     }
 
     /// Build an absolute-space view matrix (no camera-relative offset).
@@ -257,14 +257,14 @@ impl FreeCamera {
         let eye = self.position.position;
         let forward = self.forward();
         let up = self.up();
-        DMat4::look_at_rh(eye, eye + forward, up)
+        glam::dcamera::rh::view::look_at_mat4(eye, eye + forward, up)
     }
 
     /// Perspective projection matrix using the configured `fov_y`, viewport
     /// aspect, and near/far planes.
     pub fn perspective_matrix(&self) -> DMat4 {
         let aspect = self.viewport_width as f64 / self.viewport_height.max(1) as f64;
-        DMat4::perspective_rh(self.fov_y, aspect, self.near, self.far)
+        glam::dcamera::rh::proj::directx::perspective(self.fov_y, aspect, self.near, self.far)
     }
 
     /// Orthographic projection matrix. Half-height equals
@@ -274,7 +274,9 @@ impl FreeCamera {
         let half_h = (self.fov_y * 0.5).tan() * self.position.position.z.abs().max(1.0);
         let aspect = self.viewport_width as f64 / self.viewport_height.max(1) as f64;
         let half_w = half_h * aspect;
-        DMat4::orthographic_rh(-half_w, half_w, -half_h, half_h, self.near, self.far)
+        glam::dcamera::rh::proj::directx::orthographic(
+            -half_w, half_w, -half_h, half_h, self.near, self.far,
+        )
     }
 
     /// Projection matrix for the current [`mode`](Self::mode).
@@ -384,7 +386,12 @@ mod tests {
         cam.set_fov_y(60_f64.to_radians());
         cam.set_clip(1.0, 10_000.0);
         let m = cam.perspective_matrix();
-        let expected = DMat4::perspective_rh(60_f64.to_radians(), 1920.0 / 1080.0, 1.0, 10_000.0);
+        let expected = glam::dcamera::rh::proj::directx::perspective(
+            60_f64.to_radians(),
+            1920.0 / 1080.0,
+            1.0,
+            10_000.0,
+        );
         assert!((m.x_axis - expected.x_axis).length() < 1e-9);
         assert!((m.w_axis - expected.w_axis).length() < 1e-9);
     }

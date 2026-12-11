@@ -214,7 +214,7 @@ pub(crate) fn terrain_uniforms_for_mesh(
         .as_ref()
         .map(|elevation| {
             // `elev_params.y` is the skirt depth in meters.  See the
-            // tile_fog.wgsl vertex shader for the precise skirt
+            // tile_fog.wesl vertex shader for the precise skirt
             // semantics (hybrid relative-+-absolute floor).
             //
             // `elev_params.z` is the absolute scene floor in world Z

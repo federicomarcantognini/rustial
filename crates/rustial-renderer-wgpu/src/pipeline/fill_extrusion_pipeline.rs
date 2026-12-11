@@ -57,7 +57,7 @@ impl FillExtrusionPipeline {
             vertex: wgpu::VertexState {
                 module: &shader,
                 entry_point: Some("vs_main"),
-                buffers: &[FillExtrusionVertex::layout()],
+                buffers: &[Some(FillExtrusionVertex::layout())],
                 compilation_options: wgpu::PipelineCompilationOptions::default(),
             },
             fragment: Some(wgpu::FragmentState {

@@ -2,7 +2,7 @@ use crate::renderer::{RenderAdapterInfo, RenderDevice, RenderQueue};
 use tracy_client::{Client, GpuContext, GpuContextType};
 use wgpu::{
     Backend, BufferDescriptor, BufferUsages, CommandEncoderDescriptor, MapMode, PollType,
-    QUERY_SIZE, QuerySetDescriptor, QueryType,
+    QuerySetDescriptor, QueryType, QUERY_SIZE,
 };
 
 pub fn new_tracy_gpu_context(
@@ -23,14 +23,11 @@ pub fn new_tracy_gpu_context(
             //
             // An issue was filed on the wgpu-profiler repository that the function
             // is copied from. https://github.com/Wumpf/wgpu-profiler/issues/107
-            //
-            // Once the root cause of the issue is located and fixed this should
-            // probably be moved back to not returning an option?
             return None;
         }
     };
 
-    let tracy_client = Client::running().unwrap();
+    let tracy_client = Client::running()?;
     tracy_client
         .new_gpu_context(
             Some("RenderQueue"),
@@ -78,7 +75,7 @@ fn initial_timestamp(device: &RenderDevice, queue: &RenderQueue) -> Option<i64> 
         return None;
     }
 
-    let view = match map_buffer.slice(..).try_get_mapped_range() {
+    let view = match map_buffer.slice(..).get_mapped_range() {
         Ok(view) => view,
         Err(error) => {
             bevy_log::warn!("Tracy GPU initialization readback failed: {error}");

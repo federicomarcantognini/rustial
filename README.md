@@ -117,18 +117,19 @@ cargo test -p rustial --no-default-features --features scena-renderer,wgpu-rende
 cargo fmt --all -- --check
 ```
 
-Bevy and Scena must be built in separate Cargo invocations: Scena enables
-glam's `scalar-math`, which is incompatible with Bevy's SIMD reflect types.
-Do not use `--workspace --all-features`. The [CI workflow](.github/workflows/ci.yml)
-covers all optional engine features, examples, renderer tests, and Clippy
-in renderer-disjoint columns.
+Scena enables glam's `scalar-math`, which is incompatible with Bevy's SIMD
+reflect types when both resolve to the same glam release. Today Scena links
+glam 0.32 and Bevy 0.20 glam 0.33, so `--workspace --all-features` builds, but
+that depends on the two version lines staying apart. The
+[CI workflow](.github/workflows/ci.yml) therefore covers all optional engine
+features, examples, renderer tests, and Clippy in renderer-disjoint columns.
 
 ### Documentation feature matrix
 
 docs.rs builds the `rustial` facade with the WGPU renderer and its supported
 optional engine features. It does not enable `bevy-renderer`,
-`scena-renderer`, or `cross-parity`, because feature unification conflicts
-with the renderer-disjoint glam requirements.
+`scena-renderer`, or `cross-parity`, so the published facade docs do not
+depend on the Bevy and Scena glam lines staying apart.
 
 Dedicated published documentation is available separately:
 
@@ -136,8 +137,8 @@ Dedicated published documentation is available separately:
 - `rustial-renderer-bevy`: Bevy renderer crate.
 - `rustial-renderer-scena`: Scena renderer crate.
 
-Do not build facade docs or CI checks with `--all-features`; use one of the
-renderer-disjoint feature columns shown above.
+Build facade docs and CI checks with one of the renderer-disjoint feature
+columns shown above rather than `--all-features`.
 
 CI sets `CARGO_PROFILE_DEV_DEBUG=0`, `CARGO_PROFILE_TEST_DEBUG=0`, and
 `CARGO_INCREMENTAL=0` so the full example matrix fits hosted-runner disks.

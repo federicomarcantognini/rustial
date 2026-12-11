@@ -61,7 +61,8 @@ image = { version = "0.25", default-features = false, features = ["png"], option
 # `bevy` is only needed by the `cross-parity` integration test. It is pulled in
 # via the `cross-parity` feature (not as an unconditional dev-dependency) so the
 # scena renderer column — which forces glam `scalar-math`, incompatible with
-# Bevy's reflect types — can build and test without a conflicting Bevy in-graph.
+# Bevy's reflect types once both share a glam release — can build and test
+# without Bevy in its graph.
 bevy = { workspace = true, optional = true }
 
 # Native terrain sources fetch each tile with a blocking client on its own

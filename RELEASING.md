@@ -2,8 +2,8 @@
 
 ## Prerequisites
 
-- Rust `1.95` installed.
-- MSRV toolchain installed with `rustup toolchain install 1.95.0`.
+- Rust `1.97.1` installed.
+- MSRV toolchain installed with `rustup toolchain install 1.97.1`.
 - `wasm32-unknown-unknown` target installed with `rustup target add wasm32-unknown-unknown`.
 - `cargo-audit` installed with `cargo install cargo-audit --locked`.
 - crates.io owner access for all published crates.
@@ -25,9 +25,10 @@ release when the roadmap, changelog, and Cargo metadata disagree.
 
 Run these checks before publishing.
 
-A single `--workspace --all-features` build is impossible: the `scena` renderer
-forces glam's `scalar-math` feature, which is incompatible with Bevy's SIMD
-reflect types once Cargo unifies features. The gate therefore covers every
+The `scena` renderer forces glam's `scalar-math` feature, which is incompatible
+with Bevy's SIMD reflect types once Cargo unifies features on a shared glam
+release. Today scena links glam 0.32 and Bevy 0.20 glam 0.33, so the conflict is
+dormant, but the gate stays independent of that coincidence: it covers every
 feature across three renderer-disjoint invocations — the renderer-independent
 core (engine + rustial-geo + wgpu), the Bevy + wgpu column, and the scena + wgpu
 column:
@@ -48,9 +49,9 @@ column:
 - `cargo doc -p rustial-engine -p rustial-geo -p rustial-renderer-wgpu --no-deps --all-features`
 - `cargo doc -p rustial --no-default-features --features bevy-renderer,wgpu-renderer,geojson,geopackage,shapefile,style-json,disk-cache,terrain-rgb,gltf,obj --no-deps`
 - `cargo doc -p rustial --no-default-features --features scena-renderer,wgpu-renderer,geojson,geopackage,shapefile,style-json,disk-cache,terrain-rgb,gltf,obj --no-deps`
-- `cargo +1.95.0 check -p rustial-engine -p rustial-geo -p rustial-renderer-wgpu --all-features`
-- `cargo +1.95.0 check -p rustial --no-default-features --features bevy-renderer,wgpu-renderer,geojson,geopackage,shapefile,style-json,disk-cache,terrain-rgb,gltf,obj`
-- `cargo +1.95.0 check -p rustial --no-default-features --features scena-renderer,wgpu-renderer,geojson,geopackage,shapefile,style-json,disk-cache,terrain-rgb,gltf,obj`
+- `cargo +1.97.1 check -p rustial-engine -p rustial-geo -p rustial-renderer-wgpu --all-features`
+- `cargo +1.97.1 check -p rustial --no-default-features --features bevy-renderer,wgpu-renderer,geojson,geopackage,shapefile,style-json,disk-cache,terrain-rgb,gltf,obj`
+- `cargo +1.97.1 check -p rustial --no-default-features --features scena-renderer,wgpu-renderer,geojson,geopackage,shapefile,style-json,disk-cache,terrain-rgb,gltf,obj`
 - `cargo audit`
 - `cargo test --package rustial --features cross-parity --no-run`
 - `cargo build --target wasm32-unknown-unknown -p rustial --features wgpu-renderer --no-default-features`

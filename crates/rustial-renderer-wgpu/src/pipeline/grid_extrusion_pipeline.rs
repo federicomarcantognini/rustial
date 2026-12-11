@@ -49,7 +49,7 @@ impl GridExtrusionPipeline {
             vertex: wgpu::VertexState {
                 module: &shader,
                 entry_point: Some("vs_main"),
-                buffers: &[GridExtrusionVertex::layout()],
+                buffers: &[Some(GridExtrusionVertex::layout())],
                 compilation_options: wgpu::PipelineCompilationOptions::default(),
             },
             fragment: Some(wgpu::FragmentState {

@@ -38,11 +38,11 @@ pub struct VectorFillExtrusionMaterial {
 
 impl Material for VectorFillExtrusionMaterial {
     fn vertex_shader() -> ShaderRef {
-        "embedded://rustial_renderer_bevy/shaders/vector_fill_extrusion.wgsl".into()
+        "embedded://rustial_renderer_bevy/shaders/vector_fill_extrusion.wesl".into()
     }
 
     fn fragment_shader() -> ShaderRef {
-        "embedded://rustial_renderer_bevy/shaders/vector_fill_extrusion.wgsl".into()
+        "embedded://rustial_renderer_bevy/shaders/vector_fill_extrusion.wesl".into()
     }
 
     fn alpha_mode(&self) -> AlphaMode {

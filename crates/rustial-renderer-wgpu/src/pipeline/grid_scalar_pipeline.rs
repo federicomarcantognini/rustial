@@ -97,7 +97,7 @@ impl GridScalarPipeline {
             vertex: wgpu::VertexState {
                 module: &shader,
                 entry_point: Some("vs_main"),
-                buffers: &[GridScalarVertex::layout()],
+                buffers: &[Some(GridScalarVertex::layout())],
                 compilation_options: wgpu::PipelineCompilationOptions::default(),
             },
             fragment: Some(wgpu::FragmentState {

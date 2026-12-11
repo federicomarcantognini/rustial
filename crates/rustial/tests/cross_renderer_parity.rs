@@ -191,6 +191,7 @@ fn render_wgpu(state: &MapState, visible_tiles: &[VisibleTile]) -> Option<Vec<u8
         power_preference: wgpu::PowerPreference::LowPower,
         compatible_surface: None,
         force_fallback_adapter: false,
+        apply_limit_buckets: false,
     }))
     .ok()?;
 

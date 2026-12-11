@@ -49,7 +49,10 @@ impl ColumnPipeline {
             vertex: wgpu::VertexState {
                 module: &shader,
                 entry_point: Some("vs_main"),
-                buffers: &[ColumnVertex::layout(), ColumnInstanceData::layout()],
+                buffers: &[
+                    Some(ColumnVertex::layout()),
+                    Some(ColumnInstanceData::layout()),
+                ],
                 compilation_options: wgpu::PipelineCompilationOptions::default(),
             },
             fragment: Some(wgpu::FragmentState {

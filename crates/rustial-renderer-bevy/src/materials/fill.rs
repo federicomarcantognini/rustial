@@ -61,11 +61,11 @@ pub struct VectorFillMaterial {
 
 impl Material for VectorFillMaterial {
     fn vertex_shader() -> ShaderRef {
-        "embedded://rustial_renderer_bevy/shaders/vector_fill.wgsl".into()
+        "embedded://rustial_renderer_bevy/shaders/vector_fill.wesl".into()
     }
 
     fn fragment_shader() -> ShaderRef {
-        "embedded://rustial_renderer_bevy/shaders/vector_fill.wgsl".into()
+        "embedded://rustial_renderer_bevy/shaders/vector_fill.wesl".into()
     }
 
     fn alpha_mode(&self) -> AlphaMode {

@@ -422,7 +422,9 @@ pub(crate) struct ExtractedHaloBucket {
     mesh_asset_id: AssetId<Mesh>,
 }
 
-impl ExtractComponent for InstancedHaloBucket {
+// Bevy 0.20 moved extraction into `bevy_extract`, generic over the target
+// sub-app; Rustial extracts into the main render world (`RenderApp`).
+impl ExtractComponent<RenderApp> for InstancedHaloBucket {
     type QueryData = (&'static InstancedHaloBucket, &'static Mesh3d);
     type QueryFilter = ();
     type Out = ExtractedHaloBucket;
@@ -459,7 +461,7 @@ impl Default for HaloInstanceBuffer {
     }
 }
 
-impl SyncComponent for InstancedHaloBucket {
+impl SyncComponent<RenderApp> for InstancedHaloBucket {
     type Target = (ExtractedHaloBucket, HaloInstanceBuffer);
 }
 
@@ -516,7 +518,7 @@ fn init_halos_pipeline(
         commands.entity(entity).remove::<HaloInstanceBuffer>();
     }
     let shader: Handle<Shader> =
-        load_embedded_asset!(asset_server.as_ref(), "../shaders/instanced_halos.wgsl");
+        load_embedded_asset!(asset_server.as_ref(), "../shaders/instanced_halos.wesl");
     commands.insert_resource(HalosPipeline {
         mesh_pipeline: mesh_pipeline.clone(),
         shader,
@@ -738,7 +740,7 @@ impl<P: PhaseItem> RenderCommand<P> for DrawHalosCommand {
 
 pub(crate) fn build(app: &mut App) {
     app.add_plugins(ExtractComponentPlugin::<InstancedHaloBucket>::default());
-    bevy::asset::embedded_asset!(app, "../shaders/instanced_halos.wgsl");
+    bevy::asset::embedded_asset!(app, "../shaders/instanced_halos.wesl");
     ensure_shared_halo_mesh(app.world_mut());
     app.init_resource::<HaloSyncState>();
 

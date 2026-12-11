@@ -1,0 +1,37 @@
+// ---------------------------------------------------------------------------
+// Map marker shader (Bevy `Material` variant).
+// ---------------------------------------------------------------------------
+
+import bevy_pbr::render::{
+    mesh_bindings::mesh,
+    mesh_functions,
+    forward_io::{Vertex, VertexOutput},
+    view_transformations::position_world_to_clip,
+};
+
+struct MarkerUniforms {
+    color: vec4<f32>,
+};
+
+@group(constants::MATERIAL_BIND_GROUP) @binding(0)
+var<uniform> marker: MarkerUniforms;
+
+@vertex
+fn vertex(vertex: Vertex) -> VertexOutput {
+    var out: VertexOutput;
+    let world_from_local = mesh_functions::get_world_from_local(vertex.instance_index);
+    let world_pos = mesh_functions::mesh_position_local_to_world(
+        world_from_local,
+        vec4<f32>(vertex.position, 1.0),
+    );
+    out.position = position_world_to_clip(world_pos.xyz);
+    out.world_position = world_pos;
+    out.world_normal = vec3<f32>(0.0, 0.0, 1.0);
+    out.instance_index = vertex.instance_index;
+    return out;
+}
+
+@fragment
+fn fragment(_in: VertexOutput) -> @location(0) vec4<f32> {
+    return marker.color;
+}

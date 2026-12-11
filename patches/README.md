@@ -2,7 +2,8 @@
 
 These are complete published crate sources with narrow local changes, not
 edited Cargo registry-cache files. Keep their licenses and
-`.cargo_vcs_info.json`. `Cargo.toml.orig` records the published manifest;
+`.cargo_vcs_info.json` when the publisher shipped one. `Cargo.toml.orig`
+records the published manifest;
 `Cargo.toml` is Cargo's normalized published manifest with any necessary local
 dependency constraint.
 
@@ -10,15 +11,19 @@ dependency constraint.
 
 | Directory | Published version | Upstream source revision |
 |---|---|---|
-| `wgpu` | 29.0.4 | `gfx-rs/wgpu` at `e99f5305ded96ff7006f0714d043a7f735bd45c2` |
-| `naga` | 29.0.3 | `gfx-rs/wgpu` at `4cbe6232b2d7c289b6e1a38416a6ae1461a22e81` |
-| `bevy_render` | 0.19.1 | `bevyengine/bevy` at `b56fc29d3016e641754765244b5ba3f9cc504671` |
-| `bevy_pbr` | 0.19.1 | Same Bevy revision |
-| `bevy_egui` | 0.41.1 | `mvlabat/bevy_egui` at `5543857353a391d97a362cb5a319654f694c2284` |
-| `bevy_mod_outline` | 0.13.0 | `komadori/bevy_mod_outline` at `61151fbdce82f40f06e19379457285b3f76f22c2` |
+| `wgpu` | 30.0.2 | Published without `.cargo_vcs_info.json`; diff against the crates.io 30.0.2 source |
+| `naga` | 30.0.2 | Published without `.cargo_vcs_info.json`; diff against the crates.io 30.0.2 source |
+| `bevy_render` | 0.20.1 | `bevyengine/bevy` at `a0577b5c6a7b208719dd761c5c6a7a539e472a97` |
+| `bevy_pbr` | 0.20.1 | Same Bevy revision |
+| `bevy_egui` | 0.43.2 | `vladbat00/bevy_egui` at `dd1f8d8a31db7e0f3a31093ad06f5ab028e58ab4` |
+| `bevy_mod_outline` | 0.14.0 | `komadori/bevy_mod_outline` at `254017634a5f4378526502049cc04911723d4658` |
 
-The pre-existing `bevy_reflect` patch is independent of device recovery, but
-consumers pin it to the same published Rustial revision.
+The former `bevy_reflect` patch (glam `BVec3A`/`BVec4A` reflection without
+serde) is gone: Bevy 0.20.1 builds against glam 0.33 unmodified.
+
+The `scena` renderer backend is the exception to this patch set. `scena` 1.7
+links its own WGPU 29 / glam 0.32 stack, which Rustial does not patch, so that
+backend has neither the HLSL fix nor the device-loss hardening below.
 
 ## Why an application-only handler is insufficient
 
@@ -29,23 +34,19 @@ without checking those paths is not a substitute for the regression test.
 
 ### WGPU
 
-- Require HAL 29.0.4 or newer in this release line. Its upstream Vulkan
-  device-memory-scope fix is necessary for valid storage-atomic shaders;
-  replacement alone does not fix `VUID-RuntimeSpirv-vulkanMemoryModel-06265`.
-- Add fallible `Buffer`/`BufferSlice` mapped-range accessors and a
-  `MapRangeError`; propagate backend failures on native and browser backends.
-- Preserve range/aliasing validation. Failed backend access releases its
-  reserved CPU range; there is no fabricated mapped view or invalid pointer.
-- Report backend failures through the normal error sink. Failed buffer
-  initialization destroys the handle before returning it, rather than exposing
-  usable but uninitialized data or panicking during the CPU copy. The host must
-  stop that device.
-- Propagate download-buffer access failures to the callback.
-- Report surface-discard errors instead of forcing a second panic during
-  cleanup of a failed frame.
+WGPU 30 upstreamed most of the former patch: `get_mapped_range[_mut]` now
+returns `Result<_, MapRangeError>` on every backend, download-buffer and
+surface-discard failures no longer panic, and every 30.x HAL contains the
+Vulkan memory-scope fix (`VUID-RuntimeSpirv-vulkanMemoryModel-06265`). Rustial
+adopts upstream's contract: map failures are returned to the caller, not
+reported to the device error sink. What remains local:
 
-The ordinary infallible public accessors retain their normal API contract.
-Host code that handles device loss must use the fallible operations.
+- `DeviceExt::create_buffer_init` no longer `expect`s the mapped range. On
+  failure it logs, destroys the buffer and returns the destroyed handle, rather
+  than exposing usable but uninitialized data or turning device loss into a
+  second synchronous panic. The host must stop that device.
+- The `naga` dependency is pinned to exactly `=30.0.2` so a newer registry
+  release cannot silently bypass the companion Naga patch.
 
 ### Naga
 
@@ -77,9 +78,12 @@ Host code that handles device loss must use the fallible operations.
   to a cancelled entity.
 - Acquire the clustering readback mutex only after mapped access/unmapping.
 
-The patched Bevy render manifest requires **exactly WGPU 29.0.4 and Naga
-29.0.3**. A newer compatible registry version must not silently bypass either
-companion patch.
+- Bevy 0.20's error wrapper is `WgpuError`; the regression tests construct
+  device-loss errors through `WgpuError::new`.
+
+The patched Bevy render manifest requires **exactly WGPU 30.0.2**, and the
+patched WGPU requires exactly Naga 30.0.2. A newer compatible registry version
+must not silently bypass either companion patch.
 
 ### Egui and outlines
 
@@ -110,13 +114,12 @@ without allocating a redundant CPU pixel fill.
 ## Publishing and consumer rules
 
 Cargo patches are not inherited from dependencies. A consumer must declare
-**all seven** crates.io patches (`bevy_reflect` plus the six above) in its root
-manifest. Pin every Rustial dependency and patch to the **same published
+**all six** crates.io patches above in its root manifest. Pin every Rustial dependency and patch to the **same published
 40-character Git revision**, and commit the resulting lockfile.
 
 Do not publish a lockfile produced by local path overrides. Rustapp's engine-pin
 guard rejects missing, registry-resolved, mixed-revision, and local-path patches.
-The outline dependency is constrained to its patched 0.13.0 release.
+The outline dependency is constrained to its patched 0.14.0 release.
 
 Patch crates are excluded from the release workspace so their unit tests can
 run independently with dev-dependencies. They do not inherit the consumer's
@@ -124,7 +127,7 @@ test profile. From the Rustial root, in a fresh PowerShell session:
 
 ```powershell
 $env:CARGO_PROFILE_TEST_DEBUG = '0'
-cargo test --manifest-path patches\bevy_render\Cargo.toml --target-dir target --config "patch.crates-io.wgpu.path='patches\wgpu'" --config "patch.crates-io.naga.path='patches\naga'" --config "patch.crates-io.bevy_reflect.path='patches\bevy_reflect'" --lib error_handler::tests -j 1
+cargo test --manifest-path patches\bevy_render\Cargo.toml --target-dir target --config "patch.crates-io.wgpu.path='patches\wgpu'" --config "patch.crates-io.naga.path='patches\naga'" --lib error_handler::tests -j 1
 cargo test --manifest-path patches\naga\Cargo.toml --target-dir target --test hlsl_builtin_aliases --features wgsl-in,hlsl-out -j 1
 ```
 
@@ -134,18 +137,17 @@ back to registry packages while the local check is running.
 
 ## Verified integration
 
-The standalone regressions pass: three Bevy error-handler tests and two Naga
-builtin-offset tests. Rustapp's native acceptance passed on an NVIDIA GeForce
-RTX 3050 Ti Laptop GPU using both DX12 (driver `32.0.16.1060`) and Vulkan
-(driver `610.60`), with graphics validation and egui bindless arrays enabled.
-Each run checked 20 healthy images, three device replacements, and the
-fourth-loss stop. All seven rendered feature counts remained unchanged, with
-no renderer errors before fault injection.
+For the Bevy 0.20 / WGPU 30 port, the standalone regressions pass: three Bevy
+error-handler tests and two Naga builtin-offset tests. Rustial's workspace
+builds, lints and tests cleanly against the ported sources.
 
-The consumer's `wasm32-unknown-unknown` check also passed. These checks do not
-certify actual OS standby/swapchain transitions, Metal, browser runtime, or
-independent simulation-compute recovery. Keep the host's manual acceptance
-checklist when rebasing or deploying on another adapter.
+Rustapp's real-device acceptance (20 healthy images, three device
+replacements, fourth-loss stop on DX12 and Vulkan) was last run against the
+Bevy 0.19 / WGPU 29 ports. It must be repeated for this port before a
+consumer release; it does not run in Rustial's CI. These checks never certified
+actual OS standby/swapchain transitions, Metal, browser runtime, or independent
+simulation-compute recovery. Keep the host's manual acceptance checklist when
+rebasing or deploying on another adapter.
 
 ## Rebase/removal checklist
 

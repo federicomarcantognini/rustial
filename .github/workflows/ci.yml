@@ -48,11 +48,12 @@ jobs:
   # -------------------------------------------------------------------
   # Build & test (all crates, all platforms)
   #
-  # NOTE: a single `--workspace --all-features` build is impossible: the
-  # `scena` renderer forces glam's `scalar-math` feature, which is
-  # incompatible with Bevy's SIMD-backed reflect types. Feature unification
-  # would make that global and break `bevy_reflect`. The gate therefore
-  # covers every feature across three renderer-disjoint invocations:
+  # NOTE: the `scena` renderer forces glam's `scalar-math` feature, which is
+  # incompatible with Bevy's SIMD-backed reflect types under feature
+  # unification. Today that only reaches scena's private glam 0.32 (Bevy 0.20
+  # uses glam 0.33), but it breaks `bevy_reflect` again as soon as both share
+  # a glam release. The gate therefore covers every feature across three
+  # renderer-disjoint invocations, independent of that version coincidence:
   #   * renderer-independent core (engine + rustial-geo + wgpu), all features
   #   * the Bevy + wgpu column (facade + examples)
   #   * the scena + wgpu column (facade + examples)
@@ -280,12 +281,12 @@ jobs:
   # MSRV verification
   # -------------------------------------------------------------------
   msrv:
-    name: MSRV (1.95)
+    name: MSRV (1.97.1)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/setup-linux
-      - uses: dtolnay/rust-toolchain@1.95.0
+      - uses: dtolnay/rust-toolchain@1.97.1
       - name: Cache
         uses: actions/cache@v4
         with:
@@ -296,11 +297,11 @@ jobs:
           key: no-debug-msrv-${{ hashFiles('**/Cargo.toml') }}
       # Renderer-disjoint columns (see the Test job note on scena/Bevy glam).
       - name: MSRV check — renderer-independent core (all features)
-        run: cargo +1.95.0 check -p rustial-engine -p rustial-geo -p rustial-renderer-wgpu --all-features
+        run: cargo +1.97.1 check -p rustial-engine -p rustial-geo -p rustial-renderer-wgpu --all-features
       - name: MSRV check — Bevy + wgpu column
-        run: cargo +1.95.0 check -p rustial --no-default-features --features bevy-renderer,wgpu-renderer,geojson,geopackage,shapefile,style-json,disk-cache,terrain-rgb,gltf,obj
+        run: cargo +1.97.1 check -p rustial --no-default-features --features bevy-renderer,wgpu-renderer,geojson,geopackage,shapefile,style-json,disk-cache,terrain-rgb,gltf,obj
       - name: MSRV check — scena + wgpu column
-        run: cargo +1.95.0 check -p rustial --no-default-features --features scena-renderer,wgpu-renderer,geojson,geopackage,shapefile,style-json,disk-cache,terrain-rgb,gltf,obj
+        run: cargo +1.97.1 check -p rustial --no-default-features --features scena-renderer,wgpu-renderer,geojson,geopackage,shapefile,style-json,disk-cache,terrain-rgb,gltf,obj
 
   # -------------------------------------------------------------------
   # Security audit

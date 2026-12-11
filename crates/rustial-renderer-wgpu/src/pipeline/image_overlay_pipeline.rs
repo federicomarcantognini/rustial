@@ -79,7 +79,7 @@ impl ImageOverlayPipeline {
             vertex: wgpu::VertexState {
                 module: &shader,
                 entry_point: Some("vs_main"),
-                buffers: &[ImageOverlayVertex::layout()],
+                buffers: &[Some(ImageOverlayVertex::layout())],
                 compilation_options: wgpu::PipelineCompilationOptions::default(),
             },
             fragment: Some(wgpu::FragmentState {

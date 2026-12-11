@@ -127,7 +127,7 @@ Every place the kept infra names the geometry crate or the version:
 - `RELEASING.md` — the checklist bullets (×~6) and the prose "engine + rustgeo +
   wgpu".
 - `scripts/internal/validate-release-contract.ps1` — the pinned `RELEASING.md`
-  needle (`cargo +1.95.0 check -p rustial-engine -p rustgeo …`) and the CHANGELOG
+  needle (`cargo +1.97.1 check -p rustial-engine -p rustgeo …`) and the CHANGELOG
   dated-heading expectation (now `## [0.1.0] - <date>`).
 - `scripts/internal/validate-style-compatibility-contract.ps1` — the pinned
   `ci.yml` needle (`cargo test -p rustial-engine -p rustgeo …`).
@@ -147,7 +147,7 @@ cargo build  -p rustial-engine -p rustial-geo -p rustial-renderer-wgpu --all-fea
 cargo test   -p rustial-engine -p rustial-geo -p rustial-renderer-wgpu --all-features -j 1 -- --test-threads=1
 cargo clippy -p rustial-engine -p rustial-geo -p rustial-renderer-wgpu --all-features --all-targets -- -D warnings
 cargo doc    -p rustial-engine -p rustial-geo -p rustial-renderer-wgpu --no-deps --all-features
-cargo +1.95.0 check -p rustial-engine -p rustial-geo -p rustial-renderer-wgpu --all-features
+cargo +1.97.1 check -p rustial-engine -p rustial-geo -p rustial-renderer-wgpu --all-features
 ```
 
 **Bevy + wgpu column** (facade + examples):
@@ -174,9 +174,10 @@ cargo clippy -p rustial-examples --no-default-features --features scena-examples
 RUSTIAL_REQUIRE_GPU=1 cargo test -p rustial-renderer-wgpu --test headless_render
 ```
 
-The bevy⊕scena incompatibility that makes a single `--all-features` build
-impossible (scena forces glam `scalar-math`, which breaks Bevy reflect) is
-unchanged by the refactor, so the three-column split remains necessary.
+The bevy⊕scena incompatibility (scena forces glam `scalar-math`, which breaks
+Bevy reflect) is currently dormant: scena still links glam 0.32 while Bevy 0.20
+uses glam 0.33, so `--workspace --all-features` builds. The three-column split
+stays because the conflict returns as soon as both share a glam release.
 
 ## Prerequisites (currently unmet — plan is blocked)
 

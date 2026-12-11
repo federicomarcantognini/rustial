@@ -913,7 +913,7 @@ fn view_matrix(view: &FlatTileView, target_world: DVec3) -> DMat4 {
         up
     };
 
-    DMat4::look_at_rh(eye, target_world, up)
+    glam::dcamera::rh::view::look_at_mat4(eye, target_world, up)
 }
 
 fn perspective_matrix(view: &FlatTileView) -> DMat4 {
@@ -925,7 +925,7 @@ fn perspective_matrix(view: &FlatTileView) -> DMat4 {
         1.0
     };
     let far = view.distance * 10.0 * pitch_far_scale;
-    DMat4::perspective_rh(view.fov_y, aspect, near, far)
+    glam::dcamera::rh::proj::directx::perspective(view.fov_y, aspect, near, far)
 }
 
 fn dedupe_nearby_points(points: Vec<(f64, f64)>, epsilon: f64) -> Vec<(f64, f64)> {
@@ -2434,13 +2434,17 @@ mod tests {
     #[test]
     fn visible_tiles_covering_top_down_returns_uniform_zoom() {
         use crate::frustum::Frustum;
-        use glam::DMat4;
 
         // Top-down camera (no pitch) should give all tiles at the same zoom.
-        let proj = DMat4::perspective_rh(std::f64::consts::FRAC_PI_4, 1.5, 1.0, 500_000.0);
+        let proj = glam::dcamera::rh::proj::directx::perspective(
+            std::f64::consts::FRAC_PI_4,
+            1.5,
+            1.0,
+            500_000.0,
+        );
         let eye = glam::DVec3::new(0.0, 0.0, 50_000.0);
         let target = glam::DVec3::ZERO;
-        let view = DMat4::look_at_rh(eye, target, glam::DVec3::Y);
+        let view = glam::dcamera::rh::view::look_at_mat4(eye, target, glam::DVec3::Y);
         let frustum = Frustum::from_view_projection(&(proj * view));
 
         let world_size = crate::mercator::WebMercator::world_size();
@@ -2475,13 +2479,17 @@ mod tests {
     #[test]
     fn visible_tiles_covering_pitched_produces_variable_zoom() {
         use crate::frustum::Frustum;
-        use glam::DMat4;
 
         // Steeply pitched camera should produce tiles at different zoom levels.
-        let proj = DMat4::perspective_rh(std::f64::consts::FRAC_PI_4, 1.5, 1.0, 500_000.0);
+        let proj = glam::dcamera::rh::proj::directx::perspective(
+            std::f64::consts::FRAC_PI_4,
+            1.5,
+            1.0,
+            500_000.0,
+        );
         let eye = glam::DVec3::new(0.0, -40_000.0, 20_000.0);
         let target = glam::DVec3::ZERO;
-        let view = DMat4::look_at_rh(eye, target, glam::DVec3::Z);
+        let view = glam::dcamera::rh::view::look_at_mat4(eye, target, glam::DVec3::Z);
         let frustum = Frustum::from_view_projection(&(proj * view));
 
         let world_size = crate::mercator::WebMercator::world_size();
@@ -2521,9 +2529,8 @@ mod tests {
     #[test]
     fn visible_tiles_covering_respects_max_tiles() {
         use crate::frustum::Frustum;
-        use glam::DMat4;
 
-        let vp = DMat4::orthographic_rh(
+        let vp = glam::dcamera::rh::proj::directx::orthographic(
             -500_000.0, 500_000.0, -500_000.0, 500_000.0, -500_000.0, 500_000.0,
         );
         let frustum = Frustum::from_view_projection(&vp);
@@ -2556,11 +2563,15 @@ mod tests {
     #[test]
     fn visible_tiles_covering_no_duplicates() {
         use crate::frustum::Frustum;
-        use glam::DMat4;
 
-        let proj = DMat4::perspective_rh(std::f64::consts::FRAC_PI_4, 1.5, 1.0, 500_000.0);
+        let proj = glam::dcamera::rh::proj::directx::perspective(
+            std::f64::consts::FRAC_PI_4,
+            1.5,
+            1.0,
+            500_000.0,
+        );
         let eye = glam::DVec3::new(0.0, 0.0, 50_000.0);
-        let view = DMat4::look_at_rh(eye, glam::DVec3::ZERO, glam::DVec3::Y);
+        let view = glam::dcamera::rh::view::look_at_mat4(eye, glam::DVec3::ZERO, glam::DVec3::Y);
         let frustum = Frustum::from_view_projection(&(proj * view));
 
         let cam = CoveringCamera {
@@ -2716,12 +2727,16 @@ mod tests {
     #[test]
     fn visible_tiles_covering_variable_zoom_disabled_gives_uniform_zoom() {
         use crate::frustum::Frustum;
-        use glam::DMat4;
 
-        let proj = DMat4::perspective_rh(std::f64::consts::FRAC_PI_4, 1.5, 1.0, 500_000.0);
+        let proj = glam::dcamera::rh::proj::directx::perspective(
+            std::f64::consts::FRAC_PI_4,
+            1.5,
+            1.0,
+            500_000.0,
+        );
         let eye = glam::DVec3::new(0.0, -40_000.0, 20_000.0);
         let target = glam::DVec3::ZERO;
-        let view = DMat4::look_at_rh(eye, target, glam::DVec3::Z);
+        let view = glam::dcamera::rh::view::look_at_mat4(eye, target, glam::DVec3::Z);
         let frustum = Frustum::from_view_projection(&(proj * view));
 
         let world_size = crate::mercator::WebMercator::world_size();

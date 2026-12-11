@@ -14,11 +14,11 @@ pub struct VectorGenericMaterial {}
 
 impl Material for VectorGenericMaterial {
     fn vertex_shader() -> ShaderRef {
-        "embedded://rustial_renderer_bevy/shaders/vector_generic.wgsl".into()
+        "embedded://rustial_renderer_bevy/shaders/vector_generic.wesl".into()
     }
 
     fn fragment_shader() -> ShaderRef {
-        "embedded://rustial_renderer_bevy/shaders/vector_generic.wgsl".into()
+        "embedded://rustial_renderer_bevy/shaders/vector_generic.wesl".into()
     }
 
     fn alpha_mode(&self) -> AlphaMode {

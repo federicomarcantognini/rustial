@@ -36,7 +36,7 @@
 //! draped fill/line batches onto [`DRAPE_RENDER_LAYER`] with
 //! [`DrapeMaterial`](crate::materials::DrapeMaterial). Terrain
 //! [`TileFogMaterial`](crate::tile_fog_material::TileFogMaterial)
-//! samples the atlas and composites it in `tile_fog.wgsl`.
+//! samples the atlas and composites it in `tile_fog.wesl`.
 
 use bevy::camera::visibility::RenderLayers;
 use bevy::camera::{ImageRenderTarget, RenderTarget, ScalingMode};
@@ -156,7 +156,7 @@ pub fn init_drape_atlas(
 /// Runs in [`PainterSet::DrapeLayers`].
 /// Push the current drape atlas into every [`TileFogMaterial`].
 ///
-/// Terrain / tile materials sample this atlas in `tile_fog.wgsl` and
+/// Terrain / tile materials sample this atlas in `tile_fog.wesl` and
 /// alpha-composite draped vectors over raster imagery.
 pub fn sync_drape_materials(
     atlas: Res<DrapeAtlas>,

@@ -287,7 +287,9 @@ mod tests {
 
     #[test]
     fn ortho_frustum_culls_outside() {
-        let vp = DMat4::orthographic_rh(-100.0, 100.0, -100.0, 100.0, -100.0, 100.0);
+        let vp = glam::dcamera::rh::proj::directx::orthographic(
+            -100.0, 100.0, -100.0, 100.0, -100.0, 100.0,
+        );
         let frustum = Frustum::from_view_projection(&vp);
 
         let inside = WorldBounds::new(
@@ -306,8 +308,13 @@ mod tests {
 
     #[test]
     fn extracted_normals_are_unit_length() {
-        let proj = DMat4::perspective_rh(std::f64::consts::FRAC_PI_4, 1.0, 0.1, 1000.0);
-        let view = DMat4::look_at_rh(
+        let proj = glam::dcamera::rh::proj::directx::perspective(
+            std::f64::consts::FRAC_PI_4,
+            1.0,
+            0.1,
+            1000.0,
+        );
+        let view = glam::dcamera::rh::view::look_at_mat4(
             glam::DVec3::new(0.0, 0.0, 10.0),
             glam::DVec3::ZERO,
             glam::DVec3::Y,
@@ -342,7 +349,9 @@ mod tests {
 
     #[test]
     fn plane_index_constants() {
-        let vp = DMat4::orthographic_rh(-100.0, 100.0, -100.0, 100.0, -100.0, 100.0);
+        let vp = glam::dcamera::rh::proj::directx::orthographic(
+            -100.0, 100.0, -100.0, 100.0, -100.0, 100.0,
+        );
         let frustum = Frustum::from_view_projection(&vp);
         let planes = frustum.planes();
         // Left plane normal should have positive X component (points right/inward).
@@ -355,8 +364,13 @@ mod tests {
 
     #[test]
     fn perspective_frustum() {
-        let proj = DMat4::perspective_rh(std::f64::consts::FRAC_PI_4, 1.0, 0.1, 1000.0);
-        let view = DMat4::look_at_rh(
+        let proj = glam::dcamera::rh::proj::directx::perspective(
+            std::f64::consts::FRAC_PI_4,
+            1.0,
+            0.1,
+            1000.0,
+        );
+        let view = glam::dcamera::rh::view::look_at_mat4(
             glam::DVec3::new(0.0, 0.0, 10.0),
             glam::DVec3::ZERO,
             glam::DVec3::Y,
@@ -380,10 +394,15 @@ mod tests {
 
     #[test]
     fn pitched_camera_frustum() {
-        let proj = DMat4::perspective_rh(std::f64::consts::FRAC_PI_4, 1.5, 1.0, 5000.0);
+        let proj = glam::dcamera::rh::proj::directx::perspective(
+            std::f64::consts::FRAC_PI_4,
+            1.5,
+            1.0,
+            5000.0,
+        );
         let eye = glam::DVec3::new(0.0, -500.0, 500.0);
         let target = glam::DVec3::ZERO;
-        let view = DMat4::look_at_rh(eye, target, glam::DVec3::Z);
+        let view = glam::dcamera::rh::view::look_at_mat4(eye, target, glam::DVec3::Z);
         let vp = proj * view;
         let frustum = Frustum::from_view_projection(&vp);
 
@@ -410,8 +429,13 @@ mod tests {
 
     #[test]
     fn contains_point_inside() {
-        let proj = DMat4::perspective_rh(std::f64::consts::FRAC_PI_4, 1.0, 0.1, 1000.0);
-        let view = DMat4::look_at_rh(
+        let proj = glam::dcamera::rh::proj::directx::perspective(
+            std::f64::consts::FRAC_PI_4,
+            1.0,
+            0.1,
+            1000.0,
+        );
+        let view = glam::dcamera::rh::view::look_at_mat4(
             glam::DVec3::new(0.0, 0.0, 10.0),
             glam::DVec3::ZERO,
             glam::DVec3::Y,
@@ -423,8 +447,13 @@ mod tests {
 
     #[test]
     fn contains_point_outside() {
-        let proj = DMat4::perspective_rh(std::f64::consts::FRAC_PI_4, 1.0, 0.1, 1000.0);
-        let view = DMat4::look_at_rh(
+        let proj = glam::dcamera::rh::proj::directx::perspective(
+            std::f64::consts::FRAC_PI_4,
+            1.0,
+            0.1,
+            1000.0,
+        );
+        let view = glam::dcamera::rh::view::look_at_mat4(
             glam::DVec3::new(0.0, 0.0, 10.0),
             glam::DVec3::ZERO,
             glam::DVec3::Y,
@@ -439,8 +468,13 @@ mod tests {
 
     #[test]
     fn intersects_sphere_inside() {
-        let proj = DMat4::perspective_rh(std::f64::consts::FRAC_PI_4, 1.0, 0.1, 1000.0);
-        let view = DMat4::look_at_rh(
+        let proj = glam::dcamera::rh::proj::directx::perspective(
+            std::f64::consts::FRAC_PI_4,
+            1.0,
+            0.1,
+            1000.0,
+        );
+        let view = glam::dcamera::rh::view::look_at_mat4(
             glam::DVec3::new(0.0, 0.0, 10.0),
             glam::DVec3::ZERO,
             glam::DVec3::Y,
@@ -452,7 +486,9 @@ mod tests {
 
     #[test]
     fn intersects_sphere_partially_outside() {
-        let vp = DMat4::orthographic_rh(-100.0, 100.0, -100.0, 100.0, -100.0, 100.0);
+        let vp = glam::dcamera::rh::proj::directx::orthographic(
+            -100.0, 100.0, -100.0, 100.0, -100.0, 100.0,
+        );
         let frustum = Frustum::from_view_projection(&vp);
 
         // Centre 5m outside the right plane, but 10m radius reaches in.
@@ -463,8 +499,13 @@ mod tests {
 
     #[test]
     fn intersects_sphere_zero_radius_degrades_to_point() {
-        let proj = DMat4::perspective_rh(std::f64::consts::FRAC_PI_4, 1.0, 0.1, 1000.0);
-        let view = DMat4::look_at_rh(
+        let proj = glam::dcamera::rh::proj::directx::perspective(
+            std::f64::consts::FRAC_PI_4,
+            1.0,
+            0.1,
+            1000.0,
+        );
+        let view = glam::dcamera::rh::view::look_at_mat4(
             glam::DVec3::new(0.0, 0.0, 10.0),
             glam::DVec3::ZERO,
             glam::DVec3::Y,

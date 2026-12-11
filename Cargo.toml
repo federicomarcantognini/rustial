@@ -2,7 +2,6 @@
 resolver = "2"
 default-members = ["crates/rustial-examples"]
 exclude = [
-    "patches/bevy_reflect",
     "patches/wgpu",
     "patches/naga",
     "patches/bevy_render",
@@ -24,7 +23,7 @@ members = [
 [workspace.package]
 version = "0.2.0"
 edition = "2021"
-rust-version = "1.95"
+rust-version = "1.97.1"
 license = "MIT"
 repository = "https://github.com/federicomarcantognini/rustial"
 keywords = ["map", "geospatial", "wgpu", "bevy", "rendering"]
@@ -40,17 +39,20 @@ rustial-renderer-scena = { path = "crates/rustial-renderer-scena", version = "0.
 rustial = { path = "crates/rustial", version = "0.2.0" }
 
 # Math and linear algebra
-glam = { version = "0.32", features = ["serde"] }
+glam = { version = "0.33", features = ["serde"] }
 
 # Rendering
-wgpu = "=29.0.4"
+wgpu = "=30.0.2"
 bytemuck = { version = "1", features = ["derive"] }
-scena = "1.7"
+# scena >= 1.8 enables gltf's `allow_empty_texture`, which changes
+# `gltf::Texture::source` to `Option` for every crate in the graph and breaks
+# `bevy_gltf` 0.20 when the Bevy and scena renderers are built together.
+scena = "~1.7"
 
 # Keep Bevy's 2D/UI/audio/3D capabilities, using its native Zstd decoder.
-# The 0.19 `3d`/`3d_api` bundles force the unpatched ruzstd dependency, so
+# The 0.20 `3d`/`3d_api` bundles force the unpatched ruzstd dependency, so
 # select the equivalent 3D capabilities explicitly instead.
-bevy = { version = "0.19", default-features = false, features = [
+bevy = { version = "0.20", default-features = false, features = [
     "2d",
     "ui",
     "audio",
@@ -97,7 +99,6 @@ lto = "thin"
 codegen-units = 1
 
 [patch.crates-io]
-bevy_reflect = { path = "patches/bevy_reflect" }
 wgpu = { path = "patches/wgpu" }
 naga = { path = "patches/naga" }
 bevy_render = { path = "patches/bevy_render" }

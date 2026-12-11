@@ -32,11 +32,11 @@ pub struct VectorHeatmapMaterial {
 
 impl Material for VectorHeatmapMaterial {
     fn vertex_shader() -> ShaderRef {
-        "embedded://rustial_renderer_bevy/shaders/vector_heatmap.wgsl".into()
+        "embedded://rustial_renderer_bevy/shaders/vector_heatmap.wesl".into()
     }
 
     fn fragment_shader() -> ShaderRef {
-        "embedded://rustial_renderer_bevy/shaders/vector_heatmap.wgsl".into()
+        "embedded://rustial_renderer_bevy/shaders/vector_heatmap.wesl".into()
     }
 
     fn alpha_mode(&self) -> AlphaMode {

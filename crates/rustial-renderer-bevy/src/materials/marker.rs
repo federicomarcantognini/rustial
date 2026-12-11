@@ -75,11 +75,11 @@ impl From<&MapMarkerMaterial> for MarkerMaterialKey {
 
 impl Material for MapMarkerMaterial {
     fn vertex_shader() -> ShaderRef {
-        "embedded://rustial_renderer_bevy/shaders/map_marker.wgsl".into()
+        "embedded://rustial_renderer_bevy/shaders/map_marker.wesl".into()
     }
 
     fn fragment_shader() -> ShaderRef {
-        "embedded://rustial_renderer_bevy/shaders/map_marker.wgsl".into()
+        "embedded://rustial_renderer_bevy/shaders/map_marker.wesl".into()
     }
 
     fn alpha_mode(&self) -> AlphaMode {

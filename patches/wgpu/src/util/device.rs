@@ -67,7 +67,7 @@ impl DeviceExt for crate::Device {
 
             let buffer = self.create_buffer(&wgt_descriptor);
 
-            match buffer.try_get_mapped_range_mut(..) {
+            match buffer.get_mapped_range_mut(..) {
                 Ok(mut view) => view
                     .slice(..unpadded_size as usize)
                     .copy_from_slice(descriptor.contents),
