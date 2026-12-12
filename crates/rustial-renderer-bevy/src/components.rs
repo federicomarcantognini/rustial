@@ -15,6 +15,7 @@
 //! TileEntity       sync_tiles                       Update
 //! TerrainEntity    sync_terrain                     Update
 //! VectorEntity     sync_vectors                     Update
+//! SymbolTextEntity sync_symbol_text                 Update
 //! ModelEntity      sync_models                      Update
 //! MapEntity +      sync_geo_entities                Update
 //!   GeoTransform     (user-spawned, system repositions)
@@ -301,6 +302,18 @@ pub struct VectorEntity {
     pub render_mode: VectorRenderMode,
     /// Whether this entity lives on the drape render layer.
     pub draped: bool,
+}
+
+/// Marker component for the placed-symbol text label entity.
+///
+/// [`sync_symbol_text`](crate::systems::symbol_sync::sync_symbol_text)
+/// draws every placed text label in one batched glyph mesh and uses
+/// `spawn_origin` for camera-relative repositioning (same formula as
+/// [`VectorEntity`]).
+#[derive(Component)]
+pub struct SymbolTextEntity {
+    /// Camera world-space origin at the time the mesh was built.
+    pub spawn_origin: DVec3,
 }
 
 /// Marker component for image overlay entities.

@@ -7,6 +7,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- Bevy renderer draws the engine's placed text labels: a new
+  `VectorSymbolTextMaterial` samples an R8 SDF `GlyphAtlas` texture with the
+  same fill/halo composite as WGPU's `symbol.wgsl`. Glyphs come from the
+  replaceable `SymbolGlyphProvider` resource (default
+  `ProceduralGlyphProvider`). Labels are drawn by one `SymbolTextEntity` mesh,
+  which is rebuilt only when the label content or glyph set changes.
+
+### Fixed
+- Bevy line shader (`vector_line.wesl`) now applies the layer's dash/gap
+  lengths and the cap/join and edge anti-aliasing. Previously every
+  non-draped line rendered solid. Line meshes carry a new
+  `ATTRIBUTE_LINE_DATA` vertex attribute (normal, distance, cap/join flag).
+
+### Removed
+- **BREAKING:** the tile-pipeline debug regression harness: the engine
+  `regression` module and its `TilePipeline{Regression,Certification}*`
+  re-exports, `rustial_renderer_bevy::debug_regression` (and its
+  `rustial::bevy` re-export), and the `bevy_debug_regression_check` example.
+  They graded a git-ignored `docs/debug/` capture, so their tests only ever
+  ran against hard-coded fallback rows. The debug HUD can still write CSV
+  captures.
+- Stale `docs/reconciliation-plan.md`, the copied upstream `docs/scena/`
+  guides, and the committed SQLite `-shm`/`-wal` sidecars of
+  `assets/Network.gpkg` (its WAL was empty; sidecars are now ignored).
+
 ## [0.3.0] - 2026-12-12
 
 ### Changed

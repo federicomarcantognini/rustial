@@ -41,6 +41,7 @@ use crate::systems::point_cloud_sync::{
     sync_point_clouds, CachedPointCloudAssets, PointCloudSyncState,
 };
 use crate::systems::sky_sync;
+use crate::systems::symbol_sync::{sync_symbol_text, SymbolGlyphProvider, SymbolSyncState};
 use crate::systems::terrain_sync;
 use crate::systems::terrain_sync::{
     sync_terrain, SharedTerrainGridMeshes, UploadedTerrainHeightTextures,
@@ -99,6 +100,7 @@ pub(crate) fn register(app: &mut App) {
             crate::materials::VectorFillExtrusionMaterial,
         >::default());
         app.add_plugins(MaterialPlugin::<crate::materials::VectorSymbolMaterial>::default());
+        app.add_plugins(MaterialPlugin::<crate::materials::VectorSymbolTextMaterial>::default());
         app.add_plugins(MaterialPlugin::<crate::materials::MapMarkerMaterial>::default());
         app.add_plugins(MaterialPlugin::<crate::materials::DrapeMaterial>::default());
 
@@ -151,6 +153,7 @@ pub(crate) fn register(app: &mut App) {
         app.init_resource::<Assets<crate::materials::VectorHeatmapMaterial>>();
         app.init_resource::<Assets<crate::materials::VectorFillExtrusionMaterial>>();
         app.init_resource::<Assets<crate::materials::VectorSymbolMaterial>>();
+        app.init_resource::<Assets<crate::materials::VectorSymbolTextMaterial>>();
         app.init_resource::<Assets<crate::materials::MapMarkerMaterial>>();
         app.init_resource::<Assets<crate::materials::DrapeMaterial>>();
     }
@@ -228,6 +231,8 @@ pub(crate) fn register(app: &mut App) {
         .init_resource::<HaloSyncState>()
         .init_resource::<FogDirtyState>()
         .init_resource::<VectorSyncState>()
+        .init_resource::<SymbolSyncState>()
+        .init_resource::<SymbolGlyphProvider>()
         .init_resource::<ImageOverlaySyncState>()
         .init_resource::<GridExtrusionSyncState>()
         .init_resource::<GridScalarSyncState>()
@@ -342,7 +347,7 @@ pub(crate) fn register(app: &mut App) {
                     .before(end_update_stage_timing),
             ),
         )
-        // EXCLUSIVE marker — `&mut World` access forces the
+        // EXCLUSIVE marker â€” `&mut World` access forces the
         // multithreaded executor to apply ALL pending deferred
         // commands before this system runs.  The delta
         // `after_opaque_pre_flush -> after_opaque` therefore measures
@@ -370,6 +375,7 @@ pub(crate) fn register(app: &mut App) {
         .add_systems(Update, sync_placeholders.in_set(PainterSet::OpaqueScene))
         .add_systems(Update, sync_terrain.in_set(PainterSet::OpaqueScene))
         .add_systems(Update, sync_vectors.in_set(PainterSet::OpaqueScene))
+        .add_systems(Update, sync_symbol_text.in_set(PainterSet::OpaqueScene))
         .add_systems(Update, sync_grid_extrusions.in_set(PainterSet::OpaqueScene))
         .add_systems(Update, sync_grid_scalars.in_set(PainterSet::OpaqueScene))
         .add_systems(Update, sync_columns.in_set(PainterSet::OpaqueScene))

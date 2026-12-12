@@ -50,12 +50,6 @@ required-features = ["bevy-examples"]
 test = false
 
 [[bin]]
-name = "bevy_debug_regression_check"
-path = "src/bin/bevy_debug_regression_check.rs"
-required-features = ["bevy-examples"]
-test = false
-
-[[bin]]
 name = "bevy_flyto"
 path = "src/bin/bevy_flyto.rs"
 required-features = ["bevy-examples"]

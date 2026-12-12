@@ -221,12 +221,11 @@ pub mod map {
 #[cfg(feature = "bevy-renderer")]
 pub mod bevy {
     pub use rustial_renderer_bevy::{
-        backends_from_env, components, debug_regression, default_plugins, geo_to_vec3, overlays,
-        painter, schedule, DebugConfig, GeoAltitudeMode, GeoTransform, HillshadeEntity, MapCamera,
-        MapEntity, MapInputEnabled, MapStateResource, PainterSet, PerformanceTraceState,
-        PlaceholderEntity, RustialBevyConfig, RustialBevyPlugin, RustialSet,
-        SharedHttpClientResource, TerrainEntity, TerrainInteractionBuffersResource, TileEntity,
-        TileFetchConfig,
+        backends_from_env, components, default_plugins, geo_to_vec3, overlays, painter, schedule,
+        DebugConfig, GeoAltitudeMode, GeoTransform, HillshadeEntity, MapCamera, MapEntity,
+        MapInputEnabled, MapStateResource, PainterSet, PerformanceTraceState, PlaceholderEntity,
+        RustialBevyConfig, RustialBevyPlugin, RustialSet, SharedHttpClientResource, TerrainEntity,
+        TerrainInteractionBuffersResource, TileEntity, TileFetchConfig,
     };
 
     /// Re-export of the Bevy renderer prelude.

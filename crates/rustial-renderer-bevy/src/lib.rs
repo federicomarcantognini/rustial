@@ -11,8 +11,8 @@
 //! |------|------|
 //! | [`RustialBevyPlugin`] | Installs engine tick + ECS sync |
 //! | [`RustialBevyConfig`] | Initial camera / terrain / debug |
-//! | [`MapStateResource`] | Map handle (`Deref` → [`MapState`](rustial_engine::MapState)) |
-//! | [`RustialSet`] | Schedule hooks (`Host` → `Engine` → `PostEngine`, `AfterUpload`) |
+//! | [`MapStateResource`] | Map handle (`Deref` â†’ [`MapState`](rustial_engine::MapState)) |
+//! | [`RustialSet`] | Schedule hooks (`Host` â†’ `Engine` â†’ `PostEngine`, `AfterUpload`) |
 //! | [`components::MapEntity`] + [`components::GeoTransform`] | Place Bevy entities on the map |
 //! | [`PainterSet`](painter::PainterSet) | Pass ordering within Update/PostUpdate |
 //!
@@ -41,7 +41,6 @@
 /// ECS marker components and host geo-placement types.
 pub mod components;
 /// Debug / regression helpers (examples and CI only).
-pub mod debug_regression;
 /// GPU-instanced overlay helpers (bars, etc.).
 pub mod overlays;
 /// Ordered painter / pass sets shared with host schedules.
@@ -59,18 +58,19 @@ pub(crate) mod systems;
 pub(crate) mod tile_fog_material;
 
 // ---------------------------------------------------------------------------
-// Top-level re-exports — curated host surface
+// Top-level re-exports â€” curated host surface
 // ---------------------------------------------------------------------------
 
 pub use components::{
     GeoAltitudeMode, GeoTransform, HillshadeEntity, MapCamera, MapEntity, PlaceholderEntity,
-    TerrainEntity, TileEntity,
+    SymbolTextEntity, TerrainEntity, TileEntity,
 };
 pub use painter::{PainterSet, TerrainInteractionBuffersResource};
 pub use plugin::{DebugConfig, MapStateResource, RustialBevyConfig, RustialBevyPlugin};
 pub use schedule::RustialSet;
 pub use systems::map_input::MapInputEnabled;
 pub use systems::performance::PerformanceTraceState;
+pub use systems::symbol_sync::SymbolGlyphProvider;
 
 #[cfg(feature = "http-tiles")]
 pub use systems::tile_fetch::{SharedHttpClientResource, TileFetchConfig};

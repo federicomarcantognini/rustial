@@ -364,6 +364,151 @@ fn plugin_sync_vectors_with_data() {
 }
 
 #[test]
+fn dashed_line_layer_carries_line_data_and_dash_uniforms() {
+    use crate::materials::line::ATTRIBUTE_LINE_DATA;
+    use crate::materials::VectorLineMaterial;
+    use rustial_engine::LineString;
+
+    let mut app = test_app();
+    {
+        let mut state = app.world_mut().resource_mut::<MapStateResource>();
+        let mut style = VectorStyle::line([1.0, 0.0, 0.0, 1.0], 4.0);
+        style.dash_array = Some(vec![10.0, 5.0]);
+        state.0.push_layer(Box::new(VectorLayer::new(
+            "dashed",
+            FeatureCollection {
+                features: vec![Feature {
+                    geometry: Geometry::LineString(LineString {
+                        coords: vec![
+                            GeoCoord::from_lat_lon(0.0, 0.0),
+                            GeoCoord::from_lat_lon(0.0, 0.01),
+                        ],
+                    }),
+                    properties: Default::default(),
+                }],
+            },
+            style,
+        )));
+    }
+
+    app.update();
+
+    let world = app.world_mut();
+    let lines: Vec<_> = world
+        .query::<(&Mesh3d, &MeshMaterial3d<VectorLineMaterial>)>()
+        .iter(world)
+        .map(|(mesh, material)| (mesh.0.clone(), material.0.clone()))
+        .collect();
+    assert_eq!(lines.len(), 1, "expected one line batch");
+    let (mesh, material) = &lines[0];
+
+    let mesh = world.resource::<Assets<Mesh>>().get(mesh).expect("mesh");
+    let Some(VertexAttributeValues::Float32x4(line_data)) = mesh.attribute(ATTRIBUTE_LINE_DATA)
+    else {
+        panic!("line mesh must carry ATTRIBUTE_LINE_DATA");
+    };
+    assert!(
+        line_data.iter().any(|data| data[2] > 0.0),
+        "line distance must accumulate along the line",
+    );
+
+    let params = world
+        .resource::<Assets<VectorLineMaterial>>()
+        .get(material)
+        .expect("line material")
+        .uniforms
+        .params;
+    assert_eq!((params.x, params.y), (10.0, 5.0));
+}
+
+#[test]
+fn placed_text_labels_spawn_sdf_text_entity() {
+    use crate::components::SymbolTextEntity;
+    use crate::materials::symbol::{ATTRIBUTE_SYMBOL_HALO_COLOR, ATTRIBUTE_SYMBOL_PARAMS};
+    use crate::materials::VectorSymbolTextMaterial;
+    use crate::SymbolGlyphProvider;
+    use rustial_engine::symbols::ProceduralGlyphProvider;
+    use rustial_engine::PropertyValue;
+
+    let mut app = test_app();
+    let target = GeoCoord::from_lat_lon(10.0, 20.0);
+    {
+        let mut state = app.world_mut().resource_mut::<MapStateResource>();
+        state.0.set_viewport(800, 600);
+        state.0.set_camera_target(target);
+        state.0.set_camera_distance(10_000.0);
+        let mut style = VectorStyle::symbol([0.0, 0.0, 0.0, 1.0], [1.0, 1.0, 1.0, 1.0], 16.0);
+        style.symbol_text_field = Some("name".to_owned());
+        let mut properties = std::collections::HashMap::new();
+        properties.insert("name".to_owned(), PropertyValue::String("Hello".to_owned()));
+        state.0.push_layer(Box::new(VectorLayer::new(
+            "labels",
+            FeatureCollection {
+                features: vec![Feature {
+                    geometry: Geometry::Point(Point { coord: target }),
+                    properties,
+                }],
+            },
+            style,
+        )));
+    }
+
+    app.update();
+    app.update();
+
+    let label_entities = |app: &mut App| {
+        let world = app.world_mut();
+        world
+            .query_filtered::<(Entity, &Mesh3d, &MeshMaterial3d<VectorSymbolTextMaterial>), With<SymbolTextEntity>>()
+            .iter(world)
+            .map(|(entity, mesh, material)| (entity, mesh.0.clone(), material.0.clone()))
+            .collect::<Vec<_>>()
+    };
+    let labels = label_entities(&mut app);
+    assert_eq!(labels.len(), 1, "expected one text label entity");
+    let (first_entity, mesh, material) = labels[0].clone();
+
+    let world = app.world();
+    let mesh = world.resource::<Assets<Mesh>>().get(&mesh).expect("mesh");
+    assert!(mesh.attribute(ATTRIBUTE_SYMBOL_HALO_COLOR).is_some());
+    assert!(mesh.attribute(ATTRIBUTE_SYMBOL_PARAMS).is_some());
+    assert!(mesh.attribute(Mesh::ATTRIBUTE_UV_0).is_some());
+    let atlas = &world
+        .resource::<Assets<VectorSymbolTextMaterial>>()
+        .get(&material)
+        .expect("text material")
+        .atlas;
+    let image = world.resource::<Assets<Image>>().get(atlas).expect("atlas");
+    assert_eq!(
+        image.texture_descriptor.format,
+        bevy::render::render_resource::TextureFormat::R8Unorm,
+    );
+
+    // Swapping the glyph provider rebuilds the atlas and label mesh.
+    app.insert_resource(SymbolGlyphProvider(std::sync::Arc::new(
+        ProceduralGlyphProvider::new(),
+    )));
+    app.update();
+    let labels = label_entities(&mut app);
+    assert_eq!(labels.len(), 1);
+    assert_ne!(labels[0].0, first_entity, "provider change must rebuild");
+    assert_ne!(
+        labels[0].2, material,
+        "provider change must rebuild the atlas"
+    );
+
+    // Removing the label layer despawns the label entity.
+    {
+        let mut state = app.world_mut().resource_mut::<MapStateResource>();
+        let idx = state.layers().index_of("labels").expect("labels layer");
+        let _ = state.layers_mut().remove(idx);
+    }
+    app.update();
+    app.update();
+    assert!(label_entities(&mut app).is_empty());
+}
+
+#[test]
 fn plugin_sync_models_with_data() {
     let mut app = test_app();
 

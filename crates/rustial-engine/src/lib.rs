@@ -143,7 +143,6 @@ pub mod mvt;
 pub mod picking;
 mod pooled_tile_source;
 pub mod query;
-pub mod regression;
 pub mod robustness;
 #[cfg(feature = "shapefile")]
 pub mod shapefile_parser;
@@ -354,13 +353,6 @@ pub use loading_placeholder::{LoadingPlaceholder, PlaceholderGenerator, Placehol
 pub use map_state::{
     EngineUpdateBreakdownMs, FitBoundsMode, FitBoundsOptions, FitBoundsPadding, FrameBudgetConfig,
     FrameBudgetDiagnostics, FrameOutput, MapState, OriginShifted, TilePipelineDiagnostics,
-};
-pub use regression::{
-    TilePipelineCertificationProfile, TilePipelineCertificationReport,
-    TilePipelineCertificationViolation, TilePipelineRegressionEvaluation,
-    TilePipelineRegressionParseError, TilePipelineRegressionSample, TilePipelineRegressionSummary,
-    TilePipelineRegressionThresholds, TilePipelineRegressionViolation,
-    TILE_PIPELINE_REGRESSION_CSV_HEADER,
 };
 
 // ---------------------------------------------------------------------------

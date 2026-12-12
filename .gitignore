@@ -16,6 +16,10 @@ Thumbs.db
 # Build artifacts
 *.pdb
 
+# SQLite/GeoPackage transient sidecars
+*.gpkg-shm
+*.gpkg-wal
+
 # Vendored upstream reference checkouts (mapbox-gl-js, deck-gl, maplibre-gl-js).
 # ~373 MB of third-party source kept locally for reference only; matches the
 # `resources/` rule in the rustsim workspace.

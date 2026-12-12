@@ -1104,6 +1104,83 @@ fn vector_fill_extrusion_cross_renderer_parity() {
     });
 }
 
+/// Assert the Bevy renderer visibly draws a feature: `with` must differ
+/// from the `without` baseline (guards against silently-failing shaders).
+fn assert_bevy_feature_drawn(
+    label: &str,
+    with: impl Fn() -> (MapState, Vec<VisibleTile>),
+    without: impl Fn() -> (MapState, Vec<VisibleTile>),
+) {
+    let (Some(with_pixels), Some(without_pixels)) =
+        (render_bevy(with().0), render_bevy(without().0))
+    else {
+        eprintln!("Skipping {label} Bevy feature check: headless render failed");
+        return;
+    };
+    let diff_frac = differing_pixel_fraction(&with_pixels, &without_pixels, 10);
+    eprintln!("[{label}] Bevy feature diff_frac={:.2}%", diff_frac * 100.0);
+    assert!(
+        diff_frac > 0.0005,
+        "{label}: Bevy output unchanged by the feature ({:.3}%)",
+        diff_frac * 100.0
+    );
+}
+
+fn dashed_line_scene(dashed: bool) -> (MapState, Vec<VisibleTile>) {
+    let mut style = VectorStyle::line([0.0, 0.0, 1.0, 1.0], 8.0);
+    if dashed {
+        style.dash_array = Some(vec![40.0, 40.0]);
+    }
+    let layer = VectorLayer::new("parity-dashed-line", line_features(), style);
+    vector_scene(layer, false)
+}
+
+#[test]
+fn vector_dashed_line_cross_renderer_parity() {
+    run_vector_parity("dashed_line", || dashed_line_scene(true));
+    assert_bevy_feature_drawn(
+        "dashed_line",
+        || dashed_line_scene(true),
+        || dashed_line_scene(false),
+    );
+}
+
+fn text_label_scene(with_text: bool) -> (MapState, Vec<VisibleTile>) {
+    let mut style = VectorStyle::symbol([0.0, 0.0, 0.0, 1.0], [0.0, 0.0, 0.0, 0.0], 24.0);
+    style.symbol_text_field = Some("name".to_owned());
+    let mut features = FeatureCollection {
+        features: Vec::new(),
+    };
+    if with_text {
+        let mut properties = HashMap::new();
+        properties.insert(
+            "name".to_owned(),
+            rustial_engine::PropertyValue::String("RUSTIAL".to_owned()),
+        );
+        features.features.push(Feature {
+            geometry: Geometry::Point(EnginePoint {
+                coord: vec_gc(0.0, 0.0),
+            }),
+            properties,
+        });
+    }
+    let layer = VectorLayer::new("parity-text", features, style);
+    let (mut state, tiles) = vector_scene(layer, false);
+    // Symbol placement settles over successive frames.
+    state.update();
+    (state, tiles)
+}
+
+#[test]
+fn vector_symbol_text_cross_renderer_parity() {
+    run_vector_parity("symbol_text", || text_label_scene(true));
+    assert_bevy_feature_drawn(
+        "symbol_text",
+        || text_label_scene(true),
+        || text_label_scene(false),
+    );
+}
+
 #[test]
 fn vector_symbol_cross_renderer_parity() {
     run_vector_parity("symbol", || {

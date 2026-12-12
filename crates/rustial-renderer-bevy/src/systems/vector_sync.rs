@@ -76,10 +76,14 @@
 use crate::components::VectorEntity;
 use crate::drape::DRAPE_RENDER_LAYER;
 use crate::materials::{
-    circle::CircleUniforms, fill::FillUniforms, fill_extrusion::FillExtrusionUniforms,
-    heatmap::HeatmapUniforms, line::LineUniforms, symbol::SymbolUniforms, DrapeMaterial,
-    VectorCircleMaterial, VectorFillExtrusionMaterial, VectorFillMaterial, VectorGenericMaterial,
-    VectorHeatmapMaterial, VectorLineMaterial, VectorSymbolMaterial,
+    circle::CircleUniforms,
+    fill::FillUniforms,
+    fill_extrusion::FillExtrusionUniforms,
+    heatmap::HeatmapUniforms,
+    line::{LineUniforms, ATTRIBUTE_LINE_DATA},
+    symbol::SymbolUniforms,
+    DrapeMaterial, VectorCircleMaterial, VectorFillExtrusionMaterial, VectorFillMaterial,
+    VectorGenericMaterial, VectorHeatmapMaterial, VectorLineMaterial, VectorSymbolMaterial,
 };
 use crate::plugin::MapStateResource;
 use crate::systems::frame_change_detection::FrameChangeDetection;
@@ -353,6 +357,22 @@ pub fn sync_vectors(
                 mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
                 mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals);
                 mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, colors);
+                if !draped {
+                    // Dash/cap evaluation inputs for the line shader.
+                    let line_data: Vec<[f32; 4]> = build
+                        .vertices
+                        .iter()
+                        .map(|v| {
+                            [
+                                v.line_normal[0],
+                                v.line_normal[1],
+                                v.line_distance,
+                                v.cap_join,
+                            ]
+                        })
+                        .collect();
+                    mesh.insert_attribute(ATTRIBUTE_LINE_DATA, line_data);
+                }
                 mesh.insert_indices(Indices::U32(build.indices));
 
                 let mesh_handle = meshes.add(mesh);
