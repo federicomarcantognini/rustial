@@ -25,7 +25,7 @@ A scientific-grade precision geospatial library written in pure Rust.
 | `rustial-renderer-wgpu` | Pure Rust + WGPU renderer (tile, terrain, vector pipelines) |
 | `rustial-renderer-bevy` | Bevy Engine renderer (behaviour-identical to WGPU) |
 | `rustial-renderer-scena` | [Scena](https://github.com/johannesPettersson80/scena) scene-graph renderer |
-| `rustial` | Public API � thin wrapper, `MapBuilder`, `MapHandle`, re-exports |
+| `rustial` | Public API — thin wrapper, `MapBuilder`, `MapHandle`, re-exports |
 
 ## Using Rustial in your project
 
@@ -36,21 +36,20 @@ enabled through its feature flags and re-exported from it.
 
 ```toml
 [dependencies]
-rustial = { git = "https://github.com/federicomarcantognini/rustial.git", tag = "v0.2.0", features = ["gltf", "obj"] }
+rustial = { git = "https://github.com/federicomarcantognini/rustial.git", tag = "v0.3.0", features = ["gltf", "obj"] }
 
 # Rustial ships fixed wgpu/naga/Bevy crates under `patches/`. Cargo never applies
 # `[patch]` sections declared by dependencies, so applications must repeat this
 # block. Keep every line on the same tag as the `rustial` dependency.
 [patch.crates-io]
-wgpu = { git = "https://github.com/federicomarcantognini/rustial.git", tag = "v0.2.0" }
-naga = { git = "https://github.com/federicomarcantognini/rustial.git", tag = "v0.2.0" }
+wgpu = { git = "https://github.com/federicomarcantognini/rustial.git", tag = "v0.3.0" }
+naga = { git = "https://github.com/federicomarcantognini/rustial.git", tag = "v0.3.0" }
 # Only with the `bevy-renderer` feature (Cargo warns about unused patches otherwise):
-bevy_reflect = { git = "https://github.com/federicomarcantognini/rustial.git", tag = "v0.2.0" }
-bevy_render  = { git = "https://github.com/federicomarcantognini/rustial.git", tag = "v0.2.0" }
-bevy_pbr     = { git = "https://github.com/federicomarcantognini/rustial.git", tag = "v0.2.0" }
+bevy_render  = { git = "https://github.com/federicomarcantognini/rustial.git", tag = "v0.3.0" }
+bevy_pbr     = { git = "https://github.com/federicomarcantognini/rustial.git", tag = "v0.3.0" }
 # Only when the application itself depends on these crates:
-bevy_egui        = { git = "https://github.com/federicomarcantognini/rustial.git", tag = "v0.2.0" }
-bevy_mod_outline = { git = "https://github.com/federicomarcantognini/rustial.git", tag = "v0.2.0" }
+bevy_egui        = { git = "https://github.com/federicomarcantognini/rustial.git", tag = "v0.3.0" }
+bevy_mod_outline = { git = "https://github.com/federicomarcantognini/rustial.git", tag = "v0.3.0" }
 ```
 
 The repository is private: Cargo must fetch through the system `git` so your
@@ -61,7 +60,7 @@ GitHub credentials are used. Add this to the application's `.cargo/config.toml`:
 git-fetch-with-cli = true
 ```
 
-- For Bevy apps, use Bevy 0.19, enable `bevy-renderer` (optionally with
+- For Bevy apps, use Bevy 0.20 (Rust 1.97.1 or newer), enable `bevy-renderer` (optionally with
   `default-features = false` to drop the standalone WGPU renderer), and add
   `RustialBevyPlugin`. The plugin owns the 3D camera; do not spawn another
   `Camera3d`.

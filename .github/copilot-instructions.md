@@ -39,7 +39,7 @@ rustial/                          ← workspace root
     │
     rustial/src/                  ← public facade crate (thin wrapper + re-exports)
     │
-    rustial-renderer-bevy/src/    ← Bevy renderer integration (plugin) -> Bevy Engine must be v0.19
+    rustial-renderer-bevy/src/    ← Bevy renderer integration (plugin) -> Bevy Engine must be v0.20
     │
     rustial-renderer-wgpu/src/    ← Pure WGPU renderer integration
     │

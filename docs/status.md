@@ -24,11 +24,11 @@ _Last updated: 2026-11-12_
 | Terrain mesh + raster/hillshade | Stable | Retained rendering on both renderer paths. |
 | Async data pipeline | Stable | `AsyncDataPipeline` (worker-equivalent) for terrain/vector/bucket/decode. |
 | Renderer parity (WGPU ↔ Bevy) | Verified | Headless parity enforced for basemap, vector, terrain, and visualization overlays. |
-| Version metadata vs. roadmap | **Synchronized** | Workspace package and workspace dependency manifests reconciled to `0.1.0`. |
+| Version metadata vs. roadmap | **Synchronized** | Workspace package and workspace dependency manifests reconciled to `0.3.0`. |
 | Feature builds | Verified | `cargo check --workspace --all-targets --all-features` and `cargo check -p rustial --all-features` pass 100%. |
 | Toolchain | Current | Bevy 0.20.1, WGPU 30.0.2, Rust 1.97.1. |
 
-Overall: v0.1.0 release-hardened; all-features compilation, public facade re-exports,
+Overall: v0.3.0 (Bevy 0.20) release-hardened; all-features compilation, public facade re-exports,
 and headless integration test suites are fully verified.
 
 ---

@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-12
+
 ### Changed
 - **BREAKING:** upgraded the renderer stack to Bevy 0.20.1, WGPU/Naga 30.0.2,
   glam 0.33, `bevy_egui` 0.43 and `bevy_mod_outline` 0.14. The MSRV is now
