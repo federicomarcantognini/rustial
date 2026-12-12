@@ -38,6 +38,8 @@
 //! ```
 // ---------------------------------------------------------------------------
 
+/// Opt-in source attribution overlay.
+pub mod attribution;
 /// ECS marker components and host geo-placement types.
 pub mod components;
 /// Debug / regression helpers (examples and CI only).
@@ -61,12 +63,14 @@ pub(crate) mod tile_fog_material;
 // Top-level re-exports â€” curated host surface
 // ---------------------------------------------------------------------------
 
+pub use attribution::{AttributionOverlay, AttributionPlugin, AttributionSources};
 pub use components::{
-    GeoAltitudeMode, GeoTransform, HillshadeEntity, MapCamera, MapEntity, PlaceholderEntity,
-    SymbolTextEntity, TerrainEntity, TileEntity,
+    GeoAltitudeMode, GeoFrame, GeoFrameAxes, GeoTransform, HillshadeEntity, MapCamera, MapEntity,
+    PlaceholderEntity, SymbolTextEntity, TerrainEntity, TileEntity,
 };
 pub use painter::{PainterSet, TerrainInteractionBuffersResource};
 pub use plugin::{DebugConfig, MapStateResource, RustialBevyConfig, RustialBevyPlugin};
+pub use rustial_engine::AltitudeMode;
 pub use schedule::RustialSet;
 pub use systems::map_input::MapInputEnabled;
 pub use systems::performance::PerformanceTraceState;
@@ -78,9 +82,11 @@ pub use systems::tile_fetch::{SharedHttpClientResource, TileFetchConfig};
 /// Prelude for Bevy host applications.
 pub mod prelude {
     pub use crate::{
-        default_plugins, geo_to_vec3, DebugConfig, GeoAltitudeMode, GeoTransform, HillshadeEntity,
-        MapCamera, MapEntity, MapInputEnabled, MapStateResource, PainterSet, PlaceholderEntity,
-        RustialBevyConfig, RustialBevyPlugin, RustialSet, TerrainEntity, TileEntity,
+        default_plugins, geo_to_vec3, AltitudeMode, AttributionOverlay, AttributionPlugin,
+        AttributionSources, DebugConfig, GeoAltitudeMode, GeoFrame, GeoFrameAxes, GeoTransform,
+        HillshadeEntity, MapCamera, MapEntity, MapInputEnabled, MapStateResource, PainterSet,
+        PlaceholderEntity, RustialBevyConfig, RustialBevyPlugin, RustialSet, TerrainEntity,
+        TileEntity,
     };
 
     #[cfg(feature = "http-tiles")]
@@ -104,16 +110,10 @@ use rustial_engine::GeoCoord;
 /// Uses the same projection + origin as the renderer so custom meshes stay
 /// aligned with tiles and terrain.
 ///
-/// The Z component is `GeoCoord.alt` as f32 (absolute altitude). For
-/// terrain-aware placement prefer [`MapEntity`] + [`GeoAltitudeMode`].
+/// Altitude is absolute physical metres, relative to the scene origin.
+/// For terrain-aware placement prefer [`GeoTransform`] or [`GeoFrame`].
 pub fn geo_to_vec3(state: &MapStateResource, coord: &GeoCoord) -> Vec3 {
-    let world = state.camera().projection().project(coord);
-    let origin = state.scene_world_origin();
-    Vec3::new(
-        (world.position.x - origin.x) as f32,
-        (world.position.y - origin.y) as f32,
-        world.position.z as f32,
-    )
+    (state.camera().projection().project(coord).position - state.scene_world_origin()).as_vec3()
 }
 
 /// Read `RUSTIAL_BACKEND` and return the corresponding [`Backends`] flags.

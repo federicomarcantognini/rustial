@@ -21,7 +21,7 @@ use crate::systems::debug_hud;
 use crate::systems::distance_fog::sync_horizon_fade;
 use crate::systems::distance_fog::FogDirtyState;
 use crate::systems::frame_change_detection::{update_frame_change_detection, FrameChangeDetection};
-use crate::systems::geo_entity_sync::sync_geo_entities;
+use crate::systems::geo_entity_sync::{sync_geo_entities, sync_geo_frames};
 use crate::systems::grid_extrusion_sync::{sync_grid_extrusions, GridExtrusionSyncState};
 use crate::systems::grid_scalar_sync::{sync_grid_scalars, GridScalarSyncState};
 use crate::systems::halo_sync::{sync_halos, HaloSyncState};
@@ -205,7 +205,7 @@ pub(crate) fn register(app: &mut App) {
             rustial_engine::BoundedThreadDataTaskPool::new(workers),
         ));
     }
-    app.insert_resource(MapStateResource(initial_state))
+    app.insert_resource(MapStateResource::new(initial_state))
         .init_resource::<PainterPlanResource>()
         .init_resource::<TerrainInteractionBuffersResource>()
         .init_resource::<PerformanceTraceState>()
@@ -302,6 +302,12 @@ pub(crate) fn register(app: &mut App) {
             update_terrain_interaction_buffers.in_set(RustialSet::PostEngine),
         )
         .add_systems(PreUpdate, sync_camera.in_set(RustialSet::PostEngine))
+        .add_systems(
+            PreUpdate,
+            sync_geo_frames
+                .in_set(RustialSet::PostEngine)
+                .after(sync_camera),
+        )
         .add_systems(
             Update,
             begin_update_stage_timing.before(PainterSet::SkyAtmosphere),

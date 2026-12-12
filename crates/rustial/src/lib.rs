@@ -221,11 +221,13 @@ pub mod map {
 #[cfg(feature = "bevy-renderer")]
 pub mod bevy {
     pub use rustial_renderer_bevy::{
-        backends_from_env, components, default_plugins, geo_to_vec3, overlays, painter, schedule,
-        DebugConfig, GeoAltitudeMode, GeoTransform, HillshadeEntity, MapCamera, MapEntity,
-        MapInputEnabled, MapStateResource, PainterSet, PerformanceTraceState, PlaceholderEntity,
-        RustialBevyConfig, RustialBevyPlugin, RustialSet, SharedHttpClientResource, TerrainEntity,
-        TerrainInteractionBuffersResource, TileEntity, TileFetchConfig,
+        attribution, backends_from_env, components, default_plugins, geo_to_vec3, overlays,
+        painter, schedule, AttributionOverlay, AttributionPlugin, AttributionSources, DebugConfig,
+        GeoAltitudeMode, GeoFrame, GeoFrameAxes, GeoTransform, HillshadeEntity, MapCamera,
+        MapEntity, MapInputEnabled, MapStateResource, PainterSet, PerformanceTraceState,
+        PlaceholderEntity, RustialBevyConfig, RustialBevyPlugin, RustialSet,
+        SharedHttpClientResource, TerrainEntity, TerrainInteractionBuffersResource, TileEntity,
+        TileFetchConfig,
     };
 
     /// Re-export of the Bevy renderer prelude.
@@ -346,7 +348,8 @@ pub use geometry::{parse_shapefile, ShapefileError};
 
 #[cfg(feature = "bevy-renderer")]
 pub use bevy::{
-    backends_from_env, default_plugins, geo_to_vec3, DebugConfig, GeoAltitudeMode, GeoTransform,
+    backends_from_env, default_plugins, geo_to_vec3, AttributionOverlay, AttributionPlugin,
+    AttributionSources, DebugConfig, GeoAltitudeMode, GeoFrame, GeoFrameAxes, GeoTransform,
     MapEntity, MapInputEnabled, MapStateResource, PerformanceTraceState, RustialBevyConfig,
     RustialBevyPlugin, RustialSet, TileFetchConfig,
 };

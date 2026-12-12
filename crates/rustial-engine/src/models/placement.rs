@@ -32,7 +32,9 @@ pub struct ModelPlacement {
     pub pitch: f64,
     /// Rotation about the local north axis in radians.
     pub roll: f64,
-    /// Uniform model scale in source-unit meters.
+    /// Uniform source-unit-to-metre scale, before projection distortion.
+    /// Planar horizontal axes receive the local projection scale; altitude and
+    /// vertical model dimensions remain physical metres, matching terrain.
     pub scale: f64,
 }
 

@@ -113,6 +113,7 @@ mod api;
 mod async_pipeline;
 mod fit_bounds;
 mod heavy_layers;
+pub(crate) mod local_frame;
 mod picking;
 #[cfg(test)]
 mod tests;
@@ -1966,18 +1967,69 @@ impl MapState {
         }
     }
 
-    /// Cast a ray and intersect with the flat ground plane (z = 0).
+    /// Intersect a scene-relative ray with ground at absolute altitude zero.
+    ///
+    /// Uses a plane for planar projections and the WGS84 ellipsoid for Globe.
     pub fn ray_to_geo(&self, origin: glam::DVec3, direction: glam::DVec3) -> Option<GeoCoord> {
-        if direction.z.abs() < 1e-12 {
+        if self.camera.projection() == CameraProjection::Globe {
+            if !origin.is_finite() || !direction.is_finite() {
+                return None;
+            }
+            let ellipsoid = rustial_math::Ellipsoid::WGS84;
+            let axes = glam::DVec3::new(ellipsoid.a, ellipsoid.a, ellipsoid.b);
+            let world_origin = origin + self.scene_world_origin();
+            let scaled_origin = world_origin / axes;
+            let scaled_direction = direction / axes;
+            let a = scaled_direction.length_squared();
+            let b = 2.0 * scaled_origin.dot(scaled_direction);
+            let c = scaled_origin.length_squared() - 1.0;
+            let discriminant = b * b - 4.0 * a * c;
+            if a <= 0.0 || discriminant < 0.0 || !discriminant.is_finite() {
+                return None;
+            }
+            let root = discriminant.sqrt();
+            let near = (-b - root) / (2.0 * a);
+            let far = (-b + root) / (2.0 * a);
+            let t = if near >= 0.0 { near } else { far };
+            if t < 0.0 || !t.is_finite() {
+                return None;
+            }
+            return Some(self.camera.projection().unproject(&WorldCoord {
+                position: world_origin + direction * t,
+            }));
+        }
+        self.ray_to_geo_at_altitude(origin, direction, 0.0)
+    }
+
+    /// Intersect a scene-relative ray with a planar floor at absolute altitude
+    /// `alt_m` in metres. The direction need not be normalized.
+    ///
+    /// Returns `None` for non-finite input, parallel/away-facing rays, or Globe
+    /// projection (where constant altitude is not a plane).
+    pub fn ray_to_geo_at_altitude(
+        &self,
+        origin: glam::DVec3,
+        direction: glam::DVec3,
+        alt_m: f64,
+    ) -> Option<GeoCoord> {
+        if !origin.is_finite()
+            || !direction.is_finite()
+            || !alt_m.is_finite()
+            || direction.z.abs() < 1e-12
+            || self.camera.projection() == CameraProjection::Globe
+        {
             return None;
         }
-        let t = -origin.z / direction.z;
-        if t < 0.0 {
+        let world = self.scene_world_origin();
+        let t = (alt_m - world.z - origin.z) / direction.z;
+        if t < 0.0 || !t.is_finite() {
             return None;
         }
         let hit = origin + direction * t;
-        let world = self.camera.target_world();
-        let world_hit = WorldCoord::new(hit.x + world.x, hit.y + world.y, 0.0);
+        let world_hit = WorldCoord::new(hit.x + world.x, hit.y + world.y, alt_m);
+        if !world_hit.position.is_finite() {
+            return None;
+        }
         Some(self.camera.projection().unproject(&world_hit))
     }
 
@@ -2003,23 +2055,24 @@ impl MapState {
         for i in 0..=steps {
             let t = step * i as f64;
             let p = origin + direction * t;
-            let world_hit = WorldCoord::new(p.x + world.x, p.y + world.y, p.z);
+            let world_hit = WorldCoord::new(p.x + world.x, p.y + world.y, p.z + world.z);
             let geo = self.camera.projection().unproject(&world_hit);
             let elev = self.terrain.elevation_at(&geo).unwrap_or(0.0);
-            let above = p.z >= elev;
+            let above = geo.alt >= elev;
             if !above && prev_above && i > 0 {
                 // Linear interpolation between previous and current step.
                 let prev_t = step * (i - 1) as f64;
                 let prev_p = origin + direction * prev_t;
-                let prev_world = WorldCoord::new(prev_p.x + world.x, prev_p.y + world.y, prev_p.z);
+                let prev_world =
+                    WorldCoord::new(prev_p.x + world.x, prev_p.y + world.y, prev_p.z + world.z);
                 let prev_geo = self.camera.projection().unproject(&prev_world);
                 let prev_elev = self.terrain.elevation_at(&prev_geo).unwrap_or(0.0);
-                let prev_height = prev_p.z - prev_elev;
-                let curr_height = p.z - elev;
+                let prev_height = prev_geo.alt - prev_elev;
+                let curr_height = geo.alt - elev;
                 let frac = prev_height / (prev_height - curr_height);
                 let hit_t = prev_t + (t - prev_t) * frac;
                 let hit = origin + direction * hit_t;
-                let hit_world = WorldCoord::new(hit.x + world.x, hit.y + world.y, hit.z);
+                let hit_world = WorldCoord::new(hit.x + world.x, hit.y + world.y, hit.z + world.z);
                 return Some(self.camera.projection().unproject(&hit_world));
             }
             prev_above = above;
@@ -2036,7 +2089,7 @@ impl MapState {
     /// Screen-to-geo through the terrain surface.
     pub fn screen_to_geo_on_terrain(&self, px: f64, py: f64) -> Option<GeoCoord> {
         let (origin, direction) = self.camera.screen_to_ray(px, py);
-        self.ray_to_geo_on_terrain(origin, direction)
+        self.ray_to_geo_on_terrain(origin - self.scene_world_origin(), direction)
     }
 
     // =====================================================================

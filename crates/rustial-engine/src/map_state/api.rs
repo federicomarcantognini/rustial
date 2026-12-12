@@ -658,27 +658,34 @@ impl MapState {
 
     /// Set the camera target geographic coordinate.
     ///
-    /// Longitude is normalized to `[-180, 180)` to prevent the camera
+    /// Absolute altitude is preserved. Longitude is normalized to `[-180, 180)` to prevent the camera
     /// from drifting into a different world copy, which would cause
     /// tile selection to diverge and tiles to stop rendering.
     pub fn try_set_camera_target(&mut self, target: GeoCoord) -> Result<(), RobustnessError> {
-        if !target.lat.is_finite() || !target.lon.is_finite() {
+        if !target.lat.is_finite() || !target.lon.is_finite() || !target.alt.is_finite() {
             return Err(RobustnessError::NonFinite {
                 parameter: "target",
             });
         }
-        let wrapped = GeoCoord::from_lat_lon(target.lat, wrap_lon_180(target.lon));
+        if target.lat.abs() > 90.0 {
+            return Err(RobustnessError::InvalidBounds {
+                reason: "camera target latitude must be within -90 to 90 degrees",
+            });
+        }
+        let wrapped = GeoCoord::new(target.lat, wrap_lon_180(target.lon), target.alt);
         self.camera.set_target(wrapped);
         Ok(())
     }
 
     /// Set the camera target geographic coordinate.
     ///
-    /// Invalid coordinates are ignored; use
+    /// Invalid coordinates leave the camera unchanged and log a warning; use
     /// [`try_set_camera_target`](Self::try_set_camera_target) for explicit
     /// error reporting.
     pub fn set_camera_target(&mut self, target: GeoCoord) {
-        let _ = self.try_set_camera_target(target);
+        if let Err(error) = self.try_set_camera_target(target) {
+            log::warn!("Could not set camera target: {error}");
+        }
     }
 
     /// Fallibly set the camera distance from the target in meters.

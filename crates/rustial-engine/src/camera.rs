@@ -107,7 +107,7 @@ pub struct Camera {
 }
 
 /// Hard upper limit for pitch -- just below the singularity at ?/2.
-const MAX_PITCH: f64 = std::f64::consts::FRAC_PI_2 - 0.001;
+pub(crate) const MAX_PITCH: f64 = std::f64::consts::FRAC_PI_2 - 0.001;
 
 /// Normalize an angle to `[-?, ?]`.
 #[inline]
@@ -149,7 +149,7 @@ impl Camera {
         }
     }
 
-    fn local_basis(&self) -> (DVec3, DVec3, DVec3) {
+    pub(crate) fn local_basis(&self) -> (DVec3, DVec3, DVec3) {
         match self.projection {
             CameraProjection::Globe => {
                 let lat = self.target.lat.to_radians();

@@ -16,3 +16,23 @@ a host that does enable `zstd_rust` must lock `ruzstd` 0.9.1 or newer.
 The separate WGPU-only WebAssembly build does not depend on this native decoder.
 
 See the workspace README for project-level usage and release notes.
+
+## Tile providers and credits
+
+**The default Natural Earth basemap stops at source zoom 6.** Higher camera
+zooms only magnify that imagery. Use `TileFetchConfig::natural_earth()` to name
+this preset, or configure a different provider for detailed maps.
+
+Applications must replace the native library `User-Agent` with their own
+identity/contact URL and display their provider's required attribution.
+`TileFetchConfig::from_tilejson` retains URL, zoom limits and attribution.
+With `style-json`, `TileFetchConfig::from_style_source` resolves explicit style
+overrides over fetched TileJSON before constructing the configuration.
+
+`AttributionPlugin` plus `AttributionOverlay` on a `MapCamera` opt into a
+viewport-local, plain-text credit panel. It follows built-in credits live,
+and deduplicates loaded host-source credits registered in `AttributionSources`,
+or accepts an explicit credits override. Providers requiring clickable links
+need a host-owned UI.
+See [tile providers and attribution](../../docs/attribution-and-tile-sources.md)
+for metadata resolution, browser restrictions and viewport behavior.

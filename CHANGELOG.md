@@ -8,6 +8,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Engine geographic local metre frames and inverse usage, plus Bevy `GeoFrame`
+  roots with Z-up/Y-up children and projection-correct full transforms.
+- Current-frame Bevy `screen_ray` and render-target logical viewport helpers;
+  planar geographic ray picking at an absolute altitude.
+- `MapState::set_camera_orbit` places the camera from an ENU-metre eye offset.
+- TileJSON/style attribution propagation and opt-in Bevy attribution overlay.
+  Named Natural Earth source preset, documented zoom-6 limit, and a real
+  versioned library user agent (applications must supply their own identity).
 - Bevy renderer draws the engine's placed text labels: a new
   `VectorSymbolTextMaterial` samples an R8 SDF `GlyphAtlas` texture with the
   same fill/halo composite as WGPU's `symbol.wgsl`. Glyphs come from the
@@ -20,6 +28,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   shader source.
 
 ### Fixed
+- Model placement now applies the projection's local horizontal metric basis;
+  vertical offsets stay physical metres, consistent with terrain.
+- Camera targets retain absolute altitude. Ray/terrain intersections subtract
+  the full scene origin, including altitude.
+- Bevy viewport synchronization and window input now respect camera viewport
+  size, offset, target DPI, and window ownership instead of the full window.
 - Bevy line shader (`vector_line.wesl`) now applies the layer's dash/gap
   lengths and the cap/join and edge anti-aliasing. Previously every
   non-draped line rendered solid. Line meshes carry a new

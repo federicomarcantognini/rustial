@@ -156,7 +156,12 @@ fn main() {
         .insert_resource(TileFetchConfig {
             url_template: "https://tiles.openfreemap.org/natural_earth/ne2sr/{z}/{x}/{y}.png"
                 .into(),
-            user_agent: "rustial-example/0.1 (+https://github.com/user/rustial25d)".into(),
+            user_agent: concat!(
+                "rustial-examples/",
+                env!("CARGO_PKG_VERSION"),
+                " (+https://github.com/federicomarcantognini/rustial)"
+            )
+            .into(),
             max_concurrent,
             max_cached: 2_048,
             max_visible_per_frame: 128,

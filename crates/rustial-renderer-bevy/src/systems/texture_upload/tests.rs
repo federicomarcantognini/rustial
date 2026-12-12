@@ -21,7 +21,7 @@ fn test_app() -> App {
     app.init_resource::<UploadedHillshadeTextures>();
     app.init_resource::<crate::painter::PainterPlanResource>();
     app.init_resource::<TileEntityPool>();
-    app.insert_resource(MapStateResource(MapState::new()));
+    app.insert_resource(MapStateResource::new(MapState::new()));
     app.add_systems(PreUpdate, crate::painter::update_painter_plan);
     app.add_systems(Update, upload_textures);
     app.add_systems(Update, upload_hillshade_textures);

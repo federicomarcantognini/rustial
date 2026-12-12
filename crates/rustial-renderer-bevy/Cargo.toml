@@ -18,6 +18,7 @@ rustdoc-args = ["--cfg", "docsrs"]
 [features]
 default = ["http-tiles"]
 http-tiles = ["dep:reqwest", "dep:tokio", "dep:wasm-bindgen-futures"]
+style-json = ["rustial-engine/style-json"]
 
 [dependencies]
 rustial-engine.workspace = true
