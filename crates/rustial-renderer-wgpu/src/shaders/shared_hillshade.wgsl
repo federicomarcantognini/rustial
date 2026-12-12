@@ -16,9 +16,17 @@ struct Uniforms {
 };
 
 struct TileUniforms {
-    geo_bounds: vec4<f32>,
-    scene_origin: vec4<f32>,
-    elev_params: vec4<f32>,
+    geo_bounds: vec4<f32>,   // (nw_lat, nw_lon, se_lat, se_lon)
+    scene_origin: vec4<f32>, // (x, y, z, projection_kind)
+    elev_params: vec4<f32>,  // (exaggeration, skirt_base, min_elev, max_elev)
+    elev_region: vec4<f32>,  // (u_min, v_min, u_max, v_max) in the source DEM texture
+    // (u_min, v_min, u_max, v_max) of this tile's colour inside its atlas
+    // page. The shared grid only carries tile-local UVs, so every pass that
+    // samples an atlas must remap through this rect (see
+    // `terrain_atlas_uv_rect` in renderer.rs). Unused by passes without an
+    // atlas texture, but declared everywhere so all terrain passes share
+    // one `TerrainTileUniform` layout.
+    atlas_uv_rect: vec4<f32>,
 };
 
 struct TerrainVertexInput {
@@ -45,7 +53,11 @@ var height_texture: texture_2d<f32>;
 
 fn sample_height_bilinear(uv: vec2<f32>) -> f32 {
     let dims = vec2<f32>(textureDimensions(height_texture));
-    let clamped_uv = clamp(uv, vec2<f32>(0.0), vec2<f32>(1.0));
+    // Map tile UVs into the DEM sub-region exactly like `terrain.wgsl`, so
+    // this pass displaces the same surface as the colour pass (parent-DEM
+    // fallback tiles only cover part of the height texture).
+    let dem_uv = mix(tile.elev_region.xy, tile.elev_region.zw, uv);
+    let clamped_uv = clamp(dem_uv, vec2<f32>(0.0), vec2<f32>(1.0));
     let coord = clamped_uv * max(dims - vec2<f32>(1.0), vec2<f32>(0.0));
     let base = vec2<i32>(floor(coord));
     let next = min(base + vec2<i32>(1, 1), vec2<i32>(vec2<u32>(dims) - vec2<u32>(1u, 1u)));
@@ -80,7 +92,9 @@ fn vs_main(in: TerrainVertexInput) -> TerrainVertexOutput {
     let lat = mix(tile.geo_bounds.x, tile.geo_bounds.z, in.uv.y);
     let lon = mix(tile.geo_bounds.y, tile.geo_bounds.w, in.uv.x);
     let planar = project_planar(lat, lon, tile.scene_origin.w);
-    let sampled_height = sample_height_bilinear(in.uv) * tile.elev_params.x;
+    // Same clamp as `terrain.wgsl` so the overlay sits on the shaded surface.
+    let clamped_height = clamp(sample_height_bilinear(in.uv), -500.0, 10000.0);
+    let sampled_height = clamped_height * tile.elev_params.x;
     let displaced_z = select(sampled_height, tile.elev_params.y, in.skirt > 0.5) - tile.scene_origin.z;
     let relative = vec3<f32>(
         planar.x - tile.scene_origin.x,
@@ -113,7 +127,9 @@ fn hillshade_light_dir(params: vec4<f32>) -> vec3<f32> {
 
 @fragment
 fn fs_main(in: TerrainVertexOutput) -> @location(0) vec4<f32> {
-    let encoded = textureSample(hillshade_texture, hillshade_sampler, in.tex_coord);
+    // `tex_coord` is tile-local; remap it into this tile's hillshade atlas slot.
+    let atlas_uv = mix(tile.atlas_uv_rect.xy, tile.atlas_uv_rect.zw, in.tex_coord);
+    let encoded = textureSample(hillshade_texture, hillshade_sampler, atlas_uv);
     let n = decode_normal(encoded.rgb);
     let slope = sqrt(max(1.0 - n.z * n.z, 0.0)) * max(u.hillshade_light.z, 0.0);
     let opacity = clamp(u.hillshade_light.w, 0.0, 1.0) * clamp(0.30 + 0.70 * slope, 0.0, 1.0);

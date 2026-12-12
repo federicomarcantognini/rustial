@@ -6,12 +6,18 @@
 // Retains dash-pattern evaluation, SDF cap/join AA, and horizon fog.
 // ---------------------------------------------------------------------------
 
+// Leading fields of the frame-global `ViewProjUniform`.
 struct Uniforms {
     view_proj:   mat4x4<f32>,
     fog_color:   vec4<f32>,
     eye_pos:     vec4<f32>,
     fog_params:  vec4<f32>,   // (start, end, density, 0)
-    line_style:  vec4<f32>,   // (dash_length, gap_length, cap_round, 0)
+};
+
+// Per-batch line style, bound next to the pattern texture (group 1,
+// binding 2) rather than aliased onto the frame-global uniform.
+struct LineStyle {
+    params: vec4<f32>,   // (dash_length, gap_length, cap_round, 0)
 };
 
 struct LinePatternVertexInput {
@@ -42,6 +48,9 @@ var pattern_texture: texture_2d<f32>;
 @group(1) @binding(1)
 var pattern_sampler: sampler;
 
+@group(1) @binding(2)
+var<uniform> style: LineStyle;
+
 @vertex
 fn vs_main(in: LinePatternVertexInput) -> LinePatternVertexOutput {
     var out: LinePatternVertexOutput;
@@ -61,8 +70,8 @@ fn fs_main(in: LinePatternVertexOutput) -> @location(0) vec4<f32> {
     let pattern_color = textureSample(pattern_texture, pattern_sampler, in.uv);
 
     // --- Dash pattern (optional) ---
-    let dash_len = u.line_style.x;
-    let gap_len  = u.line_style.y;
+    let dash_len = style.params.x;
+    let gap_len  = style.params.y;
     let cycle = dash_len + gap_len;
 
     var alpha = pattern_color.a;

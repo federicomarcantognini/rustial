@@ -56,6 +56,7 @@ use crate::gpu::terrain_vertex::TerrainVertex;
 use crate::gpu::tile_atlas::TileAtlas;
 use crate::gpu::vector_vertex::VectorVertex;
 use crate::gpu::vertex::TileVertex;
+use crate::pipeline::line_pipeline::LineStyleUniform;
 use glam::DVec3;
 use rustial_engine::{
     CameraProjection, PreparedHillshadeRaster, TerrainMeshData, TileId, VectorMeshData, VisibleTile,
@@ -899,8 +900,22 @@ pub struct LineBatchEntry {
     pub index_buffer: wgpu::Buffer,
     /// Total number of indices to draw.
     pub index_count: u32,
-    /// Line style parameters `[dash_length, gap_length, cap_round, 0]`.
-    pub line_params: [f32; 4],
+    /// Bind group 1: this layer's [`LineStyleUniform`].
+    pub style_bind_group: wgpu::BindGroup,
+    /// Retained style buffer (must outlive the bind group).
+    pub _style_buffer: wgpu::Buffer,
+}
+
+/// Upload a layer's `[dash_length, gap_length, cap_round, 0]` line style
+/// into its own uniform buffer.
+fn create_line_style_buffer(device: &wgpu::Device, line_params: [f32; 4]) -> wgpu::Buffer {
+    device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: Some("line_style_ub"),
+        contents: bytemuck::bytes_of(&LineStyleUniform {
+            params: line_params,
+        }),
+        usage: wgpu::BufferUsages::UNIFORM,
+    })
 }
 
 /// Build a line batch entry from engine-tessellated mesh data.
@@ -910,6 +925,7 @@ pub fn build_line_batch(
     device: &wgpu::Device,
     mesh: &VectorMeshData,
     camera_origin: DVec3,
+    style_bgl: &wgpu::BindGroupLayout,
 ) -> Option<LineBatchEntry> {
     let build = rustial_engine::gpu_vertex::build_line_vertices(mesh, camera_origin)?;
 
@@ -924,11 +940,22 @@ pub fn build_line_batch(
         usage: wgpu::BufferUsages::INDEX,
     });
 
+    let style_buffer = create_line_style_buffer(device, build.line_params);
+    let style_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("line_style_bg"),
+        layout: style_bgl,
+        entries: &[wgpu::BindGroupEntry {
+            binding: 0,
+            resource: style_buffer.as_entire_binding(),
+        }],
+    });
+
     Some(LineBatchEntry {
         vertex_buffer,
         index_buffer,
         index_count: build.indices.len() as u32,
-        line_params: build.line_params,
+        style_bind_group,
+        _style_buffer: style_buffer,
     })
 }
 
@@ -944,16 +971,17 @@ pub struct LinePatternBatchEntry {
     pub index_buffer: wgpu::Buffer,
     /// Total number of indices to draw.
     pub index_count: u32,
-    /// Bind group 0: view-proj + line-style uniforms.
+    /// Bind group 0: frame-global view-proj uniform.
     pub uniform_bind_group: wgpu::BindGroup,
-    /// Bind group 1: pattern texture (binding 0) + sampler (binding 1).
+    /// Bind group 1: pattern texture (binding 0) + sampler (binding 1) +
+    /// line style (binding 2).
     pub texture_bind_group: wgpu::BindGroup,
     /// Retained pattern texture (must outlive the bind group).
     pub _pattern_texture: wgpu::Texture,
     /// Retained pattern texture view.
     pub _pattern_texture_view: wgpu::TextureView,
-    /// Line style parameters `[dash_length, gap_length, cap_round, 0]`.
-    pub line_params: [f32; 4],
+    /// Retained line-style buffer bound at group 1, binding 2.
+    pub _style_buffer: wgpu::Buffer,
 }
 
 /// Build a line-pattern batch entry from engine mesh data.
@@ -1019,7 +1047,7 @@ pub fn build_line_pattern_batch(
 
     let pattern_texture_view = pattern_texture.create_view(&wgpu::TextureViewDescriptor::default());
 
-    // Bind group 0: uniforms (shared view-proj + line-style).
+    // Bind group 0: frame-global view-proj uniform.
     let uniform_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("line_pattern_uniform_bg"),
         layout: uniform_bgl,
@@ -1029,7 +1057,8 @@ pub fn build_line_pattern_batch(
         }],
     });
 
-    // Bind group 1: texture + sampler.
+    // Bind group 1: texture + sampler + this layer's line style.
+    let style_buffer = create_line_style_buffer(device, build.line_params);
     let texture_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("line_pattern_texture_bg"),
         layout: texture_bgl,
@@ -1042,6 +1071,10 @@ pub fn build_line_pattern_batch(
                 binding: 1,
                 resource: wgpu::BindingResource::Sampler(pattern_sampler),
             },
+            wgpu::BindGroupEntry {
+                binding: 2,
+                resource: style_buffer.as_entire_binding(),
+            },
         ],
     });
 
@@ -1053,7 +1086,7 @@ pub fn build_line_pattern_batch(
         texture_bind_group,
         _pattern_texture: pattern_texture,
         _pattern_texture_view: pattern_texture_view,
-        line_params: build.line_params,
+        _style_buffer: style_buffer,
     })
 }
 

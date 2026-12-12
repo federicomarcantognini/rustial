@@ -32,6 +32,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   material shaders while those plugins are being built.
 
 ### Fixed
+- WGPU solid and pattern line shaders read their dash/width parameters from a
+  field of the frame-global uniform that actually holds the hillshade highlight
+  colour, so every line rendered as a 1 m dash / 1 m gap stipple. Line style now
+  lives in a per-batch `LineStyleUniform` (group 1).
+- WGPU shared-grid terrain and hillshade sampled their atlas pages with
+  tile-local UVs, so only a sliver of each tile's imagery was visible. The
+  per-tile terrain uniform now carries an `atlas_uv_rect` (parent-fallback
+  region composed with the atlas slot) that is part of the bind-group cache
+  identity. The hillshade and terrain-data passes also honour the DEM
+  `elev_region` and height clamp so they displace the same surface as the
+  colour pass.
+- Basic symbol markers (`VectorStyle::symbol` without text or icon) were drawn
+  by Bevy but silently dropped by WGPU. WGPU now draws them with a dedicated
+  non-depth-writing marker pipeline. Symbols with `symbol_text_field` or
+  `symbol_icon_image` no longer tessellate marker quads, so they render only
+  through placed symbols (labels no longer get a box behind them in Bevy).
+- The cross-renderer parity tests compared WGPU output against Bevy's CPU-side
+  render-target buffer, which never contained the rendered frame. The Bevy
+  harness now drives a winit-less app headlessly, reads the frame back from the
+  GPU, and installs the test scene after the plugin's camera seeding. The tests
+  run on every platform again, including Windows.
 - The Bevy grid-scalar overlay used a non-existent WGSL `isNan` builtin, and
   the hillshade overlay used `Vertex` without importing it, so neither pipeline
   compiled. Both shaders now compile; NaN cells are detected with `value != value`.

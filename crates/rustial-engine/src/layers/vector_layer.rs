@@ -597,6 +597,12 @@ impl VectorStyle {
     }
 
     /// Convenience constructor for basic symbol markers.
+    ///
+    /// A basic symbol (no `symbol_text_field`, no `symbol_icon_image`) is
+    /// tessellated into a square `color` marker over a 1.35x `halo_color`
+    /// square. Setting text or an icon turns the layer into a label layer
+    /// rendered only through placed symbols, where `color`/`halo_color`
+    /// become the text and halo colours.
     pub fn symbol(color: [f32; 4], halo_color: [f32; 4], size: f32) -> Self {
         Self {
             render_mode: VectorRenderMode::Symbol,
@@ -3103,9 +3109,17 @@ fn tessellate_geometry(
         VectorRenderMode::FillExtrusion => {
             tessellate_fill_extrusion_geometry(geometry, style, projection, mesh)
         }
-        VectorRenderMode::Symbol => {
+        // Symbol layers with text or an icon are drawn exclusively by the
+        // placed-symbol pipeline (collision-aware glyph/icon quads). Only a
+        // *basic* symbol (no text, no icon -- see `VectorStyle::symbol`)
+        // tessellates its square halo+fill marker, so every renderer draws
+        // the same thing and labels never get a stray box behind them.
+        VectorRenderMode::Symbol
+            if style.symbol_text_field.is_none() && style.symbol_icon_image.is_none() =>
+        {
             tessellate_symbol_geometry(geometry, style, projection, meters_per_pixel, mesh)
         }
+        VectorRenderMode::Symbol => {}
     }
 }
 

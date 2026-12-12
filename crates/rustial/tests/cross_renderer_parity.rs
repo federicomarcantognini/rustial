@@ -29,7 +29,6 @@
 #![cfg(feature = "cross-parity")]
 
 use std::sync::Arc;
-use std::time::Duration;
 
 use rustial_engine::{
     build_terrain_mesh, compute_rmse, count_differing_pixels, differing_pixel_fraction,
@@ -205,22 +204,37 @@ fn render_wgpu(state: &MapState, visible_tiles: &[VisibleTile]) -> Option<Vec<u8
     let mut renderer =
         rustial_renderer_wgpu::WgpuMapRenderer::new(&device, &queue, format, WIDTH, HEIGHT);
 
-    renderer.render_to_buffer(state, &device, &queue, visible_tiles, state.vector_meshes())
+    let out =
+        renderer.render_to_buffer(state, &device, &queue, visible_tiles, state.vector_meshes());
+    out
 }
 
 // ---------------------------------------------------------------------------
 // Bevy headless render
 // ---------------------------------------------------------------------------
 
-use bevy::app::{App, AppExit, ScheduleRunnerPlugin};
+use std::sync::Mutex;
+
+use bevy::app::App;
 use bevy::asset::{Assets, RenderAssetUsages};
 use bevy::image::Image;
 use bevy::prelude::*;
+use bevy::render::gpu_readback::{Readback, ReadbackComplete};
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat, TextureUsages};
 use bevy::render::settings::{RenderCreation, WgpuSettings};
 use bevy::render::RenderPlugin;
-use rustial_renderer_bevy::MapCamera;
-use rustial_renderer_bevy::{MapStateResource, RustialBevyConfig, RustialBevyPlugin};
+use rustial_renderer_bevy::{
+    MapCamera, MapStateResource, RustialBevyConfig, RustialBevyPlugin, RustialSet,
+};
+
+/// Only one Bevy App may own the GPU at a time: concurrent Apps can read
+/// back a frame before their pipelines have settled.
+static BEVY_GPU_LOCK: Mutex<()> = Mutex::new(());
+
+/// Frames to let the Bevy pipeline settle before requesting GPU readback.
+const SETTLE_FRAMES: u32 = 25;
+/// Frames to run in total; the most recent readback is the one compared.
+const MAX_FRAMES: u32 = 50;
 
 #[derive(Resource)]
 struct BevyRenderTargetHandle(Handle<Image>);
@@ -231,77 +245,122 @@ struct BevyCapturedPixels(Option<Vec<u8>>);
 #[derive(Resource)]
 struct BevyFrameCounter(u32);
 
-const SETTLE_FRAMES: u32 = 8;
-const MAX_FRAMES: u32 = 14;
+/// The tiles and terrain the WGPU half renders. The plugin's engine update
+/// would otherwise replace them with (network-less, hence empty) tile
+/// manager output, so they are re-applied every frame in the host set.
+#[derive(Resource)]
+struct BevySceneTiles {
+    tiles: Vec<VisibleTile>,
+    terrain: Vec<TerrainMeshData>,
+}
 
+/// The scene under test, installed once the plugin's startup has run.
+///
+/// `setup_from_config` (Startup) re-seeds the camera target and distance
+/// from `RustialBevyConfig`. Installing the scene in PostStartup keeps the
+/// Bevy camera identical to the one the WGPU half renders with.
+#[derive(Resource)]
+struct PendingBevyScene(Option<MapState>);
+
+fn install_bevy_scene(mut commands: Commands, mut pending: ResMut<PendingBevyScene>) {
+    if let Some(state) = pending.0.take() {
+        commands.insert_resource(MapStateResource::new(state));
+    }
+}
+
+#[derive(Component)]
+struct BevyRenderTargetApplied;
+
+fn preserve_bevy_scene_tiles(mut state: ResMut<MapStateResource>, scene: Res<BevySceneTiles>) {
+    state.set_visible_tiles(scene.tiles.clone());
+    state.set_terrain_meshes(scene.terrain.clone());
+}
+
+/// Create the off-screen target once and point every map camera at it.
+/// Runs each frame because the plugin may spawn its camera after startup.
 fn setup_bevy_render_target(
     mut commands: Commands,
     mut images: ResMut<Assets<Image>>,
-    camera_entities: Query<Entity, With<MapCamera>>,
+    target: Option<Res<BevyRenderTargetHandle>>,
+    cameras: Query<Entity, (With<MapCamera>, Without<BevyRenderTargetApplied>)>,
 ) {
-    let size = Extent3d {
-        width: WIDTH,
-        height: HEIGHT,
-        depth_or_array_layers: 1,
+    let handle = match target {
+        Some(target) => target.0.clone(),
+        None => {
+            let size = Extent3d {
+                width: WIDTH,
+                height: HEIGHT,
+                depth_or_array_layers: 1,
+            };
+            let mut image = Image::new_fill(
+                size,
+                TextureDimension::D2,
+                &[0, 0, 0, 255],
+                TextureFormat::Rgba8UnormSrgb,
+                RenderAssetUsages::default(),
+            );
+            image.texture_descriptor.usage = TextureUsages::TEXTURE_BINDING
+                | TextureUsages::COPY_DST
+                | TextureUsages::COPY_SRC
+                | TextureUsages::RENDER_ATTACHMENT;
+            let handle = images.add(image);
+            commands.insert_resource(BevyRenderTargetHandle(handle.clone()));
+            handle
+        }
     };
-    let mut image = Image::new_fill(
-        size,
-        TextureDimension::D2,
-        &[0, 0, 0, 255],
-        TextureFormat::Rgba8UnormSrgb,
-        RenderAssetUsages::default(),
-    );
-    image.texture_descriptor.usage = TextureUsages::TEXTURE_BINDING
-        | TextureUsages::COPY_DST
-        | TextureUsages::COPY_SRC
-        | TextureUsages::RENDER_ATTACHMENT;
-    let handle = images.add(image);
 
-    for entity in camera_entities.iter() {
-        commands
-            .entity(entity)
-            .insert(bevy::camera::RenderTarget::Image(
-                bevy::camera::ImageRenderTarget {
-                    handle: handle.clone(),
-                    scale_factor: 1.0,
-                },
-            ));
+    for entity in cameras.iter() {
+        commands.entity(entity).insert((
+            bevy::camera::RenderTarget::Image(bevy::camera::ImageRenderTarget {
+                handle: handle.clone(),
+                scale_factor: 1.0,
+            }),
+            BevyRenderTargetApplied,
+        ));
     }
-
-    commands.insert_resource(BevyRenderTargetHandle(handle));
 }
 
-fn bevy_tick_and_capture(
+/// After the settle frames, request a GPU -> CPU copy of the render target.
+/// The pixels arrive through the `ReadbackComplete` observer.
+fn request_bevy_readback(
+    mut commands: Commands,
     mut counter: ResMut<BevyFrameCounter>,
-    images: Res<Assets<Image>>,
     target: Option<Res<BevyRenderTargetHandle>>,
-    mut captured: ResMut<BevyCapturedPixels>,
-    mut exit: MessageWriter<AppExit>,
 ) {
     counter.0 += 1;
-
-    if counter.0 >= SETTLE_FRAMES {
-        if let Some(ref target) = target {
-            if let Some(image) = images.get(&target.0) {
-                if let Some(ref data) = image.data {
-                    if !data.is_empty() {
-                        captured.0 = Some(data.clone());
-                    }
-                }
-            }
+    if counter.0 == SETTLE_FRAMES {
+        if let Some(target) = target {
+            commands.spawn(Readback::texture(target.0.clone()));
         }
-    }
-
-    if captured.0.is_some() || counter.0 >= MAX_FRAMES {
-        exit.write(AppExit::Success);
     }
 }
 
+/// Render `state` through the Bevy renderer and return the GPU readback.
+///
+/// The App is stepped manually with `app.update()`. A `ScheduleRunnerPlugin`
+/// driven `app.run()` loop would consume the App, leaving no world to read the
+/// captured pixels from. Reading `Assets<Image>` instead would only return
+/// the CPU-side fill, never what the GPU rendered.
 fn render_bevy(state: MapState) -> Option<Vec<u8>> {
-    let mut app = App::new();
+    let _guard = BEVY_GPU_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let scene = BevySceneTiles {
+        tiles: state.visible_tiles().to_vec(),
+        terrain: state.terrain_meshes().to_vec(),
+    };
 
+    let mut app = App::new();
     app.add_plugins(
+        // No winit: the harness renders off-screen and creates one App per
+        // test. Bevy 0.20's winit backend refuses to build a second event
+        // loop in one process (`RecreationAttempt`) and needs a display
+        // server on Linux. LogPlugin is disabled because each App would try
+        // to install the process-global logger again.
         DefaultPlugins
+            .build()
+            .disable::<bevy::winit::WinitPlugin>()
+            .disable::<bevy::log::LogPlugin>()
             .set(WindowPlugin {
                 primary_window: None,
                 ..default()
@@ -311,12 +370,12 @@ fn render_bevy(state: MapState) -> Option<Vec<u8>> {
                     backends: Some(bevy::render::settings::Backends::all()),
                     ..default()
                 })),
+                // A fixed capture frame must not race cold shader compilation.
+                synchronous_pipeline_compilation: true,
                 ..default()
             })
             .set(bevy::image::ImagePlugin::default()),
     );
-
-    app.add_plugins(ScheduleRunnerPlugin::run_loop(Duration::from_millis(16)));
 
     app.insert_resource(RustialBevyConfig {
         viewport: (WIDTH, HEIGHT),
@@ -324,19 +383,35 @@ fn render_bevy(state: MapState) -> Option<Vec<u8>> {
     });
     app.add_plugins(RustialBevyPlugin);
 
-    // Overwrite the MapState with the canonical scene.
-    app.insert_resource(MapStateResource::new(state));
-
+    app.insert_resource(PendingBevyScene(Some(state)));
+    app.add_systems(PostStartup, install_bevy_scene);
+    app.insert_resource(scene);
     app.insert_resource(BevyFrameCounter(0));
     app.init_resource::<BevyCapturedPixels>();
 
-    app.add_systems(PostStartup, setup_bevy_render_target);
-    app.add_systems(Update, bevy_tick_and_capture);
+    app.add_systems(
+        PreUpdate,
+        preserve_bevy_scene_tiles.in_set(RustialSet::Host),
+    );
+    app.add_systems(Update, (setup_bevy_render_target, request_bevy_readback));
+    app.add_observer(
+        |trigger: On<ReadbackComplete>, mut captured: ResMut<BevyCapturedPixels>| {
+            let data = &**trigger.event();
+            if !data.is_empty() {
+                captured.0 = Some(data.clone());
+            }
+        },
+    );
 
-    app.run();
+    // Plugins must be finalised before the first manual update.
+    app.finish();
+    app.cleanup();
 
-    let captured = app.world().resource::<BevyCapturedPixels>();
-    captured.0.clone()
+    for _ in 0..MAX_FRAMES {
+        app.update();
+    }
+    let out = app.world().resource::<BevyCapturedPixels>().0.clone();
+    out
 }
 
 // ---------------------------------------------------------------------------
@@ -345,11 +420,6 @@ fn render_bevy(state: MapState) -> Option<Vec<u8>> {
 
 #[test]
 fn cross_renderer_produces_structurally_equivalent_output() {
-    if cfg!(target_os = "windows") {
-        eprintln!("Skipping cross-parity test on Windows: the Bevy headless event loop must run on the main thread");
-        return;
-    }
-
     // 1. Build the canonical scene.
     let Some((state, visible_tiles)) = build_canonical_scene() else {
         eprintln!("Skipping cross-parity test: could not build canonical scene");
@@ -497,11 +567,6 @@ fn cross_renderer_produces_structurally_equivalent_output() {
 /// scene without comparing the two.
 #[test]
 fn both_renderers_produce_non_trivial_output() {
-    if cfg!(target_os = "windows") {
-        eprintln!("Skipping both-renderers test on Windows: the Bevy headless event loop must run on the main thread");
-        return;
-    }
-
     let Some((state, visible_tiles)) = build_canonical_scene() else {
         eprintln!("Skipping: could not build canonical scene");
         return;
@@ -542,10 +607,6 @@ fn both_renderers_produce_non_trivial_output() {
 
 #[test]
 fn point_cloud_cross_renderer_produces_structurally_equivalent_output() {
-    if cfg!(target_os = "windows") {
-        eprintln!("Skipping point-cloud cross-parity test on Windows: the Bevy headless event loop must run on the main thread");
-        return;
-    }
     let (state, visible_tiles) = build_point_cloud_scene(false, false);
 
     let wgpu_pixels = match render_wgpu(&state, &visible_tiles) {
@@ -591,10 +652,6 @@ fn point_cloud_cross_renderer_produces_structurally_equivalent_output() {
 
 #[test]
 fn point_cloud_cross_renderer_value_update_changes_both_outputs() {
-    if cfg!(target_os = "windows") {
-        eprintln!("Skipping point-cloud cross-parity update test on Windows: the Bevy headless event loop must run on the main thread");
-        return;
-    }
     let (wgpu_initial_state, visible_tiles) = build_point_cloud_scene(false, false);
     let (wgpu_updated_state, _) = build_point_cloud_scene(true, false);
 
@@ -681,10 +738,6 @@ fn build_grid_extrusion_scene(updated: bool) -> (MapState, Vec<VisibleTile>) {
 
 #[test]
 fn grid_extrusion_cross_renderer_produces_structurally_equivalent_output() {
-    if cfg!(target_os = "windows") {
-        eprintln!("Skipping grid-extrusion cross-parity test on Windows: Bevy headless event loop requires main thread");
-        return;
-    }
     let (state, visible_tiles) = build_grid_extrusion_scene(false);
     let wgpu_pixels = match render_wgpu(&state, &visible_tiles) {
         Some(p) => p,
@@ -715,10 +768,6 @@ fn grid_extrusion_cross_renderer_produces_structurally_equivalent_output() {
 
 #[test]
 fn grid_extrusion_cross_renderer_value_update_changes_both_outputs() {
-    if cfg!(target_os = "windows") {
-        eprintln!("Skipping grid-extrusion cross-parity update test on Windows");
-        return;
-    }
     let (wgpu_initial_state, visible_tiles) = build_grid_extrusion_scene(false);
     let (wgpu_updated_state, _) = build_grid_extrusion_scene(true);
     let wgpu_initial = match render_wgpu(&wgpu_initial_state, &visible_tiles) {
@@ -813,10 +862,6 @@ fn build_column_scene(updated: bool) -> (MapState, Vec<VisibleTile>) {
 
 #[test]
 fn column_cross_renderer_produces_structurally_equivalent_output() {
-    if cfg!(target_os = "windows") {
-        eprintln!("Skipping column cross-parity test on Windows: Bevy headless event loop requires main thread");
-        return;
-    }
     let (state, visible_tiles) = build_column_scene(false);
     let wgpu_pixels = match render_wgpu(&state, &visible_tiles) {
         Some(p) => p,
@@ -847,10 +892,6 @@ fn column_cross_renderer_produces_structurally_equivalent_output() {
 
 #[test]
 fn column_cross_renderer_value_update_changes_both_outputs() {
-    if cfg!(target_os = "windows") {
-        eprintln!("Skipping column cross-parity update test on Windows");
-        return;
-    }
     let (wgpu_initial_state, visible_tiles) = build_column_scene(false);
     let (wgpu_updated_state, _) = build_column_scene(true);
     let wgpu_initial = match render_wgpu(&wgpu_initial_state, &visible_tiles) {
@@ -965,16 +1006,8 @@ fn vector_scene(layer: VectorLayer, pitched: bool) -> (MapState, Vec<VisibleTile
     (state, Vec::new())
 }
 
-/// Run a per-kind vector parity check. The Bevy half is skipped on
-/// Windows (its headless event loop must run on the main thread).
+/// Run a per-kind vector parity check against both renderers.
 fn run_vector_parity(label: &str, build: impl Fn() -> (MapState, Vec<VisibleTile>)) {
-    if cfg!(target_os = "windows") {
-        eprintln!(
-            "Skipping {label} vector cross-parity test on Windows: \
-             Bevy headless event loop requires main thread"
-        );
-        return;
-    }
     let (state, visible_tiles) = build();
     let wgpu_pixels = match render_wgpu(&state, &visible_tiles) {
         Some(p) => p,

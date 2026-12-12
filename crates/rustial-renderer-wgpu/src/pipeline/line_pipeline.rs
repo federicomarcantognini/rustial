@@ -1,20 +1,36 @@
 //! Dedicated line render pipeline with dash-pattern support.
 
+use bytemuck::{Pod, Zeroable};
+
 use crate::gpu::depth::DEPTH_FORMAT;
 use crate::gpu::line_vertex::LineVertex;
 use crate::gpu::VertexLayout;
 use crate::pipeline::uniforms::ViewProjUniform;
 
+/// Per-batch line style uniform shared by the solid and patterned line
+/// shaders: `[dash_length, gap_length, cap_round, 0]`.
+///
+/// Line style is a property of each line layer, so it lives in its own
+/// small per-batch buffer instead of the frame-global `ViewProjUniform`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Pod, Zeroable)]
+pub struct LineStyleUniform {
+    /// `[dash_length, gap_length, cap_round, 0]` in world-space meters.
+    pub params: [f32; 4],
+}
+
 /// The dedicated line rendering pipeline.
 ///
 /// Uses a specialised vertex format with per-vertex distance-along-line
-/// data for GPU-evaluated dash patterns, and an extended uniform buffer
-/// that carries line-style parameters.
+/// data for GPU-evaluated dash patterns. Group 0 is the frame-global
+/// view-projection uniform; group 1 is the per-batch [`LineStyleUniform`].
 pub struct LinePipeline {
     /// Render pipeline configured for line drawing with dashes.
     pub pipeline: wgpu::RenderPipeline,
-    /// Bind group layout for frame-global view-projection + line-style uniforms.
+    /// Bind group layout (group 0) for the frame-global view-projection uniform.
     pub uniform_bind_group_layout: wgpu::BindGroupLayout,
+    /// Bind group layout (group 1) for the per-batch [`LineStyleUniform`].
+    pub style_bind_group_layout: wgpu::BindGroupLayout,
 }
 
 impl LinePipeline {
@@ -42,9 +58,29 @@ impl LinePipeline {
                 }],
             });
 
+        let style_bind_group_layout =
+            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("line_style_bgl"),
+                entries: &[wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: wgpu::BufferSize::new(
+                            std::mem::size_of::<LineStyleUniform>() as u64,
+                        ),
+                    },
+                    count: None,
+                }],
+            });
+
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("line_pipeline_layout"),
-            bind_group_layouts: &[Some(&uniform_bind_group_layout)],
+            bind_group_layouts: &[
+                Some(&uniform_bind_group_layout),
+                Some(&style_bind_group_layout),
+            ],
             immediate_size: 0,
         });
 
@@ -88,6 +124,7 @@ impl LinePipeline {
         Self {
             pipeline,
             uniform_bind_group_layout,
+            style_bind_group_layout,
         }
     }
 }

@@ -3,19 +3,22 @@
 use crate::gpu::depth::DEPTH_FORMAT;
 use crate::gpu::line_pattern_vertex::LinePatternVertex;
 use crate::gpu::VertexLayout;
+use crate::pipeline::line_pipeline::LineStyleUniform;
 use crate::pipeline::uniforms::ViewProjUniform;
 
 /// The line-pattern rendering pipeline.
 ///
 /// Uses a two-group bind layout:
-/// - Group 0: view-projection + line-style uniform (binding 0)
-/// - Group 1: pattern texture (binding 0) + sampler (binding 1)
+/// - Group 0: frame-global view-projection uniform (binding 0)
+/// - Group 1: pattern texture (binding 0) + sampler (binding 1) +
+///   per-batch [`LineStyleUniform`] (binding 2)
 pub struct LinePatternPipeline {
     /// Render pipeline configured for patterned line rendering.
     pub pipeline: wgpu::RenderPipeline,
-    /// Bind group layout (group 0) for view-projection + line-style uniforms.
+    /// Bind group layout (group 0) for the frame-global view-projection uniform.
     pub uniform_bind_group_layout: wgpu::BindGroupLayout,
-    /// Bind group layout (group 1) for per-batch pattern texture + sampler.
+    /// Bind group layout (group 1) for per-batch pattern texture, sampler
+    /// and line style.
     pub texture_bind_group_layout: wgpu::BindGroupLayout,
 }
 
@@ -27,8 +30,7 @@ impl LinePatternPipeline {
             source: wgpu::ShaderSource::Wgsl(include_str!("../shaders/line_pattern.wgsl").into()),
         });
 
-        // Group 0: uniforms (same layout as solid line — ViewProjUniform
-        // which contains the line_style vec4).
+        // Group 0: frame-global view-projection uniform (same as solid line).
         let uniform_bind_group_layout =
             device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
                 label: Some("line_pattern_uniform_bgl"),
@@ -46,7 +48,7 @@ impl LinePatternPipeline {
                 }],
             });
 
-        // Group 1: pattern texture + sampler.
+        // Group 1: per-batch pattern texture + sampler + line style.
         let texture_bind_group_layout =
             device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
                 label: Some("line_pattern_texture_bgl"),
@@ -65,6 +67,19 @@ impl LinePatternPipeline {
                         binding: 1,
                         visibility: wgpu::ShaderStages::FRAGMENT,
                         ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                        count: None,
+                    },
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 2,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Buffer {
+                            ty: wgpu::BufferBindingType::Uniform,
+                            has_dynamic_offset: false,
+                            min_binding_size: wgpu::BufferSize::new(std::mem::size_of::<
+                                LineStyleUniform,
+                            >()
+                                as u64),
+                        },
                         count: None,
                     },
                 ],

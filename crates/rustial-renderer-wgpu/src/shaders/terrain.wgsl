@@ -21,6 +21,13 @@ struct TileUniforms {
     scene_origin: vec4<f32>, // (x, y, z, projection_kind)
     elev_params: vec4<f32>,  // (exaggeration, skirt_base, min_elev, max_elev)
     elev_region: vec4<f32>,  // (u_min, v_min, u_max, v_max) in the source DEM texture
+    // (u_min, v_min, u_max, v_max) of this tile's colour inside its atlas
+    // page. The shared grid only carries tile-local UVs, so every pass that
+    // samples an atlas must remap through this rect (see
+    // `terrain_atlas_uv_rect` in renderer.rs). Unused by passes without an
+    // atlas texture, but declared everywhere so all terrain passes share
+    // one `TerrainTileUniform` layout.
+    atlas_uv_rect: vec4<f32>,
 };
 
 struct TerrainVertexInput {
@@ -155,7 +162,9 @@ fn aerial_perspective(base: vec3<f32>, fog_rgb: vec3<f32>, fog_t: f32, slope: f3
 
 @fragment
 fn fs_main(in: TerrainVertexOutput) -> @location(0) vec4<f32> {
-    let base_color = textureSample(terrain_texture, terrain_sampler, in.tex_coord);
+    // `tex_coord` is tile-local; remap it into this tile's atlas slot.
+    let atlas_uv = mix(tile.atlas_uv_rect.xy, tile.atlas_uv_rect.zw, in.tex_coord);
+    let base_color = textureSample(terrain_texture, terrain_sampler, atlas_uv);
 
     var n = compute_terrain_normal(in.tex_coord, tile.elev_params.x);
 

@@ -139,6 +139,13 @@ struct TerrainTileUniform {
     scene_origin: [f32; 4],
     elev_params: [f32; 4],
     elev_region: [f32; 4],
+    /// Tile colour rect inside its atlas page as `(u_min, v_min, u_max, v_max)`.
+    ///
+    /// The shared terrain grid only carries tile-local `[0, 1]` UVs, so the
+    /// textured passes remap through this rect in the fragment shader. It
+    /// composes the parent-fallback texture region with the atlas slot inset
+    /// (both affine), see [`WgpuMapRenderer::terrain_atlas_uv_rect`].
+    atlas_uv_rect: [f32; 4],
 }
 
 struct SharedTerrainGridMesh {
@@ -721,6 +728,10 @@ struct CachedTerrainTileBind {
     origin_key: SceneOriginKey,
     /// Elevation data generation when this entry was created.
     generation: u64,
+    /// Atlas rect baked into the uniform. Atlas slots move on eviction and
+    /// the colour source changes when a parent fallback is replaced by the
+    /// real tile, so a changed rect must rebuild the entry.
+    atlas_uv_rect: [f32; 4],
 }
 
 /// Cache key for per-tile terrain uniform/bind-group entries.
@@ -729,6 +740,16 @@ struct TerrainTileBindKey {
     tile: TileId,
     /// Which pipeline family created this entry.
     pipeline: TerrainPipelineKind,
+}
+
+/// Frame-wide inputs shared by every per-tile terrain bind-group refresh.
+#[derive(Clone, Copy)]
+struct TerrainTileBindContext<'a> {
+    state: &'a MapState,
+    /// Camera-relative origin the tile uniforms are expressed against.
+    scene_origin: DVec3,
+    /// Used to resolve parent-fallback colour tiles for the atlas UV rect.
+    visible_tiles: &'a [VisibleTile],
 }
 
 /// Distinguish terrain vs terrain-data vs hillshade pipeline bind groups.
@@ -1426,6 +1447,8 @@ pub struct WgpuMapRenderer {
     tile_batch_cache_key: Option<TileBatchCacheKey>,
     /// Cached vector batch GPU buffers from the previous frame.
     cached_vector_batches: Vec<Option<VectorBatchEntry>>,
+    /// Basic symbol marker batches (`VectorRenderMode::Symbol` meshes).
+    cached_symbol_marker_batches: Vec<Option<VectorBatchEntry>>,
     /// Cache key for the current vector batch buffers.
     vector_batch_cache_key: Option<VectorBatchCacheKey>,
     /// Cached fill-extrusion batch GPU buffers from the previous frame.
@@ -2357,6 +2380,7 @@ impl WgpuMapRenderer {
             cached_tile_batches: Vec::new(),
             tile_batch_cache_key: None,
             cached_vector_batches: Vec::new(),
+            cached_symbol_marker_batches: Vec::new(),
             vector_batch_cache_key: None,
             cached_fill_extrusion_batches: Vec::new(),
             cached_fill_batches: Vec::new(),
@@ -3651,6 +3675,16 @@ impl WgpuMapRenderer {
                 .filter(|mesh| mesh.render_mode == VectorRenderMode::Generic)
                 .map(|mesh| build_vector_batch(params.device, mesh, scene_camera_origin))
                 .collect();
+            // Basic symbol markers are pre-tessellated, vertex-coloured quads
+            // (text/icon symbols go through placed symbols instead), so they
+            // reuse the generic vertex format but draw with the non-depth-
+            // writing marker pipeline and are never draped.
+            self.cached_symbol_marker_batches = params
+                .vector_meshes
+                .iter()
+                .filter(|mesh| mesh.render_mode == VectorRenderMode::Symbol)
+                .map(|mesh| build_vector_batch(params.device, mesh, scene_camera_origin))
+                .collect();
             self.cached_fill_batches = params
                 .vector_meshes
                 .iter()
@@ -3698,7 +3732,14 @@ impl WgpuMapRenderer {
                 .filter(|mesh| {
                     mesh.render_mode == VectorRenderMode::Line && mesh.line_pattern.is_none()
                 })
-                .map(|mesh| build_line_batch(params.device, mesh, scene_camera_origin))
+                .map(|mesh| {
+                    build_line_batch(
+                        params.device,
+                        mesh,
+                        scene_camera_origin,
+                        &self.line_pipeline.style_bind_group_layout,
+                    )
+                })
                 .collect();
             self.cached_line_pattern_batches = params
                 .vector_meshes
@@ -3868,32 +3909,25 @@ impl WgpuMapRenderer {
         if use_shared_terrain {
             for mesh in terrain_meshes {
                 self.get_or_create_shared_grid(params.device, mesh.grid_resolution);
-                let scene_origin = scene_camera_origin;
                 // Prepare terrain tile bind groups for all three pipeline kinds.
-                self.get_or_create_terrain_tile_bind(
-                    params.device,
-                    params.queue,
-                    mesh,
-                    params.state,
-                    scene_origin,
+                let ctx = TerrainTileBindContext {
+                    state: params.state,
+                    scene_origin: scene_camera_origin,
+                    visible_tiles: params.visible_tiles,
+                };
+                for kind in [
                     TerrainPipelineKind::Terrain,
-                );
-                self.get_or_create_terrain_tile_bind(
-                    params.device,
-                    params.queue,
-                    mesh,
-                    params.state,
-                    scene_origin,
                     TerrainPipelineKind::TerrainData,
-                );
-                self.get_or_create_terrain_tile_bind(
-                    params.device,
-                    params.queue,
-                    mesh,
-                    params.state,
-                    scene_origin,
                     TerrainPipelineKind::Hillshade,
-                );
+                ] {
+                    self.get_or_create_terrain_tile_bind(
+                        params.device,
+                        params.queue,
+                        mesh,
+                        &ctx,
+                        kind,
+                    );
+                }
             }
         }
 
@@ -4390,6 +4424,9 @@ impl WgpuMapRenderer {
                     // (HeatmapAccumulation → HeatmapColormap) rather than
                     // directly into the opaque scene.
                     self.render_image_overlay_batches(&mut pass);
+                    // Basic markers sit with the symbol family: after the
+                    // geometry layers, just before placed text/icon glyphs.
+                    self.render_symbol_marker_batches(&mut pass);
                     self.render_symbol_batch(&mut pass);
 
                     if !frame.models.is_empty() {
@@ -5028,6 +5065,26 @@ impl WgpuMapRenderer {
         }
     }
 
+    /// Draw basic symbol markers with the non-depth-writing marker pipeline
+    /// so each layer's fill quad paints over its own coplanar halo quad.
+    fn render_symbol_marker_batches<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>) {
+        let mut batches = self
+            .cached_symbol_marker_batches
+            .iter()
+            .flatten()
+            .peekable();
+        if batches.peek().is_none() {
+            return;
+        }
+        pass.set_pipeline(&self.vector_pipeline.symbol_marker_pipeline);
+        pass.set_bind_group(0, &self.vector_uniform_bind_group, &[]);
+        for batch in batches {
+            pass.set_vertex_buffer(0, batch.vertex_buffer.slice(..));
+            pass.set_index_buffer(batch.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+            pass.draw_indexed(0..batch.index_count, 0, 0..1);
+        }
+    }
+
     // -- Batched fill rendering -------------------------------------------
 
     /// Draw each non-empty fill layer with per-batch fill params.
@@ -5101,6 +5158,9 @@ impl WgpuMapRenderer {
                 pass.set_bind_group(0, &self.line_uniform_bind_group, &[]);
                 pipeline_set = true;
             }
+            // Dash/gap/cap style differs per layer, so group 1 is rebound
+            // for every batch.
+            pass.set_bind_group(1, &batch.style_bind_group, &[]);
 
             pass.set_vertex_buffer(0, batch.vertex_buffer.slice(..));
             pass.set_index_buffer(batch.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
@@ -5909,10 +5969,14 @@ impl WgpuMapRenderer {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         mesh: &TerrainMeshData,
-        state: &MapState,
-        scene_origin: DVec3,
+        ctx: &TerrainTileBindContext<'_>,
         pipeline_kind: TerrainPipelineKind,
     ) -> Option<()> {
+        let TerrainTileBindContext {
+            state,
+            scene_origin,
+            visible_tiles,
+        } = *ctx;
         let elevation = mesh.elevation_texture.as_ref()?;
         let key = TerrainTileBindKey {
             tile: mesh.tile,
@@ -5920,9 +5984,21 @@ impl WgpuMapRenderer {
         };
         let origin_key = exact_scene_origin_key(scene_origin);
 
+        // A textured pass without an atlas slot has nothing valid to sample:
+        // drop any stale entry so the draw loop skips this tile instead of
+        // sampling whatever slot the old rect pointed at.
+        let Some(atlas_uv_rect) = self.terrain_atlas_uv_rect(mesh, visible_tiles, pipeline_kind)
+        else {
+            self.terrain_tile_bind_cache.remove(&key);
+            return None;
+        };
+
         // Check if already cached and valid.
         if let Some(cached) = self.terrain_tile_bind_cache.get(&key) {
-            if cached.origin_key == origin_key && cached.generation == mesh.generation {
+            if cached.origin_key == origin_key
+                && cached.generation == mesh.generation
+                && cached.atlas_uv_rect == atlas_uv_rect
+            {
                 return Some(());
             }
         }
@@ -5976,7 +6052,8 @@ impl WgpuMapRenderer {
         }
 
         // Build the tile uniform and bind group.
-        let tile_uniform = build_terrain_tile_uniform(mesh, elevation, state, scene_origin);
+        let tile_uniform =
+            build_terrain_tile_uniform(mesh, elevation, state, scene_origin, atlas_uv_rect);
 
         let uniform_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some(&format!(
@@ -6020,9 +6097,51 @@ impl WgpuMapRenderer {
                 bind_group,
                 origin_key,
                 generation: mesh.generation,
+                atlas_uv_rect,
             },
         );
         Some(())
+    }
+
+    /// Atlas UV rect for a shared-grid terrain tile, or `None` when the
+    /// textured pass has no resident atlas slot for it yet.
+    ///
+    /// Mirrors the materialized path in `build_terrain_batches`: tile UVs go
+    /// through the (possibly parent-fallback) texture region and then the
+    /// atlas slot inset. Both maps are affine, so mapping the two corners
+    /// yields a rect the shader can apply with a single `mix`.
+    fn terrain_atlas_uv_rect(
+        &self,
+        mesh: &TerrainMeshData,
+        visible_tiles: &[VisibleTile],
+        pipeline_kind: TerrainPipelineKind,
+    ) -> Option<[f32; 4]> {
+        match pipeline_kind {
+            // The data pass writes positions only and samples no atlas.
+            TerrainPipelineKind::TerrainData => Some([0.0, 0.0, 1.0, 1.0]),
+            TerrainPipelineKind::Terrain => {
+                let actual =
+                    find_terrain_texture_actual(mesh.tile, visible_tiles).unwrap_or(mesh.tile);
+                let region = self.tile_atlas.get(&actual)?;
+                let texture_region = VisibleTile {
+                    target: mesh.tile,
+                    actual,
+                    data: None,
+                    fade_opacity: 1.0,
+                }
+                .texture_region();
+                let [u0, v0] = region.remap_uv(texture_region.u_min, texture_region.v_min);
+                let [u1, v1] = region.remap_uv(texture_region.u_max, texture_region.v_max);
+                Some([u0, v0, u1, v1])
+            }
+            // Hillshade rasters are keyed by the terrain tile itself.
+            TerrainPipelineKind::Hillshade => {
+                let region = self.hillshade_atlas.get(&mesh.tile)?;
+                let [u0, v0] = region.remap_uv(0.0, 0.0);
+                let [u1, v1] = region.remap_uv(1.0, 1.0);
+                Some([u0, v0, u1, v1])
+            }
+        }
     }
 
     fn render_shared_terrain_tiles<'a>(
@@ -8387,6 +8506,7 @@ fn build_terrain_tile_uniform(
     elevation: &rustial_engine::TerrainElevationTexture,
     state: &MapState,
     scene_origin: DVec3,
+    atlas_uv_rect: [f32; 4],
 ) -> TerrainTileUniform {
     let nw = rustial_math::tile_to_geo(&mesh.tile);
     let se = rustial_math::tile_xy_to_geo(
@@ -8426,6 +8546,7 @@ fn build_terrain_tile_uniform(
             elev_region.u_max,
             elev_region.v_max,
         ],
+        atlas_uv_rect,
     }
 }
 

@@ -12,17 +12,24 @@
 //   - linear edge AA for ribbon body geometry
 //   - horizon fog blending
 
+// Leading fields of the frame-global `ViewProjUniform`; the remaining
+// fields of that buffer are not needed here.
 struct Uniforms {
     view_proj:   mat4x4<f32>,
     fog_color:   vec4<f32>,
     eye_pos:     vec4<f32>,
     fog_params:  vec4<f32>,   // (start, end, density, 0)
-    // Line-specific uniforms packed into a spare vec4:
-    //   line_style.x = dash_length   (world-space meters)
-    //   line_style.y = gap_length    (world-space meters)
-    //   line_style.z = cap_round (1.0 = round, 0.0 = butt)
-    //   line_style.w = 0 (reserved)
-    line_style:  vec4<f32>,
+};
+
+// Per-batch line style (group 1). It used to be read as a fifth field of
+// the frame-global uniform, which actually aliased `hillshade_highlight`
+// and turned every solid line into a 1 m dash / 1 m gap stipple.
+//   params.x = dash_length   (world-space meters)
+//   params.y = gap_length    (world-space meters)
+//   params.z = cap_round (1.0 = round, 0.0 = butt)
+//   params.w = 0 (reserved)
+struct LineStyle {
+    params: vec4<f32>,
 };
 
 struct LineVertexInput {
@@ -45,6 +52,9 @@ struct LineVertexOutput {
 @group(0) @binding(0)
 var<uniform> u: Uniforms;
 
+@group(1) @binding(0)
+var<uniform> style: LineStyle;
+
 @vertex
 fn vs_main(in: LineVertexInput) -> LineVertexOutput {
     var out: LineVertexOutput;
@@ -60,9 +70,9 @@ fn vs_main(in: LineVertexInput) -> LineVertexOutput {
 @fragment
 fn fs_main(in: LineVertexOutput) -> @location(0) vec4<f32> {
     // --- Dash pattern ---
-    let dash_len = u.line_style.x;
-    let gap_len  = u.line_style.y;
-    let cap_round = u.line_style.z;
+    let dash_len = style.params.x;
+    let gap_len  = style.params.y;
+    let cap_round = style.params.z;
     let cycle = dash_len + gap_len;
 
     var alpha = in.color.a;

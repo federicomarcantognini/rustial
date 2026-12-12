@@ -77,9 +77,11 @@ impl HillshadePipeline {
             device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
                 label: Some("hillshade_tile_bgl"),
                 entries: &[
+                    // The fragment stage reads `atlas_uv_rect` to locate the
+                    // tile's slot in the hillshade atlas page.
                     wgpu::BindGroupLayoutEntry {
                         binding: 0,
-                        visibility: wgpu::ShaderStages::VERTEX,
+                        visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
                         ty: wgpu::BindingType::Buffer {
                             ty: wgpu::BufferBindingType::Uniform,
                             has_dynamic_offset: false,
