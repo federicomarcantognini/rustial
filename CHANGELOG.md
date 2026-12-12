@@ -14,6 +14,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   replaceable `SymbolGlyphProvider` resource (default
   `ProceduralGlyphProvider`). Labels are drawn by one `SymbolTextEntity` mesh,
   which is rebuilt only when the label content or glyph set changes.
+- The required Bevy GPU gate now verifies that vector fill, solid and dashed
+  lines, text, circles, and symbols change rendered pixels, and that dashed
+  output differs from solid output. A no-GPU test parses every embedded WESL
+  shader source.
 
 ### Fixed
 - Bevy line shader (`vector_line.wesl`) now applies the layer's dash/gap

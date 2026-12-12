@@ -153,13 +153,15 @@ jobs:
           restore-keys: no-debug-gpu-render-
 
       # Required tier: `#[ignore]`d (flaky-with-owner) tests are skipped;
-      # every other headless render test must obtain the lavapipe adapter
-      # (enforced by RUSTIAL_REQUIRE_GPU) and pass.
+      # Every headless render test must obtain the lavapipe adapter
+      # (enforced by RUSTIAL_REQUIRE_GPU) and pass. The Bevy shader source
+      # syntax test also runs here; the image-delta assertions exercise the
+      # fill, line, dash, text, circle, and symbol material pipelines.
       - name: Run required headless render tests
         run: cargo test -p rustial-renderer-wgpu --test headless_render -- --nocapture
 
-      - name: Run required Bevy headless render tests
-        run: cargo test -p rustial-renderer-bevy --test parity_test -j 1 -- --test-threads=1 --nocapture
+      - name: Run required Bevy shader and headless render tests
+        run: cargo test -p rustial-renderer-bevy --test parity_test --test shader_sources -j 1 -- --test-threads=1 --nocapture
 
   # -------------------------------------------------------------------
   # GPU parity / quarantine (NON-BLOCKING, software renderer)

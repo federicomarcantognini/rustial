@@ -1,0 +1,72 @@
+const EMBEDDED_SHADERS: [(&str, &str); 16] = [
+    ("drape.wesl", include_str!("../src/shaders/drape.wesl")),
+    (
+        "hillshade_overlay.wesl",
+        include_str!("../src/shaders/hillshade_overlay.wesl"),
+    ),
+    (
+        "grid_scalar_overlay.wesl",
+        include_str!("../src/shaders/grid_scalar_overlay.wesl"),
+    ),
+    (
+        "tile_fog.wesl",
+        include_str!("../src/shaders/tile_fog.wesl"),
+    ),
+    (
+        "vector_fill.wesl",
+        include_str!("../src/shaders/vector_fill.wesl"),
+    ),
+    (
+        "vector_line.wesl",
+        include_str!("../src/shaders/vector_line.wesl"),
+    ),
+    (
+        "vector_generic.wesl",
+        include_str!("../src/shaders/vector_generic.wesl"),
+    ),
+    (
+        "vector_circle.wesl",
+        include_str!("../src/shaders/vector_circle.wesl"),
+    ),
+    (
+        "vector_heatmap.wesl",
+        include_str!("../src/shaders/vector_heatmap.wesl"),
+    ),
+    (
+        "vector_fill_extrusion.wesl",
+        include_str!("../src/shaders/vector_fill_extrusion.wesl"),
+    ),
+    (
+        "vector_symbol.wesl",
+        include_str!("../src/shaders/vector_symbol.wesl"),
+    ),
+    (
+        "vector_symbol_text.wesl",
+        include_str!("../src/shaders/vector_symbol_text.wesl"),
+    ),
+    (
+        "map_marker.wesl",
+        include_str!("../src/shaders/map_marker.wesl"),
+    ),
+    (
+        "instanced_bars.wesl",
+        include_str!("../src/shaders/instanced_bars.wesl"),
+    ),
+    (
+        "instanced_agents.wesl",
+        include_str!("../src/shaders/instanced_agents.wesl"),
+    ),
+    (
+        "instanced_halos.wesl",
+        include_str!("../src/shaders/instanced_halos.wesl"),
+    ),
+];
+
+#[test]
+fn embedded_wesl_sources_parse() {
+    for (name, source) in EMBEDDED_SHADERS {
+        source
+            .parse::<wesl::syntax::TranslationUnit>()
+            .unwrap_or_else(|error| panic!("{name} failed to parse: {error}"));
+    }
+}

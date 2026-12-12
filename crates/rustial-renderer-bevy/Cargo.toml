@@ -40,6 +40,7 @@ wasm-bindgen-futures = { version = "0.4", optional = true }
 
 [dev-dependencies]
 criterion = "0.5"
+wesl = "0.6"
 
 [[bench]]
 name = "instanced_bars"

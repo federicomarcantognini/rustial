@@ -18,7 +18,8 @@ use bevy::render::RenderPlugin;
 use rustial_engine as rustial_math;
 use rustial_engine::{
     build_terrain_mesh, prepare_hillshade_raster, tile_bounds_world, CameraProjection,
-    DecodedImage, ElevationGrid, HillshadeLayer, MapState, TerrainMeshData, TileData, TileId,
+    DecodedImage, ElevationGrid, Feature, FeatureCollection, Geometry, HillshadeLayer, LineString,
+    MapState, Point, PropertyValue, TerrainMeshData, TileData, TileId, VectorLayer, VectorStyle,
     VisibleTile, WebMercator, WorldCoord,
 };
 use rustial_renderer_bevy::MapCamera;
@@ -216,6 +217,157 @@ fn build_point_cloud_scene(updated: bool, off_origin: bool) -> MapState {
     state
 }
 
+fn vector_test_scene(layer: Option<VectorLayer>) -> MapState {
+    let mut state = MapState::new();
+    state.set_viewport(WIDTH, HEIGHT);
+    state.set_camera_target(rustial_math::GeoCoord::from_lat_lon(0.0, 0.0));
+    state.set_camera_distance(800.0);
+    state.update_camera(1.0 / 60.0);
+    if let Some(layer) = layer {
+        state.push_layer(Box::new(layer));
+    }
+    state.update();
+    state.update();
+    state
+}
+
+fn line_features() -> FeatureCollection {
+    FeatureCollection {
+        features: vec![Feature {
+            geometry: Geometry::LineString(LineString {
+                coords: vec![
+                    rustial_math::GeoCoord::from_lat_lon(-0.002, -0.002),
+                    rustial_math::GeoCoord::from_lat_lon(0.0, 0.002),
+                    rustial_math::GeoCoord::from_lat_lon(0.002, -0.002),
+                ],
+            }),
+            properties: Default::default(),
+        }],
+    }
+}
+
+fn vector_test_scenes() -> Vec<(&'static str, MapState)> {
+    let fill = VectorLayer::new(
+        "gpu-test-fill",
+        FeatureCollection {
+            features: vec![Feature {
+                geometry: Geometry::Polygon(rustial_engine::Polygon {
+                    exterior: vec![
+                        rustial_math::GeoCoord::from_lat_lon(-0.002, -0.002),
+                        rustial_math::GeoCoord::from_lat_lon(-0.002, 0.002),
+                        rustial_math::GeoCoord::from_lat_lon(0.002, 0.002),
+                        rustial_math::GeoCoord::from_lat_lon(0.002, -0.002),
+                        rustial_math::GeoCoord::from_lat_lon(-0.002, -0.002),
+                    ],
+                    interiors: Vec::new(),
+                }),
+                properties: Default::default(),
+            }],
+        },
+        VectorStyle::fill([1.0, 0.0, 0.0, 1.0], [0.0, 0.0, 0.0, 1.0], 2.0),
+    );
+
+    let line_style = VectorStyle::line([0.0, 0.0, 1.0, 1.0], 12.0);
+    let solid_line = VectorLayer::new("gpu-test-solid-line", line_features(), line_style.clone());
+    let mut dashed_style = line_style;
+    dashed_style.dash_array = Some(vec![40.0, 40.0]);
+    let dashed_line = VectorLayer::new("gpu-test-dashed-line", line_features(), dashed_style);
+
+    let target = rustial_math::GeoCoord::from_lat_lon(0.0, 0.0);
+    let mut label_style = VectorStyle::symbol([0.0, 0.0, 0.0, 1.0], [0.0, 0.0, 0.0, 0.0], 24.0);
+    label_style.symbol_text_field = Some("name".to_owned());
+    let mut label_properties = std::collections::HashMap::new();
+    label_properties.insert(
+        "name".to_owned(),
+        PropertyValue::String("RUSTIAL".to_owned()),
+    );
+    let labels = VectorLayer::new(
+        "gpu-test-text",
+        FeatureCollection {
+            features: vec![Feature {
+                geometry: Geometry::Point(Point { coord: target }),
+                properties: label_properties,
+            }],
+        },
+        label_style,
+    );
+    let circle = VectorLayer::new(
+        "gpu-test-circle",
+        FeatureCollection {
+            features: vec![Feature {
+                geometry: Geometry::Point(Point { coord: target }),
+                properties: Default::default(),
+            }],
+        },
+        VectorStyle::circle([0.0, 1.0, 0.0, 1.0], 16.0, [0.0, 0.0, 0.0, 1.0], 2.0),
+    );
+    let symbol = VectorLayer::new(
+        "gpu-test-symbol",
+        FeatureCollection {
+            features: vec![Feature {
+                geometry: Geometry::Point(Point { coord: target }),
+                properties: Default::default(),
+            }],
+        },
+        VectorStyle::symbol([1.0, 0.0, 1.0, 1.0], [0.0, 0.0, 0.0, 1.0], 24.0),
+    );
+
+    [
+        ("fill", fill),
+        ("solid line", solid_line),
+        ("dashed line", dashed_line),
+        ("text", labels),
+        ("circle", circle),
+        ("symbol", symbol),
+    ]
+    .into_iter()
+    .map(|(name, layer)| (name, vector_test_scene(Some(layer))))
+    .collect()
+}
+
+fn assert_pixels_differ(label: &str, left: &[u8], right: &[u8]) {
+    assert_eq!(
+        left.len(),
+        right.len(),
+        "{label}: rendered image sizes differ"
+    );
+    let changed = rustial_engine::differing_pixel_fraction(left, right, 10);
+    assert!(
+        changed > 0.0005,
+        "{label}: rendered output did not change enough ({:.3}% pixels)",
+        changed * 100.0,
+    );
+}
+
+#[test]
+fn bevy_vector_materials_draw_and_dashed_lines_differ_from_solid() {
+    let _guard = GPU_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+    let baseline = render_headless_pixels(vector_test_scene(None));
+    let Some(baseline) = baseline else {
+        eprintln!("Skipping Bevy vector material test: no GPU readback");
+        return;
+    };
+
+    let mut rendered = Vec::new();
+    for (name, state) in vector_test_scenes() {
+        let pixels = render_headless_pixels(state)
+            .unwrap_or_else(|| panic!("{name}: Bevy vector scene produced no GPU readback"));
+        assert_pixels_differ(name, &pixels, &baseline);
+        rendered.push((name, pixels));
+    }
+    let solid = &rendered
+        .iter()
+        .find(|(name, _)| *name == "solid line")
+        .expect("solid line scene")
+        .1;
+    let dashed = &rendered
+        .iter()
+        .find(|(name, _)| *name == "dashed line")
+        .expect("dashed line scene")
+        .1;
+    assert_pixels_differ("dashed vs solid line", dashed, solid);
+}
+
 #[derive(Resource, Clone)]
 struct CanonicalSceneTiles {
     tiles: Vec<VisibleTile>,
@@ -247,6 +399,15 @@ struct FrameCounter(u32);
 /// Whether the readback entity has been spawned.
 #[derive(Resource)]
 struct ReadbackSpawned(bool);
+
+#[derive(Resource)]
+struct PendingMapState(Option<MapState>);
+
+fn install_map_state(mut commands: Commands, mut pending: ResMut<PendingMapState>) {
+    if let Some(state) = pending.0.take() {
+        commands.insert_resource(MapStateResource::new(state));
+    }
+}
 
 /// Frames to let the pipeline settle before requesting GPU readback.
 const SETTLE_FRAMES: u32 = 25;
@@ -366,8 +527,10 @@ fn build_headless_app(state: MapState) -> App {
     });
     app.add_plugins(RustialBevyPlugin);
 
-    // Overwrite the MapState with our canonical scene.
-    app.insert_resource(MapStateResource::new(state));
+    // Install the scene after plugin startup, which otherwise resets camera
+    // settings from `RustialBevyConfig`.
+    app.insert_resource(PendingMapState(Some(state)));
+    app.add_systems(PostStartup, install_map_state);
 
     // Tracking resources.
     app.insert_resource(FrameCounter(0));
