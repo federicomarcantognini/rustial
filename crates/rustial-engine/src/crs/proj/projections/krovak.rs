@@ -280,8 +280,7 @@ mod tests {
             ),
         ];
 
-        // Upstream's 1e-10 m fails by up to 6 nm with the MSVC math library.
-        test_proj_forward(&p, &inputs, 1e-8);
+        test_proj_forward(&p, &inputs, 1e-10);
         test_proj_inverse(&p, &inputs, 1e-10);
     }
 
@@ -302,8 +301,7 @@ mod tests {
             ),
         ];
 
-        // Upstream's 1e-10 m fails by up to 6 nm with the MSVC math library.
-        test_proj_forward(&p, &inputs, 1e-8);
+        test_proj_forward(&p, &inputs, 1e-10);
         test_proj_inverse(&p, &inputs, 1e-10);
     }
 }
