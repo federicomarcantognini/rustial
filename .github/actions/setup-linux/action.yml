@@ -10,6 +10,15 @@ inputs:
 runs:
   using: composite
   steps:
+    # Every Bevy example links into its own debug binary; the default
+    # runner image leaves too little free disk for the full matrix.
+    - name: Free runner disk space
+      shell: bash
+      run: |
+        sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc \
+          /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+        df -h .
+
     - name: Install Bevy native dependencies
       shell: bash
       run: |
