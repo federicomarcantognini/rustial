@@ -18,6 +18,7 @@ rustdoc-args = ["--cfg", "docsrs"]
 [features]
 default = ["http-tiles"]
 http-tiles = ["dep:reqwest", "dep:tokio", "dep:wasm-bindgen-futures"]
+style-json = ["rustial-engine/style-json"]
 
 [dependencies]
 rustial-engine.workspace = true
@@ -40,6 +41,7 @@ wasm-bindgen-futures = { version = "0.4", optional = true }
 
 [dev-dependencies]
 criterion = "0.5"
+wesl = "0.6"
 
 [[bench]]
 name = "instanced_bars"

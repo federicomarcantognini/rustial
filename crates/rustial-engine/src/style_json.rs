@@ -1113,6 +1113,78 @@ pub struct StyleSpecSource {
 }
 
 impl StyleSpecSource {
+    /// Resolve inline tile metadata and fetched TileJSON for host source
+    /// construction. Explicit style options override fetched metadata, matching
+    /// MapLibre's `loadTileJson`; attribution HTML is retained verbatim.
+    ///
+    /// This does not fetch `url` or construct a runtime source. The host owns
+    /// those operations. Only tiled source types are accepted.
+    pub fn tilejson_metadata(
+        &self,
+        fetched: Option<&TileJson>,
+    ) -> Result<TileJson, crate::TileJsonError> {
+        use crate::{TileJsonError, TileScheme};
+        if !matches!(
+            self.source_type,
+            StyleSpecSourceType::Raster
+                | StyleSpecSourceType::RasterDem
+                | StyleSpecSourceType::Vector
+                | StyleSpecSourceType::RasterArray
+        ) {
+            return Err(TileJsonError::InvalidField {
+                field: "type",
+                reason: "expected a tiled source".into(),
+            });
+        }
+
+        let mut metadata = fetched.cloned().unwrap_or_default();
+        if !self.tiles.is_empty() {
+            metadata.tiles.clone_from(&self.tiles);
+        }
+        if let Some(attribution) = &self.attribution {
+            metadata.attribution = Some(attribution.clone());
+        }
+        for (field, value, destination) in [
+            ("minzoom", self.minzoom, &mut metadata.min_zoom),
+            ("maxzoom", self.maxzoom, &mut metadata.max_zoom),
+        ] {
+            if let Some(value) = value {
+                if !value.is_finite() || !(0.0..=30.0).contains(&value) || value.fract() != 0.0 {
+                    return Err(TileJsonError::InvalidField {
+                        field,
+                        reason: "expected an integer zoom in 0..=30".into(),
+                    });
+                }
+                *destination = value as u8;
+            }
+        }
+        if let Some(bounds) = self.bounds {
+            metadata.bounds = Some(bounds);
+        }
+        if let Some(scheme) = &self.scheme {
+            metadata.scheme = match scheme.as_str() {
+                "xyz" => TileScheme::Xyz,
+                "tms" => TileScheme::Tms,
+                _ => {
+                    return Err(TileJsonError::InvalidField {
+                        field: "scheme",
+                        reason: "expected xyz or tms".into(),
+                    })
+                }
+            };
+        }
+        if metadata.tiles.is_empty() {
+            return Err(TileJsonError::MissingField("tiles"));
+        }
+        if metadata.min_zoom > metadata.max_zoom {
+            return Err(TileJsonError::InvalidField {
+                field: "maxzoom",
+                reason: "maxzoom must be >= minzoom".into(),
+            });
+        }
+        Ok(metadata)
+    }
+
     fn apply_runtime_options(&self, mut source: StyleSource) -> StyleSource {
         match &mut source {
             StyleSource::Raster(raster) => {
@@ -1146,6 +1218,81 @@ impl StyleSpecSource {
             | StyleSource::RasterArray(_) => {}
         }
         source
+    }
+}
+
+#[cfg(test)]
+mod attribution_metadata_tests {
+    use super::*;
+
+    #[test]
+    fn explicit_style_metadata_overrides_tilejson_and_reaches_raster_config() {
+        let source: StyleSpecSource = serde_json::from_value(serde_json::json!({
+            "type": "raster",
+            "url": "https://example.org/tiles.json",
+            "tiles": ["https://override.example/{z}/{x}/{y}.png"],
+            "attribution": "<a href=\"https://override.example\">Override</a>",
+            "minzoom": 3, "maxzoom": 17, "scheme": "tms"
+        }))
+        .unwrap();
+        let fetched = TileJson {
+            tiles: vec!["https://old.example/{z}/{x}/{y}".into()],
+            attribution: Some("Old credits".into()),
+            max_zoom: 6,
+            ..Default::default()
+        };
+        let resolved = source.tilejson_metadata(Some(&fetched)).unwrap();
+        let config =
+            crate::PooledRasterTileSourceConfig::from_style_source(&source, Some(&fetched))
+                .unwrap();
+        assert_eq!(config.attribution, resolved.attribution);
+        assert_eq!(config.attribution, source.attribution);
+        assert_eq!((config.source_min_zoom, config.source_max_zoom), (3, 17));
+        assert_eq!(
+            config.url_template,
+            "https://override.example/{z}/{x}/{-y}.png"
+        );
+        assert_eq!(fetched.max_zoom, 6);
+    }
+
+    #[test]
+    fn absent_style_attribution_inherits_tilejson_but_explicit_empty_clears() {
+        let mut source: StyleSpecSource = serde_json::from_value(serde_json::json!({
+            "type": "raster", "url": "https://example.org/tiles.json"
+        }))
+        .unwrap();
+        let mut fetched = TileJson::with_tiles(vec!["https://example.org/{z}/{x}/{y}".into()]);
+        fetched.attribution = Some("Provider".into());
+        assert_eq!(
+            source
+                .tilejson_metadata(Some(&fetched))
+                .unwrap()
+                .attribution,
+            fetched.attribution
+        );
+        source.attribution = Some(String::new());
+        assert_eq!(
+            source
+                .tilejson_metadata(Some(&fetched))
+                .unwrap()
+                .attribution,
+            Some(String::new())
+        );
+    }
+
+    #[test]
+    fn metadata_conversion_rejects_unresolved_or_invalid_sources() {
+        let mut source: StyleSpecSource = serde_json::from_value(serde_json::json!({
+            "type": "raster", "url": "https://example.org/tiles.json"
+        }))
+        .unwrap();
+        assert!(source.tilejson_metadata(None).is_err());
+        source.tiles = vec!["https://example.org/{z}/{x}/{y}".into()];
+        source.minzoom = Some(3.5);
+        assert!(source.tilejson_metadata(None).is_err());
+        source.minzoom = Some(0.0);
+        source.scheme = Some("invalid".into());
+        assert!(source.tilejson_metadata(None).is_err());
     }
 }
 
@@ -1759,7 +1906,7 @@ const STYLE_COMPATIBILITY_MATRIX: &[StyleCompatibilityEntry] = &[
         area: "sources",
         item: "url, tiles, data, attribution, tileSize, minzoom, maxzoom, bounds, scheme",
         status: StyleCompatibilityStatus::Supported,
-        notes: "Parsed into source metadata; tile min/max zoom is applied to runtime tile selection and remaining URL/template fields stay available for host bindings.",
+        notes: "Parsed into source metadata; tile min/max zoom is applied to runtime tile selection. `StyleSpecSource::tilejson_metadata` resolves explicit style overrides over host-fetched TileJSON and retains attribution for tile configuration/UI. See [provider guidance](attribution-and-tile-sources.md) for the integer source-zoom contract and host responsibilities.",
     },
     StyleCompatibilityEntry {
         area: "sources",

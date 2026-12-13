@@ -7,6 +7,7 @@ use bevy::prelude::*;
 use rustial_engine::{
     Feature, FeatureCollection, GeoCoord, Geometry, MapState, Point, VectorLayer, VectorStyle,
 };
+use rustial_renderer_bevy::{AltitudeMode, GeoFrame, GeoFrameAxes, MapCamera};
 use rustial_renderer_bevy::{GeoTransform, MapEntity};
 use rustial_renderer_bevy::{MapStateResource, RustialBevyConfig, RustialBevyPlugin, RustialSet};
 
@@ -19,6 +20,278 @@ fn headless_app() -> App {
     app.init_resource::<Assets<StandardMaterial>>();
     app.init_resource::<Assets<Image>>();
     app
+}
+
+#[test]
+fn geographic_frame_children_match_a_hundred_metre_basemap_square_after_pan() {
+    let mut app = headless_app();
+    app.add_plugins(bevy::transform::TransformPlugin);
+    app.insert_resource(RustialBevyConfig {
+        center: (51.0, 17.0),
+        viewport: (800, 600),
+        ..Default::default()
+    });
+    app.add_plugins(RustialBevyPlugin);
+    let anchor = GeoCoord::new(51.0, 17.0, 25.0);
+    let root = app
+        .world_mut()
+        .spawn(GeoFrame {
+            anchor,
+            heading_rad: 0.0,
+            altitude_mode: AltitudeMode::Absolute,
+            axes: GeoFrameAxes::ZUp,
+        })
+        .id();
+    let corners = [
+        Vec3::ZERO,
+        Vec3::X * 100.0,
+        Vec3::new(100.0, 100.0, 0.0),
+        Vec3::Y * 100.0,
+    ];
+    let children: Vec<_> = corners
+        .into_iter()
+        .map(|point| {
+            app.world_mut()
+                .spawn((Transform::from_translation(point), ChildOf(root)))
+                .id()
+        })
+        .collect();
+    app.update();
+    for target in [
+        GeoCoord::new(51.0, 17.0, 0.0),
+        GeoCoord::new(51.002, 17.004, 35.0),
+    ] {
+        app.world_mut()
+            .resource_mut::<MapStateResource>()
+            .set_camera_target(target);
+        app.update();
+        let map = app.world().resource::<MapStateResource>();
+        let frame = map.local_frame(anchor, 0.0, AltitudeMode::Absolute);
+        let expected_edge = 100.0 / anchor.lat.to_radians().cos();
+        let points: Vec<_> = children
+            .iter()
+            .map(|&entity| {
+                app.world()
+                    .get::<GlobalTransform>(entity)
+                    .unwrap()
+                    .translation()
+            })
+            .collect();
+        for (index, point) in points.iter().enumerate() {
+            assert!(
+                (*point - frame.transform_point3(corners[index].as_dvec3()).as_vec3()).length()
+                    < 0.001
+            );
+            assert!(
+                ((points[(index + 1) % 4] - *point).length() as f64 - expected_edge).abs() < 0.001
+            );
+        }
+        let north = GeoCoord::new(
+            anchor.lat + (100.0 / 6_378_137.0_f64).to_degrees(),
+            anchor.lon,
+            anchor.alt,
+        );
+        let projected_north =
+            map.camera().projection().project(&north).position - map.scene_world_origin();
+        assert!((points[3].as_dvec3() - projected_north).length() < 0.004);
+    }
+}
+
+#[test]
+fn y_up_frame_maps_height_to_geographic_up_and_heading_to_north() {
+    let mut app = headless_app();
+    app.insert_resource(RustialBevyConfig {
+        center: (51.0, 17.0),
+        ..default()
+    });
+    app.add_plugins(RustialBevyPlugin);
+    let root = app
+        .world_mut()
+        .spawn(GeoFrame {
+            anchor: GeoCoord::from_lat_lon(51.0, 17.0),
+            heading_rad: std::f64::consts::FRAC_PI_2,
+            altitude_mode: AltitudeMode::ClampToGround,
+            axes: GeoFrameAxes::YUp,
+        })
+        .id();
+    app.update();
+    let frame = app.world().get::<Transform>(root).unwrap().compute_affine();
+    assert!((frame.transform_vector3(Vec3::Y * 10.0) - Vec3::Z * 10.0).length() < 1e-5);
+    assert!((frame.transform_vector3(Vec3::X).normalize() - Vec3::Y).length() < 1e-5);
+}
+
+#[test]
+fn image_target_viewport_uses_target_scale_and_invalidates_missing_camera_rays() {
+    use bevy::camera::{ImageRenderTarget, RenderTarget, Viewport};
+    use bevy::render::render_resource::TextureFormat;
+    let mut app = headless_app();
+    app.add_plugins(RustialBevyPlugin);
+    app.update();
+    let image = app
+        .world_mut()
+        .resource_mut::<Assets<Image>>()
+        .add(Image::new_target_texture(
+            1600,
+            1000,
+            TextureFormat::Rgba8UnormSrgb,
+            None,
+        ));
+    let camera = app
+        .world_mut()
+        .query_filtered::<Entity, With<MapCamera>>()
+        .single(app.world())
+        .unwrap();
+    app.world_mut()
+        .entity_mut(camera)
+        .insert(RenderTarget::Image(ImageRenderTarget {
+            handle: image,
+            scale_factor: 2.0,
+        }));
+    app.world_mut().get_mut::<Camera>(camera).unwrap().viewport = Some(Viewport {
+        physical_position: UVec2::new(100, 100),
+        physical_size: UVec2::new(800, 600),
+        ..default()
+    });
+    app.update();
+    let map = app.world().resource::<MapStateResource>();
+    assert_eq!(map.logical_viewport_rect().min, Vec2::new(50.0, 50.0));
+    assert_eq!(map.logical_viewport_rect().size(), Vec2::new(400.0, 300.0));
+    assert_eq!(map.camera().viewport_width(), 400);
+    assert!(map.screen_ray(Vec2::new(250.0, 200.0)).is_some());
+    app.world_mut().get_mut::<Camera>(camera).unwrap().viewport = None;
+    app.update();
+    let map = app.world().resource::<MapStateResource>();
+    assert_eq!(map.logical_viewport_rect().min, Vec2::ZERO);
+    assert_eq!(map.logical_viewport_rect().size(), Vec2::new(800.0, 500.0));
+    assert_eq!(map.camera().viewport_height(), 500);
+    app.world_mut().entity_mut(camera).remove::<MapCamera>();
+    app.update();
+    assert!(app
+        .world()
+        .resource::<MapStateResource>()
+        .screen_ray(Vec2::ZERO)
+        .is_none());
+}
+
+#[test]
+fn current_frame_globe_screen_picking_hits_ellipsoidal_ground() {
+    use bevy::camera::RenderTarget;
+    let mut app = headless_app();
+    app.add_plugins(RustialBevyPlugin);
+    app.update();
+    let camera = app
+        .world_mut()
+        .query_filtered::<Entity, With<MapCamera>>()
+        .single(app.world())
+        .unwrap();
+    app.world_mut()
+        .entity_mut(camera)
+        .insert(RenderTarget::None {
+            size: UVec2::new(800, 600),
+        });
+    {
+        let mut map = app.world_mut().resource_mut::<MapStateResource>();
+        map.set_camera_projection(rustial_engine::CameraProjection::Globe);
+        map.set_camera_target(GeoCoord::new(51.0, 17.0, 35.0));
+        map.set_camera_distance(3_000_000.0);
+    }
+    app.update();
+    let map = app.world().resource::<MapStateResource>();
+    let hit = map.screen_to_geo(400.0, 300.0).unwrap();
+    assert!((hit.lat - 51.0).abs() < 1e-4);
+    assert!((hit.lon - 17.0).abs() < 1e-4);
+    assert!(hit.alt.abs() < 1e-6);
+    let pixel = map.geo_to_screen(&hit).unwrap();
+    assert!((pixel.0 - 400.0).abs() < 0.01);
+    assert!((pixel.1 - 300.0).abs() < 0.01);
+}
+
+#[derive(Resource, Default)]
+struct CurrentFrameRayProbe(Vec<GeoCoord>);
+
+#[test]
+fn viewport_offset_and_same_frame_ray_match_an_elevated_target_in_update() {
+    let mut app = headless_app();
+    let mut window = Window::default();
+    window.resolution.set_physical_resolution(1920, 1080);
+    window.resolution.set_scale_factor_override(Some(2.0));
+    app.world_mut().spawn((window, bevy::window::PrimaryWindow));
+    app.insert_resource(RustialBevyConfig {
+        center: (51.0, 17.0),
+        ..default()
+    });
+    app.add_plugins(RustialBevyPlugin);
+    app.update();
+    let camera = app
+        .world_mut()
+        .query_filtered::<Entity, With<MapCamera>>()
+        .single(app.world())
+        .unwrap();
+    app.world_mut().get_mut::<Camera>(camera).unwrap().viewport = Some(bevy::camera::Viewport {
+        physical_position: UVec2::new(400, 200),
+        physical_size: UVec2::new(1200, 800),
+        ..default()
+    });
+    app.init_resource::<CurrentFrameRayProbe>();
+    app.add_systems(
+        Update,
+        |map: Res<MapStateResource>, mut probe: ResMut<CurrentFrameRayProbe>| {
+            let rect = map.logical_viewport_rect();
+            let (origin, direction) = map.screen_ray(rect.center()).unwrap();
+            let hit = map
+                .ray_to_geo_at_altitude(origin, direction, map.camera().target().alt)
+                .unwrap();
+            probe.0.push(hit);
+        },
+    );
+    for (index, target) in [
+        GeoCoord::new(51.0, 17.0, 35.0),
+        GeoCoord::new(51.005, 17.01, 65.0),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        {
+            let mut map = app.world_mut().resource_mut::<MapStateResource>();
+            map.set_camera_target(target);
+            map.set_camera_pitch(0.0);
+            map.set_camera_distance(500.0);
+            map.set_camera_mode(if index == 0 {
+                rustial_engine::CameraMode::Perspective
+            } else {
+                rustial_engine::CameraMode::Orthographic
+            });
+        }
+        app.update();
+        let map = app.world().resource::<MapStateResource>();
+        assert_eq!(
+            (
+                map.camera().viewport_width(),
+                map.camera().viewport_height()
+            ),
+            (600, 400)
+        );
+        assert_eq!(map.logical_viewport_rect().min, Vec2::new(200.0, 100.0));
+        assert!(map.screen_ray(Vec2::new(50.0, 50.0)).is_none());
+        let hit = *app
+            .world()
+            .resource::<CurrentFrameRayProbe>()
+            .0
+            .last()
+            .unwrap();
+        assert!((hit.lat - target.lat).abs() < 1e-7);
+        assert!((hit.lon - target.lon).abs() < 1e-7);
+        assert!((hit.alt - target.alt).abs() < 1e-6);
+        let pixel = map.geo_to_screen(&target).unwrap();
+        assert!((pixel.0 - 500.0).abs() < 0.01 && (pixel.1 - 300.0).abs() < 0.01);
+        let direct = map.screen_to_geo(500.0, 300.0).unwrap();
+        let picked = map
+            .pick_at_screen(500.0, 300.0, rustial_engine::PickOptions::new())
+            .query_coord
+            .unwrap();
+        assert!((direct.lat - picked.lat).abs() < 1e-9);
+        assert!((direct.lon - picked.lon).abs() < 1e-9);
+    }
 }
 
 #[derive(Resource, Default)]

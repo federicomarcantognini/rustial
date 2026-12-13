@@ -1032,7 +1032,7 @@ mod tests {
         app.init_resource::<FrameChangeDetection>();
         app.add_systems(Startup, init_placeholder_texture);
         app.add_systems(Update, (sync_terrain, sync_terrain_visibility).chain());
-        app.insert_resource(MapStateResource(MapState::with_terrain(
+        app.insert_resource(MapStateResource::new(MapState::with_terrain(
             TerrainConfig {
                 enabled: true,
                 mesh_resolution: 4,

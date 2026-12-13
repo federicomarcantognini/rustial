@@ -84,6 +84,11 @@ let state = MapBuilder::new()
 let handle = MapHandle::new(state);
 ```
 
+**The default Natural Earth raster source stops at zoom 6.** It is a global
+overview, not a street/building basemap. Configure your provider URL/key for
+local-scale maps and set an application-specific HTTP user agent; see
+[attribution and tile sources](docs/attribution-and-tile-sources.md).
+
 ## Feature Flags
 
 | Flag | Default | Description |
@@ -103,6 +108,8 @@ let handle = MapHandle::new(state);
 
 | Document | Description |
 |---|---|
+| [`docs/geographic-host-integration.md`](docs/geographic-host-integration.md) | Metre-authored frames/models, Bevy viewport routing, same-frame picking, and elevated camera targets. |
+| [`docs/attribution-and-tile-sources.md`](docs/attribution-and-tile-sources.md) | Attribution overlay, application user-agent requirements, and the Natural Earth default's zoom-6 limit. |
 | [`docs/roadmap.md`](docs/roadmap.md) | Unified v1.0 roadmap: support contract (source families, formats, projections, camera modes), performance envelope, completed milestones, and open work items. |
 | [`CHANGELOG.md`](CHANGELOG.md) | All notable changes by milestone. |
 

@@ -668,7 +668,7 @@ mod tests {
         app.init_resource::<FrameChangeDetection>();
         app.add_systems(Startup, init_placeholder_texture);
         app.add_systems(Update, sync_tiles);
-        app.insert_resource(MapStateResource(MapState::with_terrain(
+        app.insert_resource(MapStateResource::new(MapState::with_terrain(
             TerrainConfig {
                 enabled: true,
                 mesh_resolution: 4,
@@ -784,7 +784,7 @@ mod tests {
         app.add_systems(Startup, init_placeholder_texture);
         app.add_systems(PreUpdate, update_frame_change_detection);
         app.add_systems(Update, sync_tiles);
-        app.insert_resource(MapStateResource(MapState::new()));
+        app.insert_resource(MapStateResource::new(MapState::new()));
         app
     }
 

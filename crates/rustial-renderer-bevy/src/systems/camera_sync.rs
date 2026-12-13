@@ -77,6 +77,11 @@
 //! Registered in [`PreUpdate`](bevy::prelude::PreUpdate) **after**
 //! `update_map_state` so the camera reads the freshly ticked engine
 //! state (post-animator, post-input).
+//! Root cameras' `GlobalTransform` is also written here. For picking in
+//! `Update`, prefer `MapStateResource::screen_ray`: it uses the current
+//! transform and projection without waiting for Bevy's PostUpdate camera
+//! computations. Nonzero target altitude is absolute and is not replaced
+//! by terrain look-at smoothing.
 
 use crate::components::MapCamera;
 use crate::painter::terrain_has_renderable_meshes;
@@ -137,11 +142,16 @@ pub(crate) fn terrain_elevation_at_target(state: &rustial_engine::MapState) -> O
 /// eye is within [`TERRAIN_CLEARANCE_METERS`] of the loaded terrain
 /// elevation under the orbit target, in which case it is pushed up
 /// to `terrain_z + clearance`.
+/// Globe bypasses this planar clamp: ECEF Z is not geographic altitude.
 pub(crate) fn clamped_eye_z(state: &rustial_engine::MapState) -> f32 {
     let raw_eye_z = state.camera().eye_offset().z as f32;
+    if state.camera().projection() == rustial_engine::CameraProjection::Globe {
+        return raw_eye_z;
+    }
     match terrain_elevation_at_target(state) {
         Some(terrain_z) => {
-            let min_eye_z = terrain_z + TERRAIN_CLEARANCE_METERS;
+            let min_eye_z =
+                terrain_z - state.scene_world_origin().z as f32 + TERRAIN_CLEARANCE_METERS;
             raw_eye_z.max(min_eye_z)
         }
         None => raw_eye_z,
@@ -162,10 +172,18 @@ pub(crate) fn clamped_eye_z(state: &rustial_engine::MapState) -> f32 {
 /// of what is synchronised, the camera-relative origin pattern, and
 /// the up-vector derivation.
 pub fn sync_camera(
-    state: Res<MapStateResource>,
+    mut state: ResMut<MapStateResource>,
     time: Res<Time>,
     mut smoothed_look_at_z: Local<Option<f32>>,
-    mut query: Query<(&mut Transform, &mut Projection), With<MapCamera>>,
+    mut query: Query<
+        (
+            &mut Transform,
+            &mut GlobalTransform,
+            &mut Projection,
+            Option<&ChildOf>,
+        ),
+        With<MapCamera>,
+    >,
 ) {
     let cam = state.0.camera();
 
@@ -180,7 +198,15 @@ pub fn sync_camera(
     // short exponential smoothing to absorb DEM jumps as new tiles
     // stream in.  When no terrain elevation is available, decay back
     // to sea level rather than snapping.
-    let raw_look_at_z = terrain_elevation_at_target(&state.0).unwrap_or(0.0);
+    let explicit_altitude = cam.target().alt != 0.0;
+    let raw_look_at_z =
+        if explicit_altitude || cam.projection() == rustial_engine::CameraProjection::Globe {
+            0.0
+        } else {
+            terrain_elevation_at_target(&state.0)
+                .map(|elevation| elevation - state.scene_world_origin().z as f32)
+                .unwrap_or(0.0)
+        };
     let dt = time.delta_secs().max(0.0);
     let alpha = if LOOK_AT_SMOOTHING_TAU > 0.0 {
         1.0 - (-dt / LOOK_AT_SMOOTHING_TAU).exp()
@@ -188,12 +214,18 @@ pub fn sync_camera(
         1.0
     };
     let look_at_z = match *smoothed_look_at_z {
+        _ if explicit_altitude => 0.0,
         Some(prev) => prev + (raw_look_at_z - prev) * alpha,
         None => raw_look_at_z,
     };
     *smoothed_look_at_z = Some(look_at_z);
 
-    for (mut transform, mut projection) in query.iter_mut() {
+    let mut scene_from_clip = None;
+    for (mut transform, mut global, mut projection, parent) in query.iter_mut() {
+        if parent.is_some() {
+            log::warn!("MapCamera must be a scene root");
+            continue;
+        }
         // ------------------------------------------------------------------
         // Transform: position the camera at the orbital eye offset,
         // looking toward the (lifted) target.
@@ -210,6 +242,7 @@ pub fn sync_camera(
         };
 
         *transform = Transform::from_translation(eye_f32).looking_at(target, up);
+        *global = GlobalTransform::from(*transform);
 
         // ------------------------------------------------------------------
         // Projection
@@ -287,5 +320,24 @@ pub fn sync_camera(
                 });
             }
         }
+        if state.1.rect.width() <= 0.0 || state.1.rect.height() <= 0.0 {
+            continue;
+        }
+        projection.update(state.1.rect.width(), state.1.rect.height());
+        let clip_from_view = glam::DMat4::from_cols_array(
+            &projection
+                .get_clip_from_view()
+                .to_cols_array()
+                .map(f64::from),
+        );
+        let scene_from_view =
+            glam::DMat4::from_cols_array(&transform.to_matrix().to_cols_array().map(f64::from));
+        let inverse = scene_from_view * clip_from_view.inverse();
+        if inverse.is_finite() {
+            scene_from_clip = Some(inverse);
+        } else {
+            log::warn!("MapCamera has no invertible view-projection matrix");
+        }
     }
+    state.1.scene_from_clip = scene_from_clip;
 }

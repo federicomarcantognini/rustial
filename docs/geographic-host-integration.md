@@ -1,0 +1,107 @@
+# Geographic host integration
+
+## Local metre frames and model placement
+
+`MapState::local_frame(anchor, heading_rad, altitude_mode)` maps local
+east/north/up metres into the current camera-relative scene. Its inverse is
+`frame.inverse()`. Recompute after camera movement, projection changes, or
+terrain updates; do not cache the scene translation across panning.
+
+```rust
+use rustial::{AltitudeMode, GeoCoord, MapState};
+
+let map = MapState::new();
+let frame = map.local_frame(
+    GeoCoord::new(51.0, 17.0, 25.0),
+    0.0,
+    AltitudeMode::Absolute,
+);
+let scene_corner = frame.transform_point3(glam::DVec3::new(100.0, 100.0, 0.0));
+let local_corner = frame.inverse().transform_point3(scene_corner);
+```
+
+Zero heading means X east, Y north, Z up. Positive heading rotates
+right-handed about up; PI/2 maps X north. `try_local_frame` reports invalid
+input or singular projections without panicking.
+
+Mercator horizontal distances use `sec(latitude)`: a 100 m edge at latitude
+51 degrees occupies about 158.9 projected metres. **Vertical offsets and
+altitudes remain physical metres**, matching Rustial's terrain convention.
+This differs from MapLibre's conformal Mercator Z. Equirectangular scales east
+only; Globe uses the WGS84 ellipsoidal ENU tangent basis. Frames are local
+first-order approximations, not a large-area coordinate reference system.
+Engine model placement uses this same basis, followed by source rotation and
+source-unit-to-metre scale, so a 1:1 model has the correct horizontal size.
+
+## Bevy children authored in metres
+
+```rust
+use rustial::bevy::{GeoFrame, GeoFrameAxes};
+use rustial::{AltitudeMode, GeoCoord};
+
+let placement = GeoFrame {
+    anchor: GeoCoord::new(51.0, 17.0, 25.0),
+    heading_rad: 0.0,
+    altitude_mode: AltitudeMode::Absolute,
+    axes: GeoFrameAxes::ZUp,
+};
+// Spawn placement as a scene root, then attach metre-authored child meshes.
+```
+
+Rustial owns the root's entire `Transform` every frame. Do not parent that
+root or write its transform from another system. `ZUp` children use
+X east/Y north/Z up; `YUp` uses X east/Y up/Z south, before heading.
+Existing `GeoTransform` entities still preserve host-authored rotation and
+scale and only receive geographic translation.
+
+Nonconformal projection plus heading may introduce shear. The engine's
+`DAffine3` represents it, but Bevy's TRS `Transform` cannot: the renderer logs
+and rejects such frames rather than silently distorting them.
+
+## Camera viewport and same-frame picking
+
+Rustial follows the `MapCamera`'s current `Camera.viewport`, including
+physical position and size divided by the render target's scale factor.
+Without a viewport it follows the whole target. Window, image, manual view,
+and explicit-size targets are supported; unchanged dimensions do not call
+`set_viewport` again.
+
+`MapStateResource::logical_viewport_rect()` reports the rectangle in
+**render-target logical pixels**. Its `screen_ray`, `screen_to_geo`,
+`screen_to_geo_on_terrain`, `geo_to_screen`, screen picking, and rendered
+feature query helpers use that same coordinate system, including offset.
+Engine-only `MapState` screen methods remain viewport-local.
+
+`screen_ray(position)` is available after `RustialSet::PostEngine`, including
+in `Update`. It uses the current Bevy camera transform and projection, with
+terrain clearance applied, rather than last frame's computed camera state.
+The map camera must be a root entity. Its `GlobalTransform` is updated early,
+but prefer `screen_ray` over `Camera::viewport_to_world` before Bevy finishes
+its PostUpdate camera computations. Missing targets, empty viewports, and
+positions outside the viewport return no ray.
+
+Built-in pointer input only handles the target window and ignores positions
+outside the viewport. Offscreen hosts should disable built-in input with
+`MapInputEnabled(false)` and route their widget input explicitly.
+
+## Elevated targets and floor picking
+
+`try_set_camera_target(GeoCoord::new(lat, lon, alt))` preserves absolute
+altitude. Nonzero target altitude is not replaced by Bevy's terrain look-at
+lift; planar altitude-zero targets retain terrain-aware behavior.
+
+Hosts with their own orbit controls can call
+`MapState::set_camera_orbit(target, eye_offset_enu_m)` (or
+`try_set_camera_orbit`). The eye offset is in east/north/up metres relative
+to the target and is scaled like `local_frame`; Rustial derives yaw, pitch and
+distance. The eye must stay above the target's horizon; on error the camera
+is unchanged.
+
+`MapState::ray_to_geo_at_altitude(origin, direction, alt_m)` intersects a
+scene-relative ray with an absolute-altitude floor in a planar projection.
+Direction need not be normalized. Parallel, away-facing, non-finite rays,
+and Globe projection return `None`; constant altitude on Globe is not a
+plane. Ordinary `ray_to_geo` intersects the WGS84 ellipsoid on Globe.
+
+See [Attribution and tile sources](attribution-and-tile-sources.md) for
+provider configuration and the opt-in viewport-aware attribution overlay.

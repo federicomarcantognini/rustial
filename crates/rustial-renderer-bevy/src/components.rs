@@ -15,6 +15,7 @@
 //! TileEntity       sync_tiles                       Update
 //! TerrainEntity    sync_terrain                     Update
 //! VectorEntity     sync_vectors                     Update
+//! SymbolTextEntity sync_symbol_text                 Update
 //! ModelEntity      sync_models                      Update
 //! MapEntity +      sync_geo_entities                Update
 //!   GeoTransform     (user-spawned, system repositions)
@@ -303,6 +304,18 @@ pub struct VectorEntity {
     pub draped: bool,
 }
 
+/// Marker component for the placed-symbol text label entity.
+///
+/// [`sync_symbol_text`](crate::systems::symbol_sync::sync_symbol_text)
+/// draws every placed text label in one batched glyph mesh and uses
+/// `spawn_origin` for camera-relative repositioning (same formula as
+/// [`VectorEntity`]).
+#[derive(Component)]
+pub struct SymbolTextEntity {
+    /// Camera world-space origin at the time the mesh was built.
+    pub spawn_origin: DVec3,
+}
+
 /// Marker component for image overlay entities.
 ///
 /// Each image overlay is a textured quad spanning four geographic
@@ -480,6 +493,39 @@ pub struct GeoTransform {
     pub altitude_mode: GeoAltitudeMode,
 }
 
+/// Axes authored by children of a [`GeoFrame`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum GeoFrameAxes {
+    /// X east, Y north, Z up before heading rotation.
+    #[default]
+    ZUp,
+    /// X east, Y up, Z south before heading rotation (right-handed).
+    YUp,
+}
+
+/// A root entity whose children are authored in physical metres.
+///
+/// Rustial owns the full `Transform`, updating translation, rotation and scale
+/// every frame. Heading is right-handed about geographic up, in radians.
+/// Mercator horizontal scale is latitude-dependent; vertical metres match
+/// terrain. Do not parent this entity or also author its transform elsewhere.
+///
+/// Nonconformal projections can produce shear, which Bevy's `Transform` cannot
+/// represent. Such frames are rejected with a warning; use the engine's
+/// `MapState::local_frame` matrix for a custom matrix-based renderer instead.
+#[derive(Component, Debug, Clone, Copy)]
+#[require(Transform, Visibility)]
+pub struct GeoFrame {
+    /// Geographic origin, including altitude in metres.
+    pub anchor: GeoCoord,
+    /// Right-handed heading about local up.
+    pub heading_rad: f64,
+    /// Altitude interpretation shared with engine model placement.
+    pub altitude_mode: rustial_engine::AltitudeMode,
+    /// Coordinate axes of children authored in metres.
+    pub axes: GeoFrameAxes,
+}
+
 /// How a [`GeoTransform`] entity's altitude is resolved.
 ///
 /// Used by [`sync_geo_entities`](crate::systems::geo_entity_sync::sync_geo_entities)
@@ -499,6 +545,16 @@ pub enum GeoAltitudeMode {
     /// Altitude is the absolute Z value in world space
     /// (Z = `GeoCoord.alt`, terrain ignored).
     Absolute,
+}
+
+impl GeoAltitudeMode {
+    pub(crate) fn engine_mode(self) -> rustial_engine::AltitudeMode {
+        match self {
+            Self::ClampToGround => rustial_engine::AltitudeMode::ClampToGround,
+            Self::RelativeToGround => rustial_engine::AltitudeMode::RelativeToGround,
+            Self::Absolute => rustial_engine::AltitudeMode::Absolute,
+        }
+    }
 }
 
 impl GeoTransform {

@@ -68,6 +68,11 @@ pub struct RustialBevyConfig {
     /// Initial centre as `(latitude, longitude)` in WGS-84 degrees.
     pub center: (f64, f64),
     /// Initial slippy-map zoom level (0--22, clamped).
+    ///
+    /// **The default HTTP basemap is Natural Earth, capped at source zoom 6.**
+    /// Camera zooms above 6 magnify existing imagery, not street-level detail.
+    /// Configure a different tile provider and its actual source zoom range
+    /// for detailed maps.
     pub zoom: u8,
     /// Initial viewport size `(width, height)` in **logical** pixels.
     ///

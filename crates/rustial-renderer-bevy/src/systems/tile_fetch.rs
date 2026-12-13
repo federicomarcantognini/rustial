@@ -70,11 +70,22 @@ const BUILTIN_TILE_LAYER_NAME: &str = "__rustial_builtin_http_tiles";
 /// This resource controls how the Bevy plugin creates the engine-owned
 /// built-in [`TileLayer`](rustial_engine::TileLayer) when the `http-tiles`
 /// feature is enabled.
+///
+/// **The default is Natural Earth, a low-resolution basemap capped at source
+/// zoom 6.** Higher camera zooms only magnify those tiles; for street-level
+/// detail supply a different source and its actual zoom limits.
 #[derive(Resource, Clone, Debug)]
 pub struct TileFetchConfig {
     /// URL template with `{z}`, `{x}`, and `{y}` placeholders.
     pub url_template: String,
-    /// HTTP `User-Agent` header sent with every request.
+    /// Provider attribution, potentially HTML. Applications must display
+    /// required credits, using their own UI or the opt-in attribution plugin.
+    pub attribution: Option<String>,
+    /// Native HTTP `User-Agent` header sent with every request.
+    ///
+    /// Applications **must replace the library default** with their own name,
+    /// version and contact URL, following provider policy. Browsers own this
+    /// header and may ignore overrides.
     pub user_agent: String,
     /// Minimum zoom level supported by the tile source.
     pub source_min_zoom: u8,
@@ -109,6 +120,7 @@ pub(crate) struct BuiltinTileSourceKey {
     url_template: String,
     source_min_zoom: u8,
     source_max_zoom: u8,
+    user_agent: String,
 }
 
 impl From<&TileFetchConfig> for BuiltinTileSourceKey {
@@ -117,6 +129,7 @@ impl From<&TileFetchConfig> for BuiltinTileSourceKey {
             url_template: value.url_template.clone(),
             source_min_zoom: value.source_min_zoom,
             source_max_zoom: value.source_max_zoom,
+            user_agent: value.user_agent.clone(),
         }
     }
 }
@@ -130,6 +143,7 @@ impl From<&TileFetchConfig> for PooledRasterTileSourceConfig {
     fn from(value: &TileFetchConfig) -> Self {
         Self {
             url_template: value.url_template.clone(),
+            attribution: value.attribution.clone(),
             headers: vec![("User-Agent".into(), value.user_agent.clone())],
             source_min_zoom: value.source_min_zoom,
             source_max_zoom: value.source_max_zoom,
@@ -151,6 +165,7 @@ impl Default for TileFetchConfig {
 
         Self {
             url_template: shared.url_template,
+            attribution: shared.attribution,
             user_agent,
             source_min_zoom: shared.source_min_zoom,
             source_max_zoom: shared.source_max_zoom,
@@ -163,6 +178,40 @@ impl Default for TileFetchConfig {
 }
 
 impl TileFetchConfig {
+    /// Resolve style overrides and configure the built-in raster source in one
+    /// step. Enable `style-json`; metadata fetching remains host-owned.
+    #[cfg(feature = "style-json")]
+    pub fn from_style_source(
+        source: &rustial_engine::style_json::StyleSpecSource,
+        fetched: Option<&rustial_engine::TileJson>,
+    ) -> Result<Self, rustial_engine::TileJsonError> {
+        Self::from_tilejson(&source.tilejson_metadata(fetched)?)
+    }
+
+    /// Build the explicitly named Natural Earth preset (source zooms 0–6).
+    /// It is also the default. Camera overzoom adds no geographic detail.
+    pub fn natural_earth() -> Self {
+        Self::default()
+    }
+
+    /// Pass through TileJSON's first URL, zoom range and attribution.
+    ///
+    /// Missing attribution stays absent rather than inheriting Natural Earth
+    /// credits. Hosts fetching a style source's TileJSON should first resolve
+    /// explicit style overrides with `StyleSpecSource::tilejson_metadata`.
+    pub fn from_tilejson(
+        metadata: &rustial_engine::TileJson,
+    ) -> Result<Self, rustial_engine::TileJsonError> {
+        let shared = PooledRasterTileSourceConfig::from_tilejson(metadata)?;
+        Ok(Self {
+            url_template: shared.url_template,
+            attribution: shared.attribution,
+            source_min_zoom: shared.source_min_zoom,
+            source_max_zoom: shared.source_max_zoom,
+            ..Self::default()
+        })
+    }
+
     /// Build a configuration tuned for a steep-pitch horizon view.
     ///
     /// Horizon-style views union near-field, horizon-fill and ancestor
@@ -839,7 +888,7 @@ mod tests {
     #[test]
     fn setup_engine_http_tile_layer_inserts_builtin_tile_layer() {
         let mut app = App::new();
-        app.insert_resource(MapStateResource(MapState::new()));
+        app.insert_resource(MapStateResource::new(MapState::new()));
         app.insert_resource(TileFetchConfig::default());
         app.insert_resource(test_transport());
         app.init_resource::<BevyHttpClientState>();
@@ -858,7 +907,7 @@ mod tests {
     #[test]
     fn setup_engine_http_tile_layer_uses_visible_budget_not_cache_capacity() {
         let mut app = App::new();
-        app.insert_resource(MapStateResource(MapState::new()));
+        app.insert_resource(MapStateResource::new(MapState::new()));
         app.insert_resource(TileFetchConfig {
             max_cached: 512,
             max_visible_per_frame: 48,
@@ -889,7 +938,7 @@ mod tests {
     #[test]
     fn setup_engine_http_tile_layer_uses_stable_label_basemap_policy() {
         let mut app = App::new();
-        app.insert_resource(MapStateResource(MapState::new()));
+        app.insert_resource(MapStateResource::new(MapState::new()));
         app.insert_resource(TileFetchConfig::default());
         app.insert_resource(test_transport());
         app.init_resource::<BevyHttpClientState>();
@@ -930,7 +979,7 @@ mod tests {
     #[test]
     fn map_state_with_builtin_tile_layer_produces_visible_tiles_after_update() {
         let mut app = App::new();
-        app.insert_resource(MapStateResource(MapState::new()));
+        app.insert_resource(MapStateResource::new(MapState::new()));
         app.insert_resource(TileFetchConfig::default());
         app.insert_resource(test_transport());
         app.init_resource::<BevyHttpClientState>();
@@ -961,12 +1010,89 @@ mod tests {
         let shared = PooledRasterTileSourceConfig::from(&config);
 
         assert_eq!(shared.url_template, config.url_template);
+        assert_eq!(shared.attribution, config.attribution);
         assert_eq!(shared.source_min_zoom, config.source_min_zoom);
         assert_eq!(shared.source_max_zoom, config.source_max_zoom);
         assert_eq!(shared.max_concurrent, config.max_concurrent);
         assert_eq!(shared.max_cached, config.max_cached);
         assert_eq!(shared.headers.len(), 1);
         assert_eq!(shared.headers[0].0, "User-Agent");
+        assert_eq!(shared.headers[0].1, config.user_agent);
+    }
+
+    #[test]
+    fn tilejson_credits_and_zoom_limits_survive_config_conversion() {
+        let metadata = rustial_engine::TileJson {
+            tiles: vec!["https://provider.example/{z}/{x}/{y}.png".into()],
+            attribution: Some("<a href=\"https://provider.example\">Provider</a>".into()),
+            min_zoom: 2,
+            max_zoom: 18,
+            ..default()
+        };
+        let config = TileFetchConfig::from_tilejson(&metadata).unwrap();
+        assert_eq!(config.attribution, metadata.attribution);
+        assert_eq!(config.source_min_zoom, 2);
+        assert_eq!(config.source_max_zoom, 18);
+        assert_eq!(
+            PooledRasterTileSourceConfig::from(&config).attribution,
+            metadata.attribution
+        );
+        let uncredited = TileFetchConfig::from_tilejson(&rustial_engine::TileJson {
+            attribution: None,
+            ..metadata
+        })
+        .unwrap();
+        assert_eq!(uncredited.attribution, None);
+    }
+
+    #[test]
+    fn natural_earth_preset_is_explicitly_low_resolution() {
+        let config = TileFetchConfig::natural_earth();
+        assert_eq!(config.source_max_zoom, 6);
+        assert!(config.attribution.unwrap().contains("Natural Earth"));
+        assert!(config.user_agent.starts_with("rustial/"));
+        assert!(!config.user_agent.contains("github.com/user"));
+    }
+
+    #[cfg(feature = "style-json")]
+    #[test]
+    fn style_constructor_resolves_overrides_before_configuring_tiles() {
+        let style = rustial_engine::style_json::parse_style_json(
+            r#"{
+            "version": 8,
+            "sources": { "raster": {
+                "type": "raster", "url": "https://example.org/tiles.json",
+                "attribution": "Style credits", "maxzoom": 18
+            }},
+            "layers": []
+        }"#,
+        )
+        .unwrap();
+        let fetched = rustial_engine::TileJson {
+            tiles: vec!["https://example.org/{z}/{x}/{y}".into()],
+            attribution: Some("Fetched credits".into()),
+            max_zoom: 6,
+            ..default()
+        };
+        let config =
+            TileFetchConfig::from_style_source(&style.sources["raster"], Some(&fetched)).unwrap();
+        assert_eq!(config.attribution.as_deref(), Some("Style credits"));
+        assert_eq!(config.source_max_zoom, 18);
+        assert_eq!(
+            PooledRasterTileSourceConfig::from(&config).attribution,
+            config.attribution
+        );
+    }
+
+    #[test]
+    fn user_agent_changes_transport_identity_but_attribution_does_not() {
+        let mut config = TileFetchConfig::default();
+        let original = BuiltinTileSourceKey::from(&config);
+        config.attribution = Some("Changed credits".into());
+        assert_eq!(original, BuiltinTileSourceKey::from(&config));
+        config.user_agent = "my-app/1.0 (+https://example.org/contact)".into();
+        assert_ne!(original, BuiltinTileSourceKey::from(&config));
+        let shared = PooledRasterTileSourceConfig::from(&config);
         assert_eq!(shared.headers[0].1, config.user_agent);
     }
 }

@@ -14,7 +14,8 @@
 //! | Line             | [`line::VectorLineMaterial`]     | no  | alpha |
 //! | Heatmap          | [`heatmap::VectorHeatmapMaterial`] | no | add |
 //! | FillExtrusion    | [`fill_extrusion::VectorFillExtrusionMaterial`] | yes | alpha |
-//! | Symbol           | [`symbol::VectorSymbolMaterial`] | no  | alpha |
+//! | Symbol (markers) | [`symbol::VectorSymbolMaterial`] | no  | alpha |
+//! | Symbol (text)    | [`symbol::VectorSymbolTextMaterial`] | no | alpha |
 //! | Generic fallback | [`generic::VectorGenericMaterial`] | no | alpha |
 //!
 //! Generic layers now use a dedicated material so per-vertex colours are
@@ -38,4 +39,4 @@ pub use generic::VectorGenericMaterial;
 pub use heatmap::VectorHeatmapMaterial;
 pub use line::VectorLineMaterial;
 pub use marker::MapMarkerMaterial;
-pub use symbol::VectorSymbolMaterial;
+pub use symbol::{VectorSymbolMaterial, VectorSymbolTextMaterial};

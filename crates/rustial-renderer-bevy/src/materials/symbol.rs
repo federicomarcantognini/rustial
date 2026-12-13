@@ -1,8 +1,12 @@
-//! Dedicated symbol-layer material.
+//! Dedicated symbol-layer materials.
 //!
-//! This path removes symbols from the generic `StandardMaterial` fallback and
-//! keeps symbol shading isolated for later SDF-atlas integration.
+//! - [`VectorSymbolMaterial`] colours the pre-tessellated *basic* symbol
+//!   markers (`VectorRenderMode::Symbol` meshes without text or icon).
+//! - [`VectorSymbolTextMaterial`] draws the engine's placed, laid-out text
+//!   labels from an SDF glyph atlas, mirroring the WGPU renderer's
+//!   `symbol_pipeline` / `symbol.wgsl`.
 
+use bevy::mesh::{MeshVertexAttribute, VertexFormat};
 use bevy::prelude::*;
 use bevy::render::render_resource::{AsBindGroup, ShaderType};
 use bevy::shader::ShaderRef;
@@ -22,7 +26,7 @@ impl Default for SymbolUniforms {
     }
 }
 
-/// Dedicated material for `VectorRenderMode::Symbol` layers.
+/// Dedicated material for basic `VectorRenderMode::Symbol` marker meshes.
 #[derive(Asset, AsBindGroup, TypePath, Debug, Clone, Default)]
 pub struct VectorSymbolMaterial {
     /// Symbol uniform block.
@@ -57,6 +61,76 @@ impl Material for VectorSymbolMaterial {
         _layout: &bevy::mesh::MeshVertexBufferLayoutRef,
         _key: bevy::pbr::MaterialPipelineKey<Self>,
     ) -> Result<(), bevy::render::render_resource::SpecializedMeshPipelineError> {
+        descriptor.primitive.cull_mode = None;
+        Ok(())
+    }
+}
+
+/// Per-vertex glyph halo colour (linear RGBA), from `SymbolVertex::halo_color`.
+pub const ATTRIBUTE_SYMBOL_HALO_COLOR: MeshVertexAttribute = MeshVertexAttribute::new(
+    "Rustial_SymbolHaloColor",
+    0x5275_7374_6961_6c02,
+    VertexFormat::Float32x4,
+);
+
+/// Per-vertex glyph SDF params `(halo_width, gamma_scale, 0, 0)`, from
+/// `SymbolVertex::params`.
+pub const ATTRIBUTE_SYMBOL_PARAMS: MeshVertexAttribute = MeshVertexAttribute::new(
+    "Rustial_SymbolParams",
+    0x5275_7374_6961_6c03,
+    VertexFormat::Float32x4,
+);
+
+/// Material for placed text labels rendered from the engine's SDF
+/// [`GlyphAtlas`](rustial_engine::symbols::GlyphAtlas).
+///
+/// Meshes must carry `ATTRIBUTE_POSITION` (anchor + glyph offset),
+/// `ATTRIBUTE_UV_0` (atlas UV), `ATTRIBUTE_COLOR` (fill colour premultiplied
+/// by symbol opacity), [`ATTRIBUTE_SYMBOL_HALO_COLOR`] and
+/// [`ATTRIBUTE_SYMBOL_PARAMS`].
+#[derive(Asset, AsBindGroup, TypePath, Debug, Clone)]
+pub struct VectorSymbolTextMaterial {
+    /// Single-channel (`R8Unorm`) SDF glyph atlas.
+    #[texture(0)]
+    #[sampler(1)]
+    pub atlas: Handle<Image>,
+}
+
+impl Material for VectorSymbolTextMaterial {
+    fn vertex_shader() -> ShaderRef {
+        "embedded://rustial_renderer_bevy/shaders/vector_symbol_text.wesl".into()
+    }
+
+    fn fragment_shader() -> ShaderRef {
+        "embedded://rustial_renderer_bevy/shaders/vector_symbol_text.wesl".into()
+    }
+
+    fn alpha_mode(&self) -> AlphaMode {
+        AlphaMode::Blend
+    }
+
+    fn enable_prepass() -> bool {
+        false
+    }
+
+    fn enable_shadows() -> bool {
+        false
+    }
+
+    fn specialize(
+        _pipeline: &bevy::pbr::MaterialPipeline,
+        descriptor: &mut bevy::render::render_resource::RenderPipelineDescriptor,
+        layout: &bevy::mesh::MeshVertexBufferLayoutRef,
+        _key: bevy::pbr::MaterialPipelineKey<Self>,
+    ) -> Result<(), bevy::render::render_resource::SpecializedMeshPipelineError> {
+        let vertex_layout = layout.0.get_layout(&[
+            Mesh::ATTRIBUTE_POSITION.at_shader_location(0),
+            Mesh::ATTRIBUTE_UV_0.at_shader_location(1),
+            Mesh::ATTRIBUTE_COLOR.at_shader_location(2),
+            ATTRIBUTE_SYMBOL_HALO_COLOR.at_shader_location(3),
+            ATTRIBUTE_SYMBOL_PARAMS.at_shader_location(4),
+        ])?;
+        descriptor.vertex.buffers = vec![vertex_layout];
         descriptor.primitive.cull_mode = None;
         Ok(())
     }

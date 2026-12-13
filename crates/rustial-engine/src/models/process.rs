@@ -5,6 +5,7 @@ use super::{
     ModelProcessError, ModelSceneId, PbrMaterial,
 };
 use crate::camera_projection::CameraProjection;
+use crate::map_state::local_frame::projected_metric_frame;
 use glam::{DMat4, DQuat, DVec3, Mat4};
 use rustial_math::GeoCoord;
 
@@ -139,13 +140,10 @@ pub fn prepare_model_draws(
         if !world_position.is_finite() {
             return Err(ModelProcessError::NonFiniteWorldPosition(placement_index));
         }
-        let relative = world_position - camera_origin;
-        let basis = placement_basis(projection, &placement.position);
-        let placement_rotation = DQuat::from_rotation_z(placement.heading)
-            * DQuat::from_rotation_x(placement.pitch)
-            * DQuat::from_rotation_y(placement.roll);
-        let placement_matrix = DMat4::from_translation(relative)
-            * basis
+        let frame = projected_metric_frame(projection, resolved, placement.heading, camera_origin);
+        let placement_rotation =
+            DQuat::from_rotation_x(placement.pitch) * DQuat::from_rotation_y(placement.roll);
+        let placement_matrix = DMat4::from(frame)
             * DMat4::from_quat(placement_rotation)
             * DMat4::from_scale(DVec3::splat(placement.scale));
 
@@ -165,25 +163,6 @@ pub fn prepare_model_draws(
         }
     }
     Ok(output)
-}
-
-fn placement_basis(projection: CameraProjection, position: &GeoCoord) -> DMat4 {
-    if projection != CameraProjection::Globe {
-        return DMat4::IDENTITY;
-    }
-    let lat = position.lat.to_radians();
-    let lon = position.lon.to_radians();
-    let (sin_lat, cos_lat) = lat.sin_cos();
-    let (sin_lon, cos_lon) = lon.sin_cos();
-    let east = DVec3::new(-sin_lon, cos_lon, 0.0);
-    let north = DVec3::new(-sin_lat * cos_lon, -sin_lat * sin_lon, cos_lat);
-    let up = DVec3::new(cos_lat * cos_lon, cos_lat * sin_lon, sin_lat);
-    DMat4::from_cols(
-        east.extend(0.0),
-        north.extend(0.0),
-        up.extend(0.0),
-        DVec3::ZERO.extend(1.0),
-    )
 }
 
 fn mat4_from_relative_dmat4(matrix: DMat4, placement: usize) -> Result<Mat4, ModelProcessError> {
@@ -312,8 +291,12 @@ mod tests {
         )
         .unwrap();
         assert_eq!(draws.len(), 4);
-        assert_eq!(draws[0].transform.w_axis.x, 0.125);
-        assert_eq!(draws[0].transform.w_axis.y, 0.25);
+        let scale = CameraProjection::WebMercator.scale_factor(&placement.position) as f32;
+        assert!((draws[0].transform.w_axis.x - 0.125 * scale).abs() < 1e-6);
+        assert!((draws[0].transform.w_axis.y - 0.25 * scale).abs() < 1e-6);
         assert_eq!(draws[0].transform.w_axis.z, 0.5);
+        assert!((draws[0].transform.x_axis.truncate().length() - scale).abs() < 1e-6);
+        assert!((draws[0].transform.y_axis.truncate().length() - scale).abs() < 1e-6);
+        assert_eq!(draws[0].transform.z_axis.truncate().length(), 1.0);
     }
 }

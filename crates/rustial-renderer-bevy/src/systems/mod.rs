@@ -20,6 +20,7 @@ pub mod performance;
 pub mod placeholder_sync;
 pub mod point_cloud_sync;
 pub mod sky_sync;
+pub mod symbol_sync;
 pub mod terrain_sync;
 pub mod texture_upload;
 #[cfg(feature = "http-tiles")]

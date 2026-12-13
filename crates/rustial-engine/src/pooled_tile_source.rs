@@ -41,15 +41,25 @@ use web_time::SystemTime;
 pub const DEFAULT_RASTER_TILE_URL: &str =
     "https://tiles.openfreemap.org/natural_earth/ne2sr/{z}/{x}/{y}.png";
 
-/// Default shared `User-Agent` header for built-in HTTP tile requests.
-pub const DEFAULT_RASTER_TILE_USER_AGENT: &str =
-    "rustial-example/0.1 (+https://github.com/user/rustial25d)";
+/// Library identity for built-in HTTP tile requests.
+///
+/// Applications **must set their own** identity and contact URL in request
+/// headers, following their provider's usage policy. Browsers control the
+/// `User-Agent` header themselves; this default is for native transports.
+pub const DEFAULT_RASTER_TILE_USER_AGENT: &str = concat!(
+    "rustial/",
+    env!("CARGO_PKG_VERSION"),
+    " (+https://github.com/federicomarcantognini/rustial)"
+);
 
 /// Renderer-agnostic configuration for a pooled HTTP raster tile source.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PooledRasterTileSourceConfig {
     /// URL template with `{z}`, `{x}`, and `{y}` placeholders.
     pub url_template: String,
+    /// Provider attribution (potentially HTML). Hosts must display required
+    /// credits; the engine does not render a user interface.
+    pub attribution: Option<String>,
     /// Default request headers applied to every outgoing HTTP request.
     pub headers: Vec<(String, String)>,
     /// Minimum zoom level supported by the source.
@@ -66,6 +76,7 @@ impl Default for PooledRasterTileSourceConfig {
     fn default() -> Self {
         Self {
             url_template: DEFAULT_RASTER_TILE_URL.into(),
+            attribution: Some("Natural Earth | OpenFreeMap".into()),
             headers: vec![("User-Agent".into(), DEFAULT_RASTER_TILE_USER_AGENT.into())],
             source_min_zoom: 0,
             source_max_zoom: 6,
@@ -79,6 +90,46 @@ impl Default for PooledRasterTileSourceConfig {
         }
     }
 } // Close the Default implementation here
+
+impl PooledRasterTileSourceConfig {
+    /// Resolve explicit style options over fetched TileJSON and construct the
+    /// raster source configuration in one step. The host still owns HTTP and UI.
+    #[cfg(feature = "style-json")]
+    pub fn from_style_source(
+        source: &crate::style_json::StyleSpecSource,
+        fetched: Option<&crate::TileJson>,
+    ) -> Result<Self, crate::TileJsonError> {
+        Self::from_tilejson(&source.tilejson_metadata(fetched)?)
+    }
+
+    /// Configure the first raster URL, source zoom range and attribution from
+    /// TileJSON. Other fields keep their defaults.
+    ///
+    /// TMS templates are translated to the engine's `{-y}` placeholder.
+    /// Empty templates and invalid zoom ranges are rejected.
+    pub fn from_tilejson(metadata: &crate::TileJson) -> Result<Self, crate::TileJsonError> {
+        let template = metadata
+            .first_tile_url()
+            .filter(|url| !url.trim().is_empty())
+            .ok_or(crate::TileJsonError::MissingField("tiles"))?;
+        if metadata.min_zoom > metadata.max_zoom || metadata.max_zoom > 30 {
+            return Err(crate::TileJsonError::InvalidField {
+                field: "maxzoom",
+                reason: "expected minzoom <= maxzoom <= 30".into(),
+            });
+        }
+        Ok(Self {
+            url_template: match metadata.scheme {
+                crate::TileScheme::Xyz => template.to_owned(),
+                crate::TileScheme::Tms => template.replace("{y}", "{-y}"),
+            },
+            attribution: metadata.attribution.clone(),
+            source_min_zoom: metadata.min_zoom,
+            source_max_zoom: metadata.max_zoom,
+            ..Self::default()
+        })
+    }
+}
 
 fn is_timeout_error(error: &str) -> bool {
     error.to_ascii_lowercase().contains("timeout")
@@ -199,6 +250,10 @@ impl PooledTileSource {
             .replace("{z}", &id.zoom.to_string())
             .replace("{x}", &id.x.to_string())
             .replace("{y}", &id.y.to_string())
+            .replace(
+                "{-y}",
+                &((1_u64 << id.zoom) - 1 - u64::from(id.y)).to_string(),
+            )
     }
 
     /// Compute a priority score for a tile.
@@ -496,6 +551,61 @@ impl TileSource for PooledTileSource {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn tilejson_config_preserves_attribution_and_source_range() {
+        let metadata = crate::TileJson {
+            tiles: vec!["https://example.org/{z}/{x}/{y}.png".into()],
+            attribution: Some("<a href=\"https://example.org\">Provider</a>".into()),
+            min_zoom: 2,
+            max_zoom: 16,
+            ..Default::default()
+        };
+        let config = super::PooledRasterTileSourceConfig::from_tilejson(&metadata).unwrap();
+        assert_eq!(config.url_template, metadata.tiles[0]);
+        assert_eq!(config.attribution, metadata.attribution);
+        assert_eq!((config.source_min_zoom, config.source_max_zoom), (2, 16));
+        let config = super::PooledRasterTileSourceConfig::from_tilejson(&crate::TileJson {
+            attribution: None,
+            ..metadata
+        })
+        .unwrap();
+        assert_eq!(config.attribution, None);
+    }
+
+    #[test]
+    fn tilejson_config_rejects_missing_url_and_bad_range() {
+        assert!(
+            super::PooledRasterTileSourceConfig::from_tilejson(&crate::TileJson::default())
+                .is_err()
+        );
+        let mut metadata = crate::TileJson::with_tiles(vec![" ".into()]);
+        assert!(super::PooledRasterTileSourceConfig::from_tilejson(&metadata).is_err());
+        metadata.tiles = vec!["https://example.org/{z}/{x}/{y}".into()];
+        metadata.min_zoom = 12;
+        metadata.max_zoom = 8;
+        assert!(super::PooledRasterTileSourceConfig::from_tilejson(&metadata).is_err());
+    }
+
+    #[test]
+    fn tilejson_tms_template_is_expanded_by_engine() {
+        let metadata = crate::TileJson {
+            tiles: vec!["https://example.org/{z}/{x}/{y}.png".into()],
+            scheme: crate::TileScheme::Tms,
+            ..Default::default()
+        };
+        let config = super::PooledRasterTileSourceConfig::from_tilejson(&metadata).unwrap();
+        let source =
+            super::PooledTileSource::new(config.url_template, Box::new(InstantMock::new()), 1);
+        assert_eq!(
+            source.tile_url(&crate::TileId::new(2, 1, 0)),
+            "https://example.org/2/1/3.png"
+        );
+        assert_eq!(
+            source.tile_url(&crate::TileId::new(0, 0, 0)),
+            "https://example.org/0/0/0.png"
+        );
+    }
+
     use super::*;
     use crate::io::{HttpRequest as Req, HttpResponse};
     use std::sync::Mutex as StdMutex;

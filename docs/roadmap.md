@@ -195,7 +195,7 @@ as open roadmap phases.
 |---|---|---|
 | Symbol rendering | Engine has `GlyphAtlas` with SDF distance transform, `GlyphProvider` trait, `PlacedSymbol`, variable anchors, collision boxes. | GPU symbol pipeline wired in WGPU (SDF shader + halo + fog). `ShapedGlyphProvider` for font-based text via `text-shaping` feature. |
 | Heatmap rendering | `HeatmapStyleLayer` evaluates to runtime layer. | Full two-pass GPU pipeline (R16Float accumulation + colourmap composite) in WGPU; headless pipeline validation test. |
-| Line layer GPU | `LineStyleLayer` with color/width; dedicated `line.wgsl` shader with dash, SDF cap/join AA, gradient, and `line_pattern.wgsl` for pattern textures. | Fully wired in WGPU (solid + pattern pipelines); Bevy uses StandardMaterial. |
+| Line layer GPU | `LineStyleLayer` with color/width; dedicated `line.wgsl` shader with dash, SDF cap/join AA, gradient, and `line_pattern.wgsl` for pattern textures. | Fully wired in WGPU (solid + pattern pipelines); Bevy uses a dedicated line material with dash and cap/join AA (no pattern textures). |
 | Fill layer GPU | `FillStyleLayer` with fill_color/outline; dedicated `fill.wgsl` and `fill_pattern.wgsl` shaders. | Fully wired in WGPU (solid + pattern pipelines); Bevy uses StandardMaterial. |
 | Circle layer GPU | `CircleStyleLayer` with color/radius; SDF quad pipeline with `CircleInstanceData`. | Dedicated SDF circle pipeline in WGPU with blur, stroke, fog; headless pixel-diff validation test. |
 | Point clustering | Not implemented. | MapLibre/Mapbox core feature required for real-world point datasets. |
@@ -326,11 +326,11 @@ MapLibre / Mapbox feature envelope.
 
 | Item | Engine | Renderer | Status |
 |------|--------|----------|--------|
-| SDF glyph/text rendering | `GlyphAtlas` with SDF distance transform (Felzenszwalb & Huttenlocher), `GlyphProvider` trait with `render_em_pixels()`, `ProceduralGlyphProvider`, `PlacedSymbol`, variable anchors, collision boxes. SDF buffer = 3px padding per glyph. | WGPU: symbol GPU pipeline wired end-to-end (SDF shader with halo + fog, atlas upload, batch builder with dynamic scale from `render_em_px`, `Box<dyn GlyphProvider>`, `set_glyph_provider()` API). Bevy: mode-aware unlit `StandardMaterial` for symbol entities. 10 SDF/EDT unit tests. | `DONE` — real SDF atlas; font-based rendering via `ShapedGlyphProvider` when `text-shaping` enabled |
+| SDF glyph/text rendering | `GlyphAtlas` with SDF distance transform (Felzenszwalb & Huttenlocher), `GlyphProvider` trait with `render_em_pixels()`, `ProceduralGlyphProvider`, `PlacedSymbol`, variable anchors, collision boxes. SDF buffer = 3px padding per glyph. | WGPU: symbol GPU pipeline wired end-to-end (SDF shader with halo + fog, atlas upload, batch builder with dynamic scale from `render_em_px`, `Box<dyn GlyphProvider>`, `set_glyph_provider()` API). Bevy: SDF text material sampling the same `GlyphAtlas` (fill + halo, replaceable `SymbolGlyphProvider` resource). 10 SDF/EDT unit tests. | `DONE` — real SDF atlas; font-based rendering via `ShapedGlyphProvider` when `text-shaping` enabled |
 | Text shaping / RTL | `text_shaper` module: `rustybuzz` (HarfBuzz port) for shaping, `ttf-parser` for font loading, `unicode-bidi` for BiDi reordering. `FontRegistry`, `ShapedGlyphProvider`, `shape_text()` pipeline, line wrapping with badness DP, anchor alignment. Feature-gated (`text-shaping`). | `ShapedGlyphProvider` implements `GlyphProvider` trait → drops into existing atlas/renderer pipeline | `DONE` — full pipeline, 17 tests |
 | GPU heatmap | `HeatmapStyleLayer` evaluates to runtime layer | WGPU: full two-pass pipeline — accumulation (R16Float off-screen) + colourmap fullscreen composite with default colour ramp. Bevy: additive-blend `StandardMaterial` for heat accumulation. | `DONE` |
 | 3D fill-extrusion | `FillExtrusionStyleLayer` evaluates to runtime layer; per-face normals in tessellation | Dedicated lit pipeline in WGPU (shader + vertex format + batch routing) and lit Bevy material | `DONE` |
-| Dedicated line GPU pipeline | `LineStyleLayer` with color/width; dedicated `line.wgsl` shader with dash patterns, fog, SDF cap/join AA, line gradient. `line_pattern` field with dedicated `line_pattern.wgsl` shader. | WGPU: solid line pipeline + line-pattern pipeline (dedicated shader, `LinePatternVertex`, batch builder, texture upload, repeat sampler). Bevy: mode-aware unlit `StandardMaterial`. Data-driven per-feature width/colour. Cap/join SDF AA. Line gradient via per-vertex `ColorRamp`. Line pattern via per-vertex UV mapping (U along centreline, V across width). 5 line-pattern tests + 4 gradient tests + 3 cap/join tests. | `DONE` |
+| Dedicated line GPU pipeline | `LineStyleLayer` with color/width; dedicated `line.wgsl` shader with dash patterns, fog, SDF cap/join AA, line gradient. `line_pattern` field with dedicated `line_pattern.wgsl` shader. | WGPU: solid line pipeline + line-pattern pipeline (dedicated shader, `LinePatternVertex`, batch builder, texture upload, repeat sampler). Bevy: dedicated line material with dash patterns and cap/join AA. Data-driven per-feature width/colour. Cap/join SDF AA. Line gradient via per-vertex `ColorRamp`. Line pattern via per-vertex UV mapping (U along centreline, V across width). 5 line-pattern tests + 4 gradient tests + 3 cap/join tests. | `DONE` |
 | Dedicated fill GPU pipeline | `FillStyleLayer` with fill_color/outline; dedicated `fill.wgsl` shader. `fill_pattern` field with dedicated `fill_pattern.wgsl` shader. | WGPU: solid fill pipeline + fill-pattern pipeline (dedicated shader, texture upload, repeat sampler). Bevy: mode-aware unlit `StandardMaterial` with `fill_opacity` applied. | `DONE` |
 | Dedicated circle GPU pipeline | `CircleStyleLayer` with color/radius; `CircleInstanceData` | WGPU: SDF quad pipeline with blur, stroke, fog. Bevy: mode-aware unlit `StandardMaterial`. | `DONE` |
 | Point clustering | `PointCluster` with grid-based spatial index, supercluster-equivalent API. `GeoJsonSource::with_clustering()` wires clustering into the style evaluation pipeline; `features_at_zoom()` resolves zoom-appropriate clustered features. | Clustered features flow through existing circle/vector render paths in both WGPU and Bevy. | `DONE` — engine (10 tests) + style integration (3 tests) |
@@ -346,7 +346,7 @@ MapLibre / Mapbox feature envelope.
 **Tier 1 — highest impact:**
 
 - ~~implement a symbol GPU pipeline (SDF glyph atlas upload, quad instancing,
-  collision-aware draw) in both WGPU and Bevy renderers~~ `DONE` (WGPU wired end-to-end with SDF distance transform, dynamic `Box<dyn GlyphProvider>`, `set_glyph_provider()` API, 10 SDF/EDT tests; Bevy uses StandardMaterial)
+  collision-aware draw) in both WGPU and Bevy renderers~~ `DONE` (WGPU wired end-to-end with SDF distance transform, dynamic `Box<dyn GlyphProvider>`, `set_glyph_provider()` API, 10 SDF/EDT tests; Bevy draws placed labels with an SDF text material over the same atlas)
 - ~~integrate a text shaping engine (harfbuzz-rs or equivalent) for correct glyph
   cluster handling, RTL/BiDi text, and CJK support~~ `DONE` (`rustybuzz` + `ttf-parser` + `unicode-bidi`, feature-gated)
 - ~~implement a dedicated GPU heatmap pipeline with framebuffer accumulation~~ `DONE` (WGPU full two-pass: R16Float accumulation + colourmap composite)
@@ -764,8 +764,8 @@ renderer regressions, or unmeasured performance loss.
   and crates.io target version are identical.
 - Bevy and WGPU parity tests either assert meaningful image deltas or are
   explicitly excluded from release-grade parity claims.
-- Tile-pipeline telemetry fixtures pass `TilePipelineCertificationProfile`
-  gates before any public “on par with MapLibre/Mapbox” claim is made.
+- No public "on par with MapLibre/Mapbox" claim is made without committed,
+  reproducible tile-pipeline evidence.
 - Public facade methods have a documented error/panic contract and tests for
   the contract.
 - The roadmap contains no unqualified `DONE` claim for behavior that lacks a
