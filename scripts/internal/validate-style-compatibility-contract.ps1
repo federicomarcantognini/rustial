@@ -36,7 +36,7 @@ function Assert-Contains {
     }
 }
 
-$styleJson = Read-TextFile -Path (Join-Path $workspaceRoot "crates/rustial-engine/src/style_json.rs")
+$styleJson = Read-TextFile -Path (Join-Path $workspaceRoot "crates/rustial-engine/src/style/style_json.rs")
 foreach ($required in @(
     "StyleCompatibilityStatus",
     "StyleCompatibilityEntry",
@@ -51,7 +51,7 @@ foreach ($required in @(
     "planned",
     "rejected"
 )) {
-    Assert-Contains -Name "crates/rustial-engine/src/style_json.rs" -Content $styleJson -Needle $required
+    Assert-Contains -Name "crates/rustial-engine/src/style/style_json.rs" -Content $styleJson -Needle $required
 }
 
 $lib = Read-TextFile -Path (Join-Path $workspaceRoot "crates/rustial-engine/src/lib.rs")

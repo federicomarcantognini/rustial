@@ -11,6 +11,8 @@ A scientific-grade precision geospatial library written in pure Rust.
 - **Framework-agnostic engine** � embed in any application, no windowing dependency
 - **Terrain elevation** with displaced mesh rendering, hillshade, and elevation queries
 - **Vector data layers** with GeoJSON parsing, polygon tessellation, and terrain draping
+- **Vector uploads** from GeoJSON, GeoPackage, Shapefile parts and ZIPs, with
+  EPSG/WKT reprojection, DBF code pages, WGS84 extents, and independent ENU metres
 - **3D model placement** with altitude modes (Absolute, RelativeToGround, ClampToGround)
 - **Geodetic math**: WGS-84 ellipsoid, Vincenty geodesic, Web Mercator + Equirectangular projections, reusable CRS metadata/reprojection
 - **Tile management**: LRU cache, parent fallback, HTTP tile source with abstract client
@@ -98,7 +100,7 @@ local-scale maps and set an application-specific HTTP user agent; see
 | `scena-renderer` | | Scena scene-graph renderer |
 | `terrain-rgb` | | Built-in AWS / MapTiler / Mapbox terrain elevation sources (reqwest + image) |
 | `geojson` | | GeoJSON vector file import through `rustial::data::open_dataset`, plus direct parsing support |
-| `shapefile` | | ESRI Shapefile vector import through `rustial::data::open_dataset` with DBF attributes and PRJ CRS validation |
+| `shapefile` | | Shapefile file/parts/ZIP import with DBF/CPG decoding and explicit CRS overrides |
 | `geopackage` | | GeoPackage vector layer import through `rustial::data::open_dataset`, with CRS/schema metadata, property projection, and WGS84/source-CRS spatial reads |
 | `gltf` | | GLTF 3D model loading |
 | `obj` | | OBJ 3D model loading |
@@ -109,6 +111,7 @@ local-scale maps and set an application-specific HTTP user agent; see
 | Document | Description |
 |---|---|
 | [`docs/geographic-host-integration.md`](docs/geographic-host-integration.md) | Metre-authored frames/models, Bevy viewport routing, same-frame picking, and elevated camera targets. |
+| [`crates/rustial-engine/README.md`](crates/rustial-engine/README.md#vector-dataset-import) | EPSG/WKT imports, uploaded bytes, Shapefile encoding/options, WGS84 extents, and map-independent local metres. |
 | [`docs/attribution-and-tile-sources.md`](docs/attribution-and-tile-sources.md) | Attribution overlay, application user-agent requirements, and the Natural Earth default's zoom-6 limit. |
 | [`docs/roadmap.md`](docs/roadmap.md) | Unified v1.0 roadmap: support contract (source families, formats, projections, camera modes), performance envelope, completed milestones, and open work items. |
 | [`CHANGELOG.md`](CHANGELOG.md) | All notable changes by milestone. |

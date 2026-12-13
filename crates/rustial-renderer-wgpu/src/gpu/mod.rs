@@ -29,6 +29,7 @@ pub mod line_pattern_vertex;
 pub mod line_vertex;
 pub mod mesh;
 pub mod model_vertex;
+pub mod symbol_icon_vertex;
 pub mod symbol_vertex;
 pub mod terrain_buffers;
 pub mod terrain_grid_vertex;

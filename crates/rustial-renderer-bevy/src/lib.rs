@@ -66,7 +66,7 @@ pub(crate) mod tile_fog_material;
 pub use attribution::{AttributionOverlay, AttributionPlugin, AttributionSources};
 pub use components::{
     GeoAltitudeMode, GeoFrame, GeoFrameAxes, GeoTransform, HillshadeEntity, MapCamera, MapEntity,
-    PlaceholderEntity, SymbolTextEntity, TerrainEntity, TileEntity,
+    PlaceholderEntity, SymbolIconEntity, SymbolTextEntity, TerrainEntity, TileEntity,
 };
 pub use painter::{PainterSet, TerrainInteractionBuffersResource};
 pub use plugin::{DebugConfig, MapStateResource, RustialBevyConfig, RustialBevyPlugin};
@@ -74,6 +74,9 @@ pub use rustial_engine::AltitudeMode;
 pub use schedule::RustialSet;
 pub use systems::map_input::MapInputEnabled;
 pub use systems::performance::PerformanceTraceState;
+pub use systems::symbol_icon_sync::{
+    SymbolIconProvider, SymbolIconTexture, SymbolIconTextureError,
+};
 pub use systems::symbol_sync::SymbolGlyphProvider;
 
 #[cfg(feature = "http-tiles")]
@@ -85,8 +88,8 @@ pub mod prelude {
         default_plugins, geo_to_vec3, AltitudeMode, AttributionOverlay, AttributionPlugin,
         AttributionSources, DebugConfig, GeoAltitudeMode, GeoFrame, GeoFrameAxes, GeoTransform,
         HillshadeEntity, MapCamera, MapEntity, MapInputEnabled, MapStateResource, PainterSet,
-        PlaceholderEntity, RustialBevyConfig, RustialBevyPlugin, RustialSet, TerrainEntity,
-        TileEntity,
+        PlaceholderEntity, RustialBevyConfig, RustialBevyPlugin, RustialSet, SymbolIconProvider,
+        SymbolIconTexture, SymbolIconTextureError, TerrainEntity, TileEntity,
     };
 
     #[cfg(feature = "http-tiles")]

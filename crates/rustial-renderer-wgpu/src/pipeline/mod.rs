@@ -21,6 +21,7 @@ pub mod precipitation_pipeline;
 pub mod raster_particle_pipeline;
 pub mod shadow_pipeline;
 pub mod sky_pipeline;
+pub mod symbol_icon_pipeline;
 pub mod symbol_pipeline;
 pub mod terrain_data_pipeline;
 pub mod terrain_pipeline;

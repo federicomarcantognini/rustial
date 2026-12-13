@@ -99,9 +99,9 @@ pub mod math {
         geodesic_destination, geodesic_destination_on, geodesic_distance, geodesic_distance_on,
         tile_bounds_world, AlbersEqualAreaConic, ElevationGrid, Ellipsoid, EqualEarth,
         Equirectangular, Frustum, GeoBounds, GeoCoord, GeodesicError, GeodesicResult, Globe,
-        LambertConformalConic, NaturalEarth, Plane, Projection, TileCoord, TileId,
-        VerticalPerspective, WebMercator, WinkelTripel, WorldBounds, WorldCoord, EARTH_RADIUS_M,
-        MAX_ZOOM,
+        LambertConformalConic, LocalMetricFrame, LocalMetricFrameError, NaturalEarth, Plane,
+        Projection, TileCoord, TileId, VerticalPerspective, WebMercator, WinkelTripel, WorldBounds,
+        WorldCoord, EARTH_RADIUS_M, MAX_ZOOM,
     };
 }
 
@@ -138,7 +138,7 @@ pub mod geometry {
     };
 
     #[cfg(feature = "geojson")]
-    pub use rustial_engine::{parse_geojson, GeoJsonError};
+    pub use rustial_engine::{parse_geojson, parse_geojson_in_crs, GeoJsonError};
 
     #[cfg(feature = "shapefile")]
     pub use rustial_engine::{parse_shapefile, ShapefileError};
@@ -150,7 +150,7 @@ pub use rustial_engine::data;
 /// CRS helpers.
 pub mod crs {
     pub use rustial_engine::{
-        crs, source_xy_to_wgs84, wgs84_to_source_xy, CrsInfo, CrsTransformError,
+        crs, source_xy_to_wgs84, wgs84_to_source_xy, CrsInfo, CrsTransform, CrsTransformError,
     };
 }
 
@@ -226,7 +226,8 @@ pub mod bevy {
         GeoAltitudeMode, GeoFrame, GeoFrameAxes, GeoTransform, HillshadeEntity, MapCamera,
         MapEntity, MapInputEnabled, MapStateResource, PainterSet, PerformanceTraceState,
         PlaceholderEntity, RustialBevyConfig, RustialBevyPlugin, RustialSet,
-        SharedHttpClientResource, TerrainEntity, TerrainInteractionBuffersResource, TileEntity,
+        SharedHttpClientResource, SymbolGlyphProvider, SymbolIconProvider, SymbolIconTexture,
+        SymbolIconTextureError, TerrainEntity, TerrainInteractionBuffersResource, TileEntity,
         TileFetchConfig,
     };
 
@@ -239,7 +240,10 @@ pub mod bevy {
 /// Pure wgpu renderer.
 #[cfg(feature = "wgpu-renderer")]
 pub mod wgpu {
-    pub use rustial_renderer_wgpu::{RenderParams, TerrainInteractionBuffers, WgpuMapRenderer};
+    pub use rustial_renderer_wgpu::{
+        RenderParams, SymbolIconProvider, SymbolIconTexture, SymbolIconTextureError,
+        TerrainInteractionBuffers, WgpuMapRenderer,
+    };
 }
 
 /// Scena scene-graph renderer.
@@ -355,7 +359,10 @@ pub use bevy::{
 };
 
 #[cfg(feature = "wgpu-renderer")]
-pub use wgpu::{RenderParams, TerrainInteractionBuffers, WgpuMapRenderer};
+pub use wgpu::{
+    RenderParams, SymbolIconProvider, SymbolIconTexture, SymbolIconTextureError,
+    TerrainInteractionBuffers, WgpuMapRenderer,
+};
 
 #[cfg(feature = "scena-renderer")]
 pub use scena::{

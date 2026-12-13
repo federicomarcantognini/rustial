@@ -41,6 +41,9 @@ use crate::systems::point_cloud_sync::{
     sync_point_clouds, CachedPointCloudAssets, PointCloudSyncState,
 };
 use crate::systems::sky_sync;
+use crate::systems::symbol_icon_sync::{
+    sync_symbol_icons, SymbolIconProvider, SymbolIconSyncState,
+};
 use crate::systems::symbol_sync::{sync_symbol_text, SymbolGlyphProvider, SymbolSyncState};
 use crate::systems::terrain_sync;
 use crate::systems::terrain_sync::{
@@ -101,6 +104,7 @@ pub(crate) fn register(app: &mut App) {
         >::default());
         app.add_plugins(MaterialPlugin::<crate::materials::VectorSymbolMaterial>::default());
         app.add_plugins(MaterialPlugin::<crate::materials::VectorSymbolTextMaterial>::default());
+        app.add_plugins(MaterialPlugin::<crate::materials::VectorSymbolIconMaterial>::default());
         app.add_plugins(MaterialPlugin::<crate::materials::MapMarkerMaterial>::default());
         app.add_plugins(MaterialPlugin::<crate::materials::DrapeMaterial>::default());
 
@@ -154,6 +158,7 @@ pub(crate) fn register(app: &mut App) {
         app.init_resource::<Assets<crate::materials::VectorFillExtrusionMaterial>>();
         app.init_resource::<Assets<crate::materials::VectorSymbolMaterial>>();
         app.init_resource::<Assets<crate::materials::VectorSymbolTextMaterial>>();
+        app.init_resource::<Assets<crate::materials::VectorSymbolIconMaterial>>();
         app.init_resource::<Assets<crate::materials::MapMarkerMaterial>>();
         app.init_resource::<Assets<crate::materials::DrapeMaterial>>();
     }
@@ -233,6 +238,8 @@ pub(crate) fn register(app: &mut App) {
         .init_resource::<VectorSyncState>()
         .init_resource::<SymbolSyncState>()
         .init_resource::<SymbolGlyphProvider>()
+        .init_resource::<SymbolIconSyncState>()
+        .init_resource::<SymbolIconProvider>()
         .init_resource::<ImageOverlaySyncState>()
         .init_resource::<GridExtrusionSyncState>()
         .init_resource::<GridScalarSyncState>()
@@ -382,6 +389,7 @@ pub(crate) fn register(app: &mut App) {
         .add_systems(Update, sync_terrain.in_set(PainterSet::OpaqueScene))
         .add_systems(Update, sync_vectors.in_set(PainterSet::OpaqueScene))
         .add_systems(Update, sync_symbol_text.in_set(PainterSet::OpaqueScene))
+        .add_systems(Update, sync_symbol_icons.in_set(PainterSet::OpaqueScene))
         .add_systems(Update, sync_grid_extrusions.in_set(PainterSet::OpaqueScene))
         .add_systems(Update, sync_grid_scalars.in_set(PainterSet::OpaqueScene))
         .add_systems(Update, sync_columns.in_set(PainterSet::OpaqueScene))

@@ -6,7 +6,6 @@
 >
 > **Primary references:**
 >
-> - `docs/interaction_parity_roadmap.md`
 > - `resources/maplibre-gl-js`
 > - `resources/mapbox-gl-js`
 >
@@ -17,8 +16,8 @@
 > intended release story. A feature can be marked `DONE` only when the code,
 > tests, public API/docs, and release metadata all agree.
 >
-> `docs/interaction_parity_roadmap.md` is the detailed companion plan for
-> Mapbox-grade hover, selection, picking, and interaction-event parity.
+> `docs/roadmap.md` is the canonical roadmap. Keep links here limited to files
+> that exist in the repository.
 
 ## Status key
 
@@ -47,7 +46,9 @@ Rustial has strong foundations in the areas that are hardest to change later:
 - interaction manager with hover, click, selection, and feature state
 
 The runtime integration work is now complete (Phases 0–3 `DONE`).
-Phase 4 (renderer and feature parity) is also `DONE`.
+Phase 4 (renderer and feature parity) remains `PARTIAL`: sprite-icon rendering
+is host-driven in both Bevy and WGPU; several renderer capabilities still need
+per-backend verification.
 Phase 5 (visualization hardening and public-facing polish) is also `DONE`.
 Phase 6 (release automation and documented execution flow) is also `DONE`.
 Publication claims must still be checked against the current manifest version,
@@ -60,9 +61,8 @@ documentation synchronized before any future release is declared complete.
 
 In short:
 
-1. Rustial has a mature v1.0-class implementation surface, while the checked-in
-  workspace metadata currently still identifies crates as `0.0.1` and must be
-  intentionally aligned before the next public release.
+1. Rustial is at workspace version `0.3.0`. Public publication/tag state must be
+  checked separately during release preparation.
 2. All dedicated vector-layer GPU pipelines (line, fill, circle, heatmap,
    fill-extrusion, symbol) are complete in WGPU, including line-pattern and
    fill-pattern texture support.
@@ -84,9 +84,8 @@ gates rather than broad `DONE` labels.
 
 Current hardening findings from this review:
 
-- The roadmap and changelog describe a v1.0.0 release, while the workspace
-  manifests currently declare `0.0.1`. This must be reconciled before publish,
-  tagging, or public support messaging.
+- Renderer parity is not complete: both symbol renderers require host-registered
+  textures, and several other capabilities still need strict per-backend tests.
 - Bevy visualization parity tests still tolerate non-changing headless output
   for custom `GridScalarMaterial` and `PointCloudMaterial` update cases. These
   should become strict RMSE assertions before renderer parity is considered
@@ -94,9 +93,9 @@ Current hardening findings from this review:
 - Release validation is documented and scripted, but long-term robustness needs
   every release to record the exact command set, platform, toolchain, feature
   flags, and any skipped GPU/headless tests.
-- Public convenience APIs should not panic on recoverable lock poisoning in the
-  long-term stable surface; fallible variants or a clear panic policy are needed
-  before declaring the facade API production-hardened.
+- `MapBuilder::build()` must not hide invalid configuration behind default
+  values. It now documents its intentional panic and directs recoverable callers
+  to `try_build()`; the broader facade error/panic policy audit remains open.
 - `DONE` claims must point to tests, examples, or docs. Historical completion
   notes can remain, but current release gates must be separate and auditable.
 
@@ -115,6 +114,23 @@ as open roadmap phases.
 - public facade crate `rustial`
 - separate `rustial-renderer-wgpu` and `rustial-renderer-bevy` backends
 - headless and renderer-local validation infrastructure
+
+### Vector dataset ingestion
+
+- general bundled EPSG lookup and pure-Rust WKT1/WKT2/PROJ reprojection,
+  including the requested European national grids and ETRS89 UTM zones
+- path and byte-upload APIs for GeoJSON, GeoPackage, raw SHP, Shapefile parts,
+  and multi-layer Shapefile ZIPs
+- explicit source CRS for missing/overridden projection metadata; DBF CPG
+  handling and encoding override precedence
+- checked GeoJSON coordinates in all builds and document-level legacy CRS
+  reprojection
+- metadata-only WGS84 extent estimates and a map-independent WGS84 ECEF/ENU
+  `LocalMetricFrame`
+
+See the [import guide](../crates/rustial-engine/README.md#vector-dataset-import)
+for datum/grid accuracy limits. Native PROJ correction grids, vertical datum
+transforms, and survey-grade national transformations are not claimed.
 
 ### Raster / terrain / cache foundations
 
@@ -313,9 +329,11 @@ Make style/runtime source ownership explicit and central.
 
 ---
 
-### Phase 4 — Remaining renderer and feature parity gaps — `DONE`
+### Phase 4 — Remaining renderer and feature parity gaps — `PARTIAL`
 
-All Phase 4 items are complete.
+Core text and vector rendering paths exist, but cross-renderer feature parity is
+not complete. Bevy and WGPU both draw sprite icons from host-registered images;
+automatic style sprite fetching remains host-owned.
 
 ### Objective
 
@@ -327,6 +345,7 @@ MapLibre / Mapbox feature envelope.
 | Item | Engine | Renderer | Status |
 |------|--------|----------|--------|
 | SDF glyph/text rendering | `GlyphAtlas` with SDF distance transform (Felzenszwalb & Huttenlocher), `GlyphProvider` trait with `render_em_pixels()`, `ProceduralGlyphProvider`, `PlacedSymbol`, variable anchors, collision boxes. SDF buffer = 3px padding per glyph. | WGPU: symbol GPU pipeline wired end-to-end (SDF shader with halo + fog, atlas upload, batch builder with dynamic scale from `render_em_px`, `Box<dyn GlyphProvider>`, `set_glyph_provider()` API). Bevy: SDF text material sampling the same `GlyphAtlas` (fill + halo, replaceable `SymbolGlyphProvider` resource). 10 SDF/EDT unit tests. | `DONE` — real SDF atlas; font-based rendering via `ShapedGlyphProvider` when `text-shaping` enabled |
+| Sprite symbol icons | `SpriteSheet` metadata and `icon-image` placement inputs exist; sprite decoding remains host-owned. | Bevy: textured icon meshes from host-registered handles. WGPU: textured batches from host-registered decoded images. Both support sprite crops and SDF tinting. | `PARTIAL` — hosts own sprite loading |
 | Text shaping / RTL | `text_shaper` module: `rustybuzz` (HarfBuzz port) for shaping, `ttf-parser` for font loading, `unicode-bidi` for BiDi reordering. `FontRegistry`, `ShapedGlyphProvider`, `shape_text()` pipeline, line wrapping with badness DP, anchor alignment. Feature-gated (`text-shaping`). | `ShapedGlyphProvider` implements `GlyphProvider` trait → drops into existing atlas/renderer pipeline | `DONE` — full pipeline, 17 tests |
 | GPU heatmap | `HeatmapStyleLayer` evaluates to runtime layer | WGPU: full two-pass pipeline — accumulation (R16Float off-screen) + colourmap fullscreen composite with default colour ramp. Bevy: additive-blend `StandardMaterial` for heat accumulation. | `DONE` |
 | 3D fill-extrusion | `FillExtrusionStyleLayer` evaluates to runtime layer; per-face normals in tessellation | Dedicated lit pipeline in WGPU (shader + vertex format + batch routing) and lit Bevy material | `DONE` |
@@ -372,7 +391,7 @@ MapLibre / Mapbox feature envelope.
   pan disambiguation)~~ `DONE` (engine `GestureRecognizer` with 14 tests, Bevy `TouchInput` bridge)
 - ~~broaden multi-pass postprocess support beyond terrain and hillshade~~ `DONE` (engine `FogConfig` / `ComputedFog` with style-document + `MapState` API; `compute_fog()` centralises fog math; both renderers deduplicated; 8 engine tests + 2 WGPU headless GPU tests)
 - ~~complete heatmap two-pass rendering (accumulation texture + colormap pipeline)~~ `DONE`
-- wire Bevy renderer for new pipelines (symbol, line, fill, circle, heatmap) `DONE`
+- wire Bevy renderer for new pipelines (symbol text/icons, line, fill, circle, heatmap) `PARTIAL` — icon textures are host-registered; style sprite loading is not automatic
 - optimise fly-to animation frame budget (tile_sync, terrain_sync hot paths) `DONE`
 - throttle PostUpdate texture uploads to per-frame mip-chain budget `DONE`
 - Arc-wrap terrain elevation data to eliminate deep-clone cascade in engine_update `DONE`
@@ -457,10 +476,9 @@ The release execution has been completed:
 
 ### Current publication status
 
-The checked-in workspace currently declares `0.0.1`. Treat crates.io
-publication as unverified for roadmap purposes until a release validation log,
-git tag, workspace manifest version, changelog entry, and crates.io state all
-match.
+The checked-in workspace declares `0.3.0`. Treat crates.io publication as
+unverified for roadmap purposes until a release validation log, git tag,
+workspace manifest version, changelog entry, and crates.io state all match.
 
 | Crate | crates.io | Status |
 |-------|-----------|--------|
@@ -490,7 +508,7 @@ runtime shape established by the earlier phases.
 | Phase 1 | `DONE` | Phase 0 |
 | Phase 2 | `DONE` | Phase 1 |
 | Phase 3 | `DONE` | Phase 1, Phase 2 |
-| Phase 4 | `DONE` | Phase 1, Phase 3 (both done) |
+| Phase 4 | `PARTIAL` | Phase 1, Phase 3 (both done) |
 | Phase 5 | `DONE` | Phase 0 (can proceed independently) |
 | Phase 6 | `DONE` | All prior phases at release bar |
 
@@ -641,7 +659,7 @@ Phase 10 goes beyond MapLibre / Mapbox with:
 - route-aware prefetch along geographic polylines
 - telemetry counters for speculative request tracking
 
-### 8.3 Previous roadmap adjustment
+### 8.3 Previous roadmap adjustment (historical)
 
 Earlier versions of this roadmap implied that runtime integration (Phases 1–3)
 was still the main open work. That is no longer accurate — those phases are now
@@ -668,7 +686,7 @@ The following corrections were applied based on verified codebase state:
 - **Renderer inventory expanded in Section 2.1**: raster, terrain, hillshade,
   3D model, fog, and fill-extrusion pipelines now documented as `DONE`.
 
-### 8.5 Fog centralisation and Phase 4 completion
+### 8.5 Fog centralisation and historical Phase 4 completion claim
 
 - **Fog configuration centralised**: `FogConfig` / `ComputedFog` added to engine
   `style.rs` with style-document integration. `compute_fog()` centralises all fog
@@ -678,8 +696,9 @@ The following corrections were applied based on verified codebase state:
 - **Multi-pass tile postprocess**: upgraded from `PARTIAL` to `DONE`. Fog config
   is now style-configurable (color, density, range, horizon_color, horizon_blend)
   with auto-computed defaults when fields are `None`.
-- **Phase 4 status**: all items now `DONE`. Phase header upgraded from `NEXT` to
-  `DONE`.
+- **Phase 4 status at that time**: marked `DONE`; this historical assessment is
+  superseded by the current `PARTIAL` status above, which records the remaining
+  sprite-icon and renderer-parity gaps.
 - **Test counts**: engine 1124 (8 new fog tests), WGPU headless 37 (2 new fog
   GPU tests), facade 7.
 
@@ -740,8 +759,8 @@ renderer regressions, or unmeasured performance loss.
 | Release contract enforcement | `scripts/release.ps1 -ContractOnly` fails when Cargo versions, internal workspace dependency versions, changelog, release docs, CI/release workflow gates, support-contract tests, or facade panic policy drift out of sync. | `DONE` |
 | Version and publication hygiene | Workspace version, changelog entry, release tag, script examples, and crates.io target version all match before publish. | `NEXT` |
 | Validation evidence | `scripts/release.ps1 -Stage Validate` records exact command set, OS, Rust toolchains, requested version, status, and any failure under `target/release-evidence/`. GPU/backend-specific skips remain captured by the CI job result. | `DONE` |
-| Renderer parity strictness | Bevy headless visualization update tests use strict output-change assertions once custom material readback is fixed. | `NEXT` |
-| Public API panic policy | Stable facade methods either expose fallible variants for recoverable failures or explicitly document why panic is intentional. | `NEXT` |
+| Renderer parity strictness | Bevy headless GridScalar and PointCloud update tests require RMSE > 1.0, verifying that value updates materially change rendered pixels. | `DONE` |
+| Public API panic policy | `MapBuilder::build()` documents and tests its intentional panic on invalid configuration; `try_build()` returns the validation error. The broader stable-facade audit remains open. | `PARTIAL` |
 | Performance regression budget | Criterion baselines cover `mvt_decode`, `vector_tessellation`, `symbol_placement`, `tile_selection`, engine frame preparation, geometry predicates, raster-particle prep, and terrain mesh generation. CI selects the Criterion targets with `--bench '*'`, compiles and smoke-runs them, then measures the exact PR base on the same runner as `ci-base` before comparing with `--baseline-lenient ci-base --noise-threshold 0.10`. Empty baseline output fails the job; new cases are measured without a historical comparison. Baseline data is not restored from a stale branch cache. Branch pushes also measure the benchmarks, and `scripts/internal/validate-performance-contract.ps1` guards the required corpus. | `DONE` |
 | Style-spec compatibility contract | `rustial_engine::style_json` exposes a generated MapLibre/Mapbox compatibility matrix plus `audit_style_json_compatibility()` findings for `supported`, `ignored-with-warning`, `rejected`, and `planned` style surfaces. `docs/style-spec-compatibility.md` is test-synchronized with the Rust matrix, fixture audits cover a real Mapbox render-test style and a MapLibre/Mapbox degradation style, and `scripts/internal/validate-style-compatibility-contract.ps1` is wired into CI and `scripts/release.ps1 -ContractOnly`. | `DONE` |
 | Production style/source ingestion | `StyleSpecDocument::ingest()` and `ingest_style_json()` preflight runtime source bindings, TileJSON/tile-template metadata, inline GeoJSON data, glyph templates, sprite JSON/image bindings, and host-consumed camera state before returning an executable `StyleDocument`. The focused `style_json::tests::production_ingestion_*` tests cover missing-binding diagnostics and successful resolution. | `DONE` |

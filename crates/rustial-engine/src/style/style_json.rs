@@ -1888,7 +1888,7 @@ const STYLE_COMPATIBILITY_MATRIX: &[StyleCompatibilityEntry] = &[
         area: "top-level",
         item: "glyphs, sprite, metadata, center, zoom, bearing, pitch",
         status: StyleCompatibilityStatus::Supported,
-        notes: "Parsed and included in production ingestion preflight for glyph, sprite, metadata, and camera bindings.",
+        notes: "Parsed and included in ingestion preflight; sprite image loading is host-provided. Bevy and WGPU draw registered sprite icons.",
     },
     StyleCompatibilityEntry {
         area: "top-level",
@@ -1936,7 +1936,7 @@ const STYLE_COMPATIBILITY_MATRIX: &[StyleCompatibilityEntry] = &[
         area: "paint/layout",
         item: "symbol text/icon fields, placement, spacing, overlap, anchors, writing mode, fit, offset, opacity",
         status: StyleCompatibilityStatus::Supported,
-        notes: "Mapped into symbol layout and collision-placement inputs.",
+        notes: "Mapped into symbol layout and collision placement. Bevy and WGPU draw icons registered through their host-owned SymbolIconProvider APIs.",
     },
     StyleCompatibilityEntry {
         area: "paint/layout",

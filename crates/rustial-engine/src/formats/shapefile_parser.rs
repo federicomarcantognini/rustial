@@ -3,7 +3,7 @@
 //! Converts ESRI Shapefiles into the engine's internal geometry types.
 //! Gated behind the `shapefile` Cargo feature flag.
 
-use crate::crs::{CrsInfo, CrsTransformError};
+use crate::crs::{CrsInfo, CrsTransform, CrsTransformError};
 use crate::geometry::*;
 use rustial_math::GeoCoord;
 use thiserror::Error;
@@ -42,12 +42,13 @@ pub fn parse_shapefile(shp_bytes: &[u8]) -> Result<FeatureCollection, ShapefileE
 
     let mut reader = shapefile::ShapeReader::new(Cursor::new(shp_bytes))
         .map_err(|e| ShapefileError::Read(e.to_string()))?;
+    let transform = wgs84_crs().transform()?;
 
     let mut features = Vec::new();
 
     for shape_result in reader.iter_shapes_as::<shapefile::Shape>() {
         let shape = shape_result.map_err(|e| ShapefileError::Read(e.to_string()))?;
-        let geometry = shape_to_geometry(shape)?;
+        let geometry = shape_to_geometry_with_transform(shape, &transform)?;
         features.push(Feature {
             geometry,
             properties: std::collections::HashMap::new(),
@@ -58,14 +59,9 @@ pub fn parse_shapefile(shp_bytes: &[u8]) -> Result<FeatureCollection, ShapefileE
 }
 
 #[cfg(feature = "shapefile")]
-pub(crate) fn shape_to_geometry(shape: shapefile::Shape) -> Result<Geometry, ShapefileError> {
-    shape_to_geometry_in_crs(shape, &wgs84_crs())
-}
-
-#[cfg(feature = "shapefile")]
-pub(crate) fn shape_to_geometry_in_crs(
+pub(crate) fn shape_to_geometry_with_transform(
     shape: shapefile::Shape,
-    crs: &CrsInfo,
+    crs: &CrsTransform,
 ) -> Result<Geometry, ShapefileError> {
     match shape {
         shapefile::Shape::Point(p) => Ok(Geometry::Point(Point {
@@ -223,7 +219,7 @@ fn wgs84_crs() -> CrsInfo {
 
 #[cfg(feature = "shapefile")]
 fn source_coord(
-    crs: &CrsInfo,
+    crs: &CrsTransform,
     source_x: f64,
     source_y: f64,
     altitude: f64,

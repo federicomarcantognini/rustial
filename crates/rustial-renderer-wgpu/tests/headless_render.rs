@@ -35,6 +35,7 @@ use rustial_engine::{
     PbrMaterial,
     Point,
     Polygon,
+    SpriteImage,
     StyleDocument,
     StyleLayer,
     StyleSource,
@@ -53,7 +54,7 @@ use rustial_engine::{
     WebMercator,
     WorldCoord,
 };
-use rustial_renderer_wgpu::{RenderParams, WgpuMapRenderer};
+use rustial_renderer_wgpu::{RenderParams, SymbolIconProvider, SymbolIconTexture, WgpuMapRenderer};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
@@ -2255,6 +2256,13 @@ fn globe_output_differs_from_equirectangular_output() {
 /// placed around the equator/prime-meridian intersection are guaranteed
 /// to be visible in the 64x64 headless viewport.
 fn render_vector_frame(layers: Vec<Box<dyn rustial_engine::Layer>>) -> Option<Vec<u8>> {
+    render_vector_frame_with_symbol_icons(layers, None)
+}
+
+fn render_vector_frame_with_symbol_icons(
+    layers: Vec<Box<dyn rustial_engine::Layer>>,
+    icon_provider: Option<SymbolIconProvider>,
+) -> Option<Vec<u8>> {
     let (device, queue, format) = create_device()?;
 
     let color_tex = device.create_texture(&wgpu::TextureDescriptor {
@@ -2274,6 +2282,9 @@ fn render_vector_frame(layers: Vec<Box<dyn rustial_engine::Layer>>) -> Option<Ve
     let color_view = color_tex.create_view(&wgpu::TextureViewDescriptor::default());
 
     let mut renderer = WgpuMapRenderer::new(&device, &queue, format, WIDTH, HEIGHT);
+    if let Some(provider) = icon_provider {
+        renderer.set_symbol_icon_provider(provider);
+    }
 
     let mut state = MapState::new();
     state.set_viewport(WIDTH, HEIGHT);
@@ -2286,7 +2297,6 @@ fn render_vector_frame(layers: Vec<Box<dyn rustial_engine::Layer>>) -> Option<Ve
         state.push_layer(layer);
     }
     state.update();
-
     renderer.render_full(&RenderParams {
         state: &state,
         device: &device,
@@ -2665,6 +2675,87 @@ fn vector_symbol_pipeline_renders_non_trivial_output() {
         pixels.len(),
         (WIDTH * HEIGHT * 4) as usize,
         "Symbol pipeline returned wrong buffer size"
+    );
+}
+
+#[test]
+fn vector_symbol_icon_pipeline_renders_registered_sprite() {
+    let mut pixels = vec![0u8; 48 * 48 * 4];
+    for pixel in pixels.chunks_exact_mut(4) {
+        pixel.copy_from_slice(&[0, 255, 255, 255]);
+    }
+    for y in 12..36 {
+        for x in 12..36 {
+            let pixel = &mut pixels[(y * 48 + x) * 4..(y * 48 + x + 1) * 4];
+            pixel.copy_from_slice(&[255, 0, 255, 255]);
+        }
+    }
+    let image = Arc::new(DecodedImage::new(48, 48, Arc::new(pixels)));
+    let sprite = SpriteImage::new("marker", [24, 24]).with_origin([12, 12]);
+    let icon = SymbolIconTexture::from_sprite(image, sprite, false).expect("valid icon image");
+    let mut provider = SymbolIconProvider::default();
+    provider.register("marker", icon);
+
+    let mut style = VectorStyle::symbol([1.0; 4], [0.0, 0.0, 0.0, 1.0], 16.0);
+    style.symbol_icon_image = Some("marker".to_owned());
+    let layer = VectorLayer::new("test-symbol-icon", make_point_features(), style);
+    let Some(rendered) =
+        render_vector_frame_with_symbol_icons(vec![Box::new(layer)], Some(provider))
+    else {
+        if gpu_required() {
+            panic!("GPU is required for the symbol-icon pixel test");
+        }
+        eprintln!("Skipping symbol-icon test: no suitable adapter");
+        return;
+    };
+
+    let magenta_pixels = rendered
+        .chunks_exact(4)
+        .filter(|pixel| {
+            pixel[0] as i16 > pixel[1] as i16 + 5 && pixel[2] as i16 > pixel[1] as i16 + 5
+        })
+        .count();
+    assert!(
+        magenta_pixels > 0,
+        "registered sprite texture did not contribute magenta pixels"
+    );
+}
+
+#[test]
+fn vector_symbol_sdf_icon_uses_symbol_fill_color() {
+    let mut pixels = vec![0u8; 24 * 24 * 4];
+    for y in 6..18 {
+        for x in 6..18 {
+            let pixel = &mut pixels[(y * 24 + x) * 4..(y * 24 + x + 1) * 4];
+            pixel.copy_from_slice(&[255, 255, 255, 255]);
+        }
+    }
+    let image = Arc::new(DecodedImage::new(24, 24, Arc::new(pixels)));
+    let icon = SymbolIconTexture::standalone(image, true).expect("valid SDF icon");
+    let mut provider = SymbolIconProvider::default();
+    provider.register("marker-sdf", icon);
+    let mut style = VectorStyle::symbol([0.0, 0.0, 1.0, 1.0], [0.0, 0.0, 0.0, 1.0], 16.0);
+    style.symbol_icon_image = Some("marker-sdf".to_owned());
+    let layer = VectorLayer::new("test-sdf-symbol-icon", make_point_features(), style);
+    let Some(rendered) =
+        render_vector_frame_with_symbol_icons(vec![Box::new(layer)], Some(provider))
+    else {
+        if gpu_required() {
+            panic!("GPU is required for the SDF symbol-icon pixel test");
+        }
+        eprintln!("Skipping SDF symbol-icon test: no suitable adapter");
+        return;
+    };
+
+    let blue_pixels = rendered
+        .chunks_exact(4)
+        .filter(|pixel| {
+            pixel[2] as i16 > pixel[0] as i16 + 5 && pixel[2] as i16 > pixel[1] as i16 + 5
+        })
+        .count();
+    assert!(
+        blue_pixels > 0,
+        "SDF sprite did not render with the symbol fill color"
     );
 }
 

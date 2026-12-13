@@ -17,6 +17,10 @@ use rustial_engine::{
 ///     .zoom(10)
 ///     .build();
 /// ```
+///
+/// Invalid builder inputs are reported by [`try_build`](Self::try_build).
+/// [`build`](Self::build) is the convenience method and panics if validation
+/// failed.
 pub struct MapBuilder {
     camera: Camera,
     constraints: CameraConstraints,
@@ -161,8 +165,17 @@ impl MapBuilder {
     }
 
     /// Build the [`MapState`].
+    ///
+    /// # Panics
+    ///
+    /// Panics with the validation error if any builder method received invalid
+    /// input. Use [`try_build`](Self::try_build) to handle invalid input without
+    /// panicking.
     pub fn build(self) -> MapState {
-        self.build_unchecked()
+        match self.try_build() {
+            Ok(state) => state,
+            Err(error) => panic!("invalid MapBuilder configuration: {error}"),
+        }
     }
 
     /// Fallibly build the [`MapState`].
@@ -285,5 +298,13 @@ mod tests {
             MapBuilder::new().fov_y(-1.0).try_build().err(),
             Some(RobustnessError::NonPositive { parameter: "fov_y" })
         );
+    }
+
+    #[test]
+    #[should_panic(
+        expected = "invalid MapBuilder configuration: viewport dimensions must be greater than zero"
+    )]
+    fn build_panics_on_invalid_configuration() {
+        MapBuilder::new().viewport(0, 600).build();
     }
 }

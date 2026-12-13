@@ -96,6 +96,56 @@ pub struct VectorSymbolTextMaterial {
     pub atlas: Handle<Image>,
 }
 
+/// Material for sprite-backed symbol icons.
+#[derive(Asset, AsBindGroup, TypePath, Debug, Clone)]
+pub struct VectorSymbolIconMaterial {
+    /// Full color sprite sheet or standalone icon texture.
+    #[texture(0)]
+    #[sampler(1)]
+    pub texture: Handle<Image>,
+    /// `x` is `1.0` for an SDF icon and `0.0` for a color icon.
+    #[uniform(2)]
+    pub params: Vec4,
+}
+
+impl Material for VectorSymbolIconMaterial {
+    fn vertex_shader() -> ShaderRef {
+        "embedded://rustial_renderer_bevy/shaders/vector_symbol_icon.wesl".into()
+    }
+
+    fn fragment_shader() -> ShaderRef {
+        "embedded://rustial_renderer_bevy/shaders/vector_symbol_icon.wesl".into()
+    }
+
+    fn alpha_mode(&self) -> AlphaMode {
+        AlphaMode::Blend
+    }
+
+    fn enable_prepass() -> bool {
+        false
+    }
+
+    fn enable_shadows() -> bool {
+        false
+    }
+
+    fn specialize(
+        _pipeline: &bevy::pbr::MaterialPipeline,
+        descriptor: &mut bevy::render::render_resource::RenderPipelineDescriptor,
+        layout: &bevy::mesh::MeshVertexBufferLayoutRef,
+        _key: bevy::pbr::MaterialPipelineKey<Self>,
+    ) -> Result<(), bevy::render::render_resource::SpecializedMeshPipelineError> {
+        let vertex_layout = layout.0.get_layout(&[
+            Mesh::ATTRIBUTE_POSITION.at_shader_location(0),
+            Mesh::ATTRIBUTE_UV_0.at_shader_location(1),
+            Mesh::ATTRIBUTE_COLOR.at_shader_location(2),
+        ])?;
+        descriptor.vertex.buffers = vec![vertex_layout];
+        descriptor.primitive.cull_mode = None;
+        Ok(())
+    }
+}
+
 impl Material for VectorSymbolTextMaterial {
     fn vertex_shader() -> ShaderRef {
         "embedded://rustial_renderer_bevy/shaders/vector_symbol_text.wesl".into()

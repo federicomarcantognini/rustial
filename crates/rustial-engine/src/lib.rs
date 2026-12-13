@@ -25,27 +25,19 @@
 //!
 //! | Module / File | Visibility | Purpose |
 //! |---------------|------------|---------|
-//! | [`camera`] | private | [`Camera`], [`CameraConstraints`], [`CameraController`], [`CameraMode`] |
-//! | [`camera_animator`] | private | [`CameraAnimator`] -- smooth zoom, rotation, and pan momentum |
-//! | [`geometry`] | private | OGC-style geometry model ([`Feature`], [`Geometry`], [`Polygon`], ...) |
-//! | [`input`] | private | [`InputEvent`] enum (Pan, Zoom, Rotate, Resize) |
-//! | [`interaction`] | **public** | Canonical interaction event and target types layered on top of picking |
+//! | `camera/` | private | Camera state, projections, and animation |
+//! | `formats/` | feature-gated/public | GeoJSON, GeoPackage, MVT, Shapefile, and TileJSON parsers |
+//! | `geometry/` | mixed visibility | OGC geometry types, validation, operations, simplification, and tessellation |
+//! | `interaction/` | public/private | Input, picking, queries, gestures, and interaction events |
+//! | `tiles/` | private/public | Tile sources, scheduling, cache, retries, and TileJSON |
+//! | `contracts/` | mixed visibility | Precision/robustness contracts and engine validation tests |
 //! | [`io`] | **public** | [`HttpClient`], [`HttpRequest`], [`HttpResponse`], [`SharedHttpClient`], [`FetchPool`], [`DiskCache`]* |
-//! | [`layer`] | private | [`Layer`] trait + [`LayerId`] |
 //! | [`layers`] | **public** | [`LayerStack`], [`TileLayer`], [`VectorLayer`], [`ModelLayer`] |
 //! | [`map_state`] | private | [`MapState`], [`FrameOutput`] |
 //! | [`models`] | **public** | [`ModelAsset`], [`ModelPlacement`], [`PreparedModelDraw`] |
-//! | [`simplify`] | private | Douglas-Peucker line simplification |
+//! | [`style`] | **public** | Map style system -- layer configuration, paint, update logic, and style JSON |
+//! | [`symbols`] | **public** | Symbol and cartography foundation -- sprite metadata, placement, and collision |
 //! | [`terrain`] | **public** | [`TerrainManager`], [`TerrainConfig`], elevation sources, mesh building |
-//! | [`tessellator`] | private | Polygon triangulation + thick-line stroking |
-//! | [`tile_cache`] | private | LRU tile cache |
-//! | [`tile_manager`] | private | Tile request scheduling with parent-tile fallback |
-//! | [`tile_request_coordinator`] | private | Cross-source tile request coordination and global budget allocation |
-//! | [`tile_source`] | private | [`TileSource`] trait, [`TileData`], [`TileDecoder`] |
-//! | [`tile_source_http`] | private | [`HttpTileSource`] (URL-template HTTP fetcher) |
-//! | [`geojson`] | **public*** | GeoJSON parser and file dataset support (behind the `geojson` feature flag) |
-//! | [`style`] | **public** | Map style system -- layer configuration, paint, and update logic |
-//! | [`symbols`] | **public** | Symbol and cartography foundation -- sprite atlases, placement, and collision |
 //!
 //! *Items marked with `*` require a Cargo feature flag.
 //!
@@ -53,9 +45,9 @@
 //!
 //! | Flag | Default | Description |
 //! |------|---------|-------------|
-//! | `geojson` | off | Enables GeoJSON file import through [`data::open_dataset`] and the direct parser ([`parse_geojson`]). |
-//! | `geopackage` | off | Enables GeoPackage vector import through [`data::open_dataset`] and [`data::open_geopackage_from_bytes`] with CRS/schema metadata and spatial reads. |
-//! | `shapefile` | off | Enables ESRI Shapefile file import through [`data::open_dataset`] with DBF attributes and PRJ CRS validation, plus the direct parser ([`parse_shapefile`]). |
+//! | `geojson` | off | Enables GeoJSON path/byte import through [`data::open_dataset`] and [`data::open_dataset_from_bytes`], checked coordinates, legacy `crs` reprojection, and the direct parsers ([`parse_geojson`], [`parse_geojson_in_crs`]). |
+//! | `geopackage` | off | Enables GeoPackage path/byte import with EPSG or `gpkg_spatial_ref_sys` WKT reprojection, schema metadata, and spatial reads. |
+//! | `shapefile` | off | Enables Shapefile path, ZIP, and part-buffer import with `.prj` WKT reprojection, caller-supplied CRS, `.cpg`/override DBF encoding, plus the direct parser ([`parse_shapefile`]). |
 //! | `gltf` | off | Enables glTF 2.0 and GLB import through [`import_model`]. |
 //! | `obj` | off | Enables Wavefront OBJ and MTL import through [`import_model`]. |
 //! | `disk-cache` | off | Enables [`DiskCache`] for flat-file on-disk tile persistence. |
@@ -95,6 +87,8 @@ mod geodesic;
 mod globe;
 #[path = "math/lambert_conformal.rs"]
 mod lambert_conformal;
+#[path = "math/local_metric_frame.rs"]
+mod local_metric_frame;
 #[path = "math/mercator.rs"]
 mod mercator;
 #[path = "math/natural_earth.rs"]
@@ -111,27 +105,38 @@ mod winkel_tripel;
 pub mod async_data;
 mod background_drop;
 mod camera;
+#[path = "camera/camera_animator.rs"]
 mod camera_animator;
+#[path = "camera/camera_projection.rs"]
 mod camera_projection;
 pub mod cluster;
 pub mod crs;
 pub mod data;
 pub mod event_emitter;
 pub mod expression;
+#[path = "camera/free_camera.rs"]
 mod free_camera;
 pub(crate) mod geo_wrap;
 #[cfg(feature = "geojson")]
+#[path = "formats/geojson.rs"]
 pub mod geojson;
+#[path = "geometry/model.rs"]
 mod geometry;
+#[path = "geometry/geometry_ops.rs"]
 pub mod geometry_ops;
+#[path = "geometry/geometry_validation.rs"]
 pub mod geometry_validation;
 #[cfg(feature = "geopackage")]
+#[path = "formats/geopackage.rs"]
 mod geopackage;
+#[path = "interaction/gesture.rs"]
 pub mod gesture;
 pub mod gpu_vertex;
 pub mod image_compare;
+#[path = "interaction/input.rs"]
 mod input;
 pub mod interaction;
+#[path = "interaction/interaction_manager.rs"]
 pub mod interaction_manager;
 pub mod io;
 mod layer;
@@ -139,40 +144,61 @@ pub mod layers;
 pub mod loading_placeholder;
 mod map_state;
 pub mod models;
+#[path = "formats/mvt.rs"]
 pub mod mvt;
+#[path = "interaction/picking.rs"]
 pub mod picking;
+#[path = "tiles/pooled_tile_source.rs"]
 mod pooled_tile_source;
+#[path = "contracts/precision_invariants.rs"]
+pub mod precision_invariants;
+#[path = "interaction/query.rs"]
 pub mod query;
+#[path = "contracts/robustness.rs"]
 pub mod robustness;
+#[cfg(test)]
+#[path = "contracts/robustness_contract.rs"]
+mod robustness_contract;
 #[cfg(feature = "shapefile")]
+#[path = "formats/shapefile_parser.rs"]
 pub mod shapefile_parser;
+#[path = "geometry/shapes.rs"]
 pub mod shapes;
+#[path = "geometry/simplify.rs"]
 mod simplify;
 mod streamed_payload;
 pub mod style;
 #[cfg(feature = "style-json")]
+#[path = "style/style_json.rs"]
 pub mod style_json;
+#[cfg(test)]
+#[path = "contracts/support_contract.rs"]
+mod support_contract;
 pub mod symbols;
 pub mod terrain;
+#[path = "geometry/tessellator.rs"]
 mod tessellator;
+#[path = "tiles/tile_cache.rs"]
 mod tile_cache;
+#[path = "tiles/tile_lifecycle.rs"]
 mod tile_lifecycle;
+#[path = "tiles/tile_manager.rs"]
 mod tile_manager;
+#[path = "tiles/tile_request_coordinator.rs"]
 mod tile_request_coordinator;
+#[path = "tiles/tile_retry.rs"]
 mod tile_retry;
+#[path = "tiles/tile_source.rs"]
 mod tile_source;
+#[path = "tiles/tile_source_http.rs"]
 mod tile_source_http;
+#[path = "tiles/tile_source_vector_http.rs"]
 mod tile_source_vector_http;
+#[path = "formats/tilejson.rs"]
 pub mod tilejson;
 pub mod visualization;
-
-pub mod precision_invariants;
-
 #[cfg(test)]
-mod robustness_contract;
-#[cfg(test)]
-mod support_contract;
-#[cfg(test)]
+#[path = "contracts/visualization_contract.rs"]
 mod visualization_contract;
 
 pub extern crate self as rustial_math;
@@ -184,7 +210,7 @@ pub extern crate self as rustial_math;
 pub use albers::AlbersEqualAreaConic;
 pub use bounds::{GeoBounds, WorldBounds};
 pub use coord::{GeoCoord, WorldCoord};
-pub use crs::{source_xy_to_wgs84, wgs84_to_source_xy, CrsInfo, CrsTransformError};
+pub use crs::{source_xy_to_wgs84, wgs84_to_source_xy, CrsInfo, CrsTransform, CrsTransformError};
 pub use elevation::ElevationGrid;
 pub use ellipsoid::Ellipsoid;
 pub use equal_earth::EqualEarth;
@@ -198,6 +224,7 @@ pub use geodesic::{
 };
 pub use globe::Globe;
 pub use lambert_conformal::LambertConformalConic;
+pub use local_metric_frame::{LocalMetricFrame, LocalMetricFrameError};
 pub use mercator::WebMercator;
 pub use natural_earth::NaturalEarth;
 pub use projection::Projection;
@@ -371,7 +398,7 @@ pub use cluster::{ClusterOptions, PointCluster};
 pub use gesture::GestureRecognizer;
 
 #[cfg(feature = "geojson")]
-pub use geojson::{parse_geojson, GeoJsonError};
+pub use geojson::{parse_geojson, parse_geojson_in_crs, GeoJsonError};
 
 #[cfg(feature = "shapefile")]
 pub use shapefile_parser::{parse_shapefile, ShapefileError};
@@ -470,6 +497,7 @@ pub use symbols::{
     SymbolAnchor, SymbolAssetDependencies, SymbolAssetRegistry, SymbolCandidate,
     SymbolCollisionBox, SymbolIconTextFit, SymbolPlacement, SymbolPlacementConfig,
     SymbolPlacementEngine, SymbolTextJustify, SymbolTextTransform, SymbolWritingMode,
+    SYMBOL_ICON_EM_PX,
 };
 
 // ---------------------------------------------------------------------------

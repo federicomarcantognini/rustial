@@ -509,6 +509,119 @@ fn placed_text_labels_spawn_sdf_text_entity() {
 }
 
 #[test]
+fn placed_symbol_icons_spawn_cropped_texture_meshes() {
+    use crate::components::SymbolIconEntity;
+    use crate::materials::VectorSymbolIconMaterial;
+    use crate::{SymbolIconProvider, SymbolIconTexture};
+    use bevy::asset::RenderAssetUsages;
+    use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
+
+    let mut app = test_app();
+    let image = Image::new(
+        Extent3d {
+            width: 8,
+            height: 8,
+            depth_or_array_layers: 1,
+        },
+        TextureDimension::D2,
+        vec![255; 8 * 8 * 4],
+        TextureFormat::Rgba8UnormSrgb,
+        RenderAssetUsages::default(),
+    );
+    let texture = app.world_mut().resource_mut::<Assets<Image>>().add(image);
+    app.world_mut()
+        .resource_mut::<SymbolIconProvider>()
+        .register(
+            "marker",
+            SymbolIconTexture::new(
+                texture,
+                UVec2::new(8, 8),
+                UVec2::new(2, 1),
+                UVec2::new(3, 4),
+                false,
+            )
+            .expect("valid sprite crop"),
+        );
+
+    let target = GeoCoord::from_lat_lon(10.0, 20.0);
+    {
+        let mut state = app.world_mut().resource_mut::<MapStateResource>();
+        state.0.set_viewport(800, 600);
+        state.0.set_camera_target(target);
+        state.0.set_camera_distance(10_000.0);
+        let mut style = VectorStyle::symbol([1.0; 4], [0.0, 0.0, 0.0, 1.0], 16.0);
+        style.symbol_icon_image = Some("marker".to_owned());
+        state.0.push_layer(Box::new(VectorLayer::new(
+            "icons",
+            FeatureCollection {
+                features: vec![Feature {
+                    geometry: Geometry::Point(Point { coord: target }),
+                    properties: std::collections::HashMap::new(),
+                }],
+            },
+            style,
+        )));
+    }
+
+    app.update();
+    app.update();
+
+    let world = app.world_mut();
+    let icons = world
+        .query_filtered::<(&Mesh3d, &MeshMaterial3d<VectorSymbolIconMaterial>), With<SymbolIconEntity>>()
+        .iter(world)
+        .map(|(mesh, material)| (mesh.0.clone(), material.0.clone()))
+        .collect::<Vec<_>>();
+    assert_eq!(icons.len(), 1);
+    let world = app.world();
+    let mesh = world
+        .resource::<Assets<Mesh>>()
+        .get(&icons[0].0)
+        .expect("icon mesh");
+    let uvs = mesh
+        .attribute(Mesh::ATTRIBUTE_UV_0)
+        .and_then(|values| match values {
+            VertexAttributeValues::Float32x2(values) => Some(values),
+            _ => None,
+        })
+        .expect("icon UVs");
+    assert_eq!(
+        uvs,
+        &[[0.25, 0.125], [0.625, 0.125], [0.25, 0.625], [0.625, 0.625],]
+    );
+    let material = world
+        .resource::<Assets<VectorSymbolIconMaterial>>()
+        .get(&icons[0].1)
+        .expect("icon material");
+    assert_eq!(material.params.x, 0.0);
+    assert!(matches!(
+        SymbolIconTexture::new(
+            Handle::default(),
+            UVec2::new(8, 8),
+            UVec2::new(7, 0),
+            UVec2::new(2, 2),
+            false,
+        ),
+        Err(crate::SymbolIconTextureError::SpriteOutsideTexture)
+    ));
+
+    {
+        let mut state = app.world_mut().resource_mut::<MapStateResource>();
+        let index = state.layers().index_of("icons").expect("icons layer");
+        let _ = state.layers_mut().remove(index);
+    }
+    app.update();
+    app.update();
+    assert_eq!(
+        app.world_mut()
+            .query_filtered::<Entity, With<SymbolIconEntity>>()
+            .iter(app.world())
+            .count(),
+        0
+    );
+}
+
+#[test]
 fn plugin_sync_models_with_data() {
     let mut app = test_app();
 

@@ -8,6 +8,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- General pure-Rust EPSG/WKT1/WKT2/PROJ dataset reprojection, including the
+  requested European grids; reusable compiled forward/inverse `CrsTransform`.
+  EPSG codes absent from the bundled catalogue fall back to the source WKT/PROJ.
+- GeoJSON/Shapefile/ZIP upload-byte opening, Shapefile companion buffers,
+  explicit CRS/DBF encoding options, CPG decoding, and bounded multi-layer ZIP
+  imports. GeoPackage WKT2 metadata is honored when available.
+- Metadata-only WGS84 layer extent estimates and map-independent
+  `LocalMetricFrame` geographic/ECEF-ENU metre conversion.
 - Engine geographic local metre frames and inverse usage, plus Bevy `GeoFrame`
   roots with Z-up/Y-up children and projection-correct full transforms.
 - Current-frame Bevy `screen_ray` and render-target logical viewport helpers;
@@ -22,12 +30,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   replaceable `SymbolGlyphProvider` resource (default
   `ProceduralGlyphProvider`). Labels are drawn by one `SymbolTextEntity` mesh,
   which is rebuilt only when the label content or glyph set changes.
+- Bevy renderer draws placed sprite icons through `SymbolIconProvider`,
+  including host-provided sprite-sheet crops, RGBA textures, and SDF tinting.
+  The WGPU renderer adds the same draw path for host-registered decoded RGBA
+  images, with texture sharing, sprite crops, and SDF tinting. Sprite
+  fetching/decoding remains host-owned.
 - The required Bevy GPU gate now verifies that vector fill, solid and dashed
   lines, text, circles, and symbols change rendered pixels, and that dashed
   output differs from solid output. A no-GPU test parses every embedded WESL
   shader source.
 
+### Changed
+- Reorganized Rustial engine sources into camera, formats, geometry,
+  interaction, tiles, and contracts directories without changing module paths.
+- Updated the live status and roadmap to distinguish renderer parity from
+  style parsing support.
+
 ### Fixed
+- GeoJSON coordinates are checked in all builds instead of relying on debug
+  assertions. Document-level legacy CRS declarations are reprojected.
+- GeoPackage import works on `wasm32-unknown-unknown` and is tested inside a
+  WebAssembly runtime. WKT conversion is now an engine module vendored from
+  `proj4wkt` 0.2.0 without that crate's unconditional
+  `#[wasm_bindgen(start)]` export, which collided with host start functions
+  and test harnesses. Reprojection is likewise vendored from `proj4rs` 0.3.1
+  without its always-on JS exports (`Projection`, `Point`, `transform`,
+  `add_nadgrid`). Criterion is now a native-only dev-dependency.
+- Shapefile DBF overrides now take precedence over CPG and even unknown header
+  code-page marks, using Shapefile 0.9 and DBF 0.8.
+- `MapBuilder::build()` no longer silently builds from defaults after invalid
+  input; it reports the validation error by panicking, while `try_build()`
+  remains the non-panicking path.
 - Model placement now applies the projection's local horizontal metric basis;
   vertical offsets stay physical metres, consistent with terrain.
 - Camera targets retain absolute altitude. Ray/terrain intersections subtract
