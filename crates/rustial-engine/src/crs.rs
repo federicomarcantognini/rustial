@@ -1,25 +1,30 @@
-//! Coordinate reference system metadata and transforms.
+//! CRS metadata and pure-Rust reprojection for native and WebAssembly imports.
 //!
-//! Rustial's renderable vector geometry is stored as WGS-84 latitude,
-//! longitude, and altitude. Source importers use this module to convert CRS
-//! metadata and source-space coordinates into that canonical representation, or
-//! convert WGS-84 query bounds back into source-space coordinates for indexed
-//! source reads.
+//! Source XY always means easting/northing or longitude/latitude, independent
+//! of EPSG authority axis order. Geographic APIs use degrees. Altitudes remain
+//! physical metres; these 2D transforms do not perform vertical datum changes.
+//! EPSG definitions use the bundled `crs-definitions` catalogue. WKT1/WKT2 and
+//! PROJ strings are accepted for custom CRSs. Datum accuracy is limited to the
+//! parameters in that definition; national correction grids are not bundled.
 
 use crate::coord::{GeoCoord, WorldCoord};
-use crate::mercator::WebMercator;
 use thiserror::Error;
+
+mod proj;
+mod wkt;
+
+use proj::Proj;
 
 /// Coordinate reference system metadata for a source layer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CrsInfo {
-    /// Source SRS id.
+    /// Source SRS id (not necessarily an EPSG code).
     pub srs_id: i32,
     /// Authority organization, usually `EPSG`.
     pub authority: String,
-    /// Authority coordinate system id, usually the EPSG code.
+    /// Authority coordinate system id.
     pub authority_code: i32,
-    /// Source CRS definition text.
+    /// Source WKT or PROJ definition.
     pub definition: String,
 }
 
@@ -39,84 +44,199 @@ impl CrsInfo {
         }
     }
 
-    /// Return the EPSG code when the CRS is identified by EPSG metadata.
+    /// Create and validate CRS metadata from an EPSG code.
+    pub fn from_epsg(code: i32) -> Result<Self, CrsTransformError> {
+        let crs = Self::new(code, "EPSG", code, "");
+        crs.transform()?;
+        Ok(crs)
+    }
+
+    /// Create and validate CRS metadata from `EPSG:<code>`, WKT1/WKT2, or PROJ.
+    pub fn from_definition(definition: impl Into<String>) -> Result<Self, CrsTransformError> {
+        let definition = definition.into();
+        let text = definition.trim().trim_start_matches('\u{feff}');
+        if text.to_ascii_uppercase().starts_with("EPSG:") {
+            let code = text[5..]
+                .trim()
+                .parse::<i32>()
+                .map_err(|error| CrsTransformError::InvalidDefinition(error.to_string()))?;
+            return Self::from_epsg(code);
+        }
+        let mut crs = Self::new(0, "", 0, text);
+        if !text.starts_with('+') {
+            use wkt::{Builder, Node};
+            let node = Builder::new()
+                .parse(text)
+                .map_err(|error| CrsTransformError::InvalidDefinition(error.to_string()))?;
+            let authority = match &node {
+                Node::GEOGCRS(geo) => geo.authority.as_ref(),
+                Node::PROJCRS(projected) => projected.projection.authority.as_ref(),
+                _ => None,
+            };
+            if let Some(authority) = authority.filter(|auth| auth.name.eq_ignore_ascii_case("EPSG"))
+            {
+                if let Ok(code) = authority.code.parse::<i32>() {
+                    crs.srs_id = code;
+                    crs.authority = "EPSG".into();
+                    crs.authority_code = code;
+                }
+            }
+        }
+        crs.transform()?;
+        Ok(crs)
+    }
+
+    /// Return a declared EPSG authority code, without guessing from source ids.
     pub fn epsg_code(&self) -> Option<i32> {
         if self.authority.eq_ignore_ascii_case("EPSG") && self.authority_code > 0 {
-            return Some(self.authority_code);
-        }
-
-        match self.srs_id {
-            4326 | 3857 | 32601..=32660 | 32701..=32760 => Some(self.srs_id),
-            _ => None,
+            Some(self.authority_code)
+        } else {
+            None
         }
     }
 
-    /// Convert a source-space XY coordinate plus altitude to WGS-84.
+    /// Compile a reusable transform, avoiding CRS parsing for every vertex.
+    pub fn transform(&self) -> Result<CrsTransform, CrsTransformError> {
+        CrsTransform::new(self)
+    }
+
+    /// Convert source XY and altitude to WGS84.
     pub fn source_xy_to_wgs84(
         &self,
-        source_x: f64,
-        source_y: f64,
-        altitude: f64,
+        x: f64,
+        y: f64,
+        alt: f64,
     ) -> Result<GeoCoord, CrsTransformError> {
-        source_xy_to_wgs84(source_x, source_y, altitude, self)
+        source_xy_to_wgs84(x, y, alt, self)
     }
 
-    /// Convert a WGS-84 coordinate to source-space XY plus altitude.
+    /// Convert WGS84 to source XY and altitude.
     pub fn wgs84_to_source_xy(&self, coord: GeoCoord) -> Result<WorldCoord, CrsTransformError> {
         wgs84_to_source_xy(coord, self)
     }
 }
 
-/// Convert a source-space XY coordinate plus altitude to WGS-84.
-///
-/// Supported CRSs are EPSG:4326, EPSG:3857, and WGS-84 UTM zones
-/// EPSG:32601-32660 / EPSG:32701-32760.
+/// A compiled source CRS to/from WGS84 transform.
+#[derive(Debug, Clone)]
+pub struct CrsTransform {
+    source: Proj,
+    wgs84: Proj,
+    epsg: Option<i32>,
+}
+
+impl CrsTransform {
+    /// Resolve an EPSG catalogue entry or parse a custom WKT/PROJ definition.
+    ///
+    /// EPSG codes missing from the bundled catalogue use the source's own
+    /// definition when one is present.
+    pub fn new(crs: &CrsInfo) -> Result<Self, CrsTransformError> {
+        let epsg = crs.epsg_code();
+        let catalogue = epsg
+            .and_then(|code| u16::try_from(code).ok())
+            .and_then(crs_definitions::from_code);
+        let custom = crs.definition.trim();
+        let definition = if let Some(entry) = catalogue {
+            entry.proj4.to_owned()
+        } else if custom.is_empty() {
+            return Err(unsupported_crs(crs));
+        } else if custom.starts_with('+') {
+            custom.to_owned()
+        } else {
+            wkt::wkt_to_projstring(custom)
+                .map_err(|error| CrsTransformError::InvalidDefinition(error.to_string()))?
+        };
+        let source = Proj::from_proj_string(&definition)
+            .map_err(|error| CrsTransformError::InvalidDefinition(error.to_string()))?;
+        if source.is_geocent() {
+            return Err(CrsTransformError::InvalidDefinition(
+                "geocentric XYZ CRS is not an XY vector source".into(),
+            ));
+        }
+        let wgs84 = Proj::from_proj_string(crs_definitions::EPSG_4326.proj4)
+            .map_err(|error| CrsTransformError::InvalidDefinition(error.to_string()))?;
+        Ok(Self {
+            source,
+            wgs84,
+            epsg,
+        })
+    }
+
+    /// Reproject source XY to WGS84 degrees, preserving altitude metres.
+    pub fn source_xy_to_wgs84(
+        &self,
+        x: f64,
+        y: f64,
+        alt: f64,
+    ) -> Result<GeoCoord, CrsTransformError> {
+        checked_source_coord(x, y, alt)?;
+        if self.epsg == Some(4326) {
+            return checked_geo_coord(y, x, alt);
+        }
+        let mut point = (x, y, 0.0);
+        if self.source.is_latlong() {
+            checked_geo_coord(y, x, alt)?;
+            point.0 = x.to_radians();
+            point.1 = y.to_radians();
+        }
+        proj::transform::transform(&self.source, &self.wgs84, &mut point)
+            .map_err(|error| CrsTransformError::Transformation(error.to_string()))?;
+        checked_geo_coord(point.1.to_degrees(), point.0.to_degrees(), alt)
+    }
+
+    /// Reproject WGS84 degrees to source XY, preserving altitude metres.
+    pub fn wgs84_to_source_xy(&self, coord: GeoCoord) -> Result<WorldCoord, CrsTransformError> {
+        let coord = checked_geo_coord(coord.lat, coord.lon, coord.alt)?;
+        if self.epsg == Some(4326) {
+            return checked_source_coord(coord.lon, coord.lat, coord.alt);
+        }
+        if self.epsg == Some(3857) && coord.lat.abs() > crate::coord::MAX_MERCATOR_LAT {
+            return Err(CrsTransformError::InvalidCoordinate(
+                "outside Web Mercator latitude range".into(),
+            ));
+        }
+        if self
+            .epsg
+            .is_some_and(|epsg| (32601..=32660).contains(&epsg))
+            && !(0.0..=84.0).contains(&coord.lat)
+            || self
+                .epsg
+                .is_some_and(|epsg| (32701..=32760).contains(&epsg))
+                && !(-80.0..=0.0).contains(&coord.lat)
+        {
+            return Err(CrsTransformError::InvalidCoordinate(
+                "outside UTM hemisphere latitude range".into(),
+            ));
+        }
+        let mut point = (coord.lon.to_radians(), coord.lat.to_radians(), 0.0);
+        proj::transform::transform(&self.wgs84, &self.source, &mut point)
+            .map_err(|error| CrsTransformError::Transformation(error.to_string()))?;
+        if self.source.is_latlong() {
+            point.0 = point.0.to_degrees();
+            point.1 = point.1.to_degrees();
+        }
+        checked_source_coord(point.0, point.1, coord.alt)
+    }
+}
+
+/// Convert a source XY coordinate and altitude to WGS84.
 pub fn source_xy_to_wgs84(
-    source_x: f64,
-    source_y: f64,
-    altitude: f64,
+    x: f64,
+    y: f64,
+    alt: f64,
     crs: &CrsInfo,
 ) -> Result<GeoCoord, CrsTransformError> {
-    let epsg_code = crs.epsg_code().ok_or_else(|| unsupported_crs(crs))?;
-    match epsg_code {
-        4326 => checked_geo_coord(source_y, source_x, altitude),
-        3857 => {
-            let geo = WebMercator::unproject(&WorldCoord::new(source_x, source_y, altitude));
-            checked_geo_coord(geo.lat, geo.lon, geo.alt)
-        }
-        32601..=32660 => utm_to_wgs84(source_x, source_y, epsg_code - 32600, true, altitude),
-        32701..=32760 => utm_to_wgs84(source_x, source_y, epsg_code - 32700, false, altitude),
-        _ => Err(unsupported_crs(crs)),
-    }
+    crs.transform()?.source_xy_to_wgs84(x, y, alt)
 }
 
-/// Convert a WGS-84 coordinate to source-space XY plus altitude.
-///
-/// Supported CRSs are EPSG:4326, EPSG:3857, and WGS-84 UTM zones
-/// EPSG:32601-32660 / EPSG:32701-32760.
+/// Convert WGS84 to source XY and altitude.
 pub fn wgs84_to_source_xy(coord: GeoCoord, crs: &CrsInfo) -> Result<WorldCoord, CrsTransformError> {
-    let coord = checked_wgs84_coord(coord)?;
-    let epsg_code = crs.epsg_code().ok_or_else(|| unsupported_crs(crs))?;
-    match epsg_code {
-        4326 => checked_source_coord(coord.lon, coord.lat, coord.alt),
-        3857 => {
-            let world = WebMercator::project_checked(&coord).ok_or_else(|| {
-                CrsTransformError::InvalidCoordinate(
-                    "WGS-84 coordinate is outside Web Mercator latitude range".into(),
-                )
-            })?;
-            checked_source_coord(world.position.x, world.position.y, world.position.z)
-        }
-        32601..=32660 => wgs84_to_utm(coord, epsg_code - 32600, true),
-        32701..=32760 => wgs84_to_utm(coord, epsg_code - 32700, false),
-        _ => Err(unsupported_crs(crs)),
-    }
+    crs.transform()?.wgs84_to_source_xy(coord)
 }
 
-/// Errors from CRS transformation.
+/// Errors from CRS resolution and reprojection.
 #[derive(Debug, Clone, Error, PartialEq)]
 pub enum CrsTransformError {
-    /// The source CRS is not supported by Rustial's built-in transform set.
+    /// No EPSG catalogue entry exists for this authority code.
     #[error(
         "unsupported CRS: srs_id={srs_id}, authority={authority}, authority_code={authority_code}"
     )]
@@ -128,31 +248,28 @@ pub enum CrsTransformError {
         /// Authority coordinate system id.
         authority_code: i32,
     },
-    /// A decoded coordinate was not finite or did not fit the WGS-84 range.
+    /// WKT or PROJ cannot describe a supported XY projection.
+    #[error("invalid CRS definition: {0}")]
+    InvalidDefinition(String),
+    /// Projection or datum transformation failed.
+    #[error("CRS transformation failed: {0}")]
+    Transformation(String),
+    /// Coordinates are nonfinite or outside the geographic range.
     #[error("invalid CRS coordinate: {0}")]
     InvalidCoordinate(String),
 }
 
-fn checked_geo_coord(lat: f64, lon: f64, altitude: f64) -> Result<GeoCoord, CrsTransformError> {
-    GeoCoord::try_new(lat, lon, altitude)
+fn checked_geo_coord(lat: f64, lon: f64, alt: f64) -> Result<GeoCoord, CrsTransformError> {
+    GeoCoord::try_new(lat, lon, alt)
         .map_err(|error| CrsTransformError::InvalidCoordinate(error.to_string()))
 }
 
-fn checked_wgs84_coord(coord: GeoCoord) -> Result<GeoCoord, CrsTransformError> {
-    GeoCoord::try_new(coord.lat, coord.lon, coord.alt)
-        .map_err(|error| CrsTransformError::InvalidCoordinate(error.to_string()))
-}
-
-fn checked_source_coord(
-    source_x: f64,
-    source_y: f64,
-    altitude: f64,
-) -> Result<WorldCoord, CrsTransformError> {
-    if source_x.is_finite() && source_y.is_finite() && altitude.is_finite() {
-        Ok(WorldCoord::new(source_x, source_y, altitude))
+fn checked_source_coord(x: f64, y: f64, alt: f64) -> Result<WorldCoord, CrsTransformError> {
+    if x.is_finite() && y.is_finite() && alt.is_finite() {
+        Ok(WorldCoord::new(x, y, alt))
     } else {
         Err(CrsTransformError::InvalidCoordinate(
-            "source coordinate contains a non-finite component".into(),
+            "nonfinite source coordinate".into(),
         ))
     }
 }
@@ -165,261 +282,118 @@ fn unsupported_crs(crs: &CrsInfo) -> CrsTransformError {
     }
 }
 
-fn utm_to_wgs84(
-    easting: f64,
-    northing: f64,
-    zone: i32,
-    northern_hemisphere: bool,
-    altitude: f64,
-) -> Result<GeoCoord, CrsTransformError> {
-    if !easting.is_finite() || !northing.is_finite() || !altitude.is_finite() {
-        return Err(CrsTransformError::InvalidCoordinate(
-            "UTM coordinate contains a non-finite component".into(),
-        ));
-    }
-
-    let semi_major_axis = 6_378_137.0_f64;
-    let flattening = 1.0 / 298.257_223_563_f64;
-    let eccentricity_sq = flattening * (2.0 - flattening);
-    let second_eccentricity_sq = eccentricity_sq / (1.0 - eccentricity_sq);
-    let scale_factor = 0.9996_f64;
-
-    let easting_offset = easting - 500_000.0;
-    let northing_offset = if northern_hemisphere {
-        northing
-    } else {
-        northing - 10_000_000.0
-    };
-
-    let meridional_arc = northing_offset / scale_factor;
-    let meridional_coeff = semi_major_axis
-        * (1.0
-            - eccentricity_sq / 4.0
-            - 3.0 * eccentricity_sq.powi(2) / 64.0
-            - 5.0 * eccentricity_sq.powi(3) / 256.0);
-    let mu = meridional_arc / meridional_coeff;
-    let eccentricity_prime =
-        (1.0 - (1.0 - eccentricity_sq).sqrt()) / (1.0 + (1.0 - eccentricity_sq).sqrt());
-
-    let footprint_lat = mu
-        + (3.0 * eccentricity_prime / 2.0 - 27.0 * eccentricity_prime.powi(3) / 32.0)
-            * (2.0 * mu).sin()
-        + (21.0 * eccentricity_prime.powi(2) / 16.0 - 55.0 * eccentricity_prime.powi(4) / 32.0)
-            * (4.0 * mu).sin()
-        + (151.0 * eccentricity_prime.powi(3) / 96.0) * (6.0 * mu).sin()
-        + (1097.0 * eccentricity_prime.powi(4) / 512.0) * (8.0 * mu).sin();
-
-    let sin_footprint = footprint_lat.sin();
-    let cos_footprint = footprint_lat.cos();
-    let tan_footprint = footprint_lat.tan();
-    let radius_prime_vertical =
-        semi_major_axis / (1.0 - eccentricity_sq * sin_footprint.powi(2)).sqrt();
-    let radius_meridian = semi_major_axis * (1.0 - eccentricity_sq)
-        / (1.0 - eccentricity_sq * sin_footprint.powi(2)).powf(1.5);
-    let tangent_sq = tan_footprint.powi(2);
-    let second_eccentricity_cos_sq = second_eccentricity_sq * cos_footprint.powi(2);
-    let normalized_easting = easting_offset / (radius_prime_vertical * scale_factor);
-
-    let latitude_rad = footprint_lat
-        - (radius_prime_vertical * tan_footprint / radius_meridian)
-            * (normalized_easting.powi(2) / 2.0
-                - (5.0 + 3.0 * tangent_sq + 10.0 * second_eccentricity_cos_sq
-                    - 4.0 * second_eccentricity_cos_sq.powi(2)
-                    - 9.0 * second_eccentricity_sq)
-                    * normalized_easting.powi(4)
-                    / 24.0
-                + (61.0
-                    + 90.0 * tangent_sq
-                    + 298.0 * second_eccentricity_cos_sq
-                    + 45.0 * tangent_sq.powi(2)
-                    - 252.0 * second_eccentricity_sq
-                    - 3.0 * second_eccentricity_cos_sq.powi(2))
-                    * normalized_easting.powi(6)
-                    / 720.0);
-
-    let central_meridian_rad = ((zone as f64 - 1.0) * 6.0 - 180.0 + 3.0).to_radians();
-    let longitude_rad = central_meridian_rad
-        + (normalized_easting
-            - (1.0 + 2.0 * tangent_sq + second_eccentricity_cos_sq) * normalized_easting.powi(3)
-                / 6.0
-            + (5.0 - 2.0 * second_eccentricity_cos_sq + 28.0 * tangent_sq
-                - 3.0 * second_eccentricity_cos_sq.powi(2)
-                + 8.0 * second_eccentricity_sq
-                + 24.0 * tangent_sq.powi(2))
-                * normalized_easting.powi(5)
-                / 120.0)
-            / cos_footprint;
-
-    checked_geo_coord(
-        latitude_rad.to_degrees(),
-        longitude_rad.to_degrees(),
-        altitude,
-    )
-}
-
-fn wgs84_to_utm(
-    coord: GeoCoord,
-    zone: i32,
-    northern_hemisphere: bool,
-) -> Result<WorldCoord, CrsTransformError> {
-    if northern_hemisphere && !(0.0..=84.0).contains(&coord.lat) {
-        return Err(CrsTransformError::InvalidCoordinate(
-            "WGS-84 coordinate is outside EPSG northern UTM latitude range".into(),
-        ));
-    }
-    if !northern_hemisphere && !(-80.0..=0.0).contains(&coord.lat) {
-        return Err(CrsTransformError::InvalidCoordinate(
-            "WGS-84 coordinate is outside EPSG southern UTM latitude range".into(),
-        ));
-    }
-
-    let semi_major_axis = 6_378_137.0_f64;
-    let flattening = 1.0 / 298.257_223_563_f64;
-    let eccentricity_sq = flattening * (2.0 - flattening);
-    let second_eccentricity_sq = eccentricity_sq / (1.0 - eccentricity_sq);
-    let scale_factor = 0.9996_f64;
-
-    let latitude_rad = coord.lat.to_radians();
-    let longitude_rad = coord.lon.to_radians();
-    let central_meridian_rad = ((zone as f64 - 1.0) * 6.0 - 180.0 + 3.0).to_radians();
-
-    let sin_lat = latitude_rad.sin();
-    let cos_lat = latitude_rad.cos();
-    let tan_lat = latitude_rad.tan();
-    let radius_prime_vertical = semi_major_axis / (1.0 - eccentricity_sq * sin_lat.powi(2)).sqrt();
-    let tangent_sq = tan_lat.powi(2);
-    let second_eccentricity_cos_sq = second_eccentricity_sq * cos_lat.powi(2);
-    let normalized_longitude = cos_lat * (longitude_rad - central_meridian_rad);
-
-    let meridional_arc = semi_major_axis
-        * ((1.0
-            - eccentricity_sq / 4.0
-            - 3.0 * eccentricity_sq.powi(2) / 64.0
-            - 5.0 * eccentricity_sq.powi(3) / 256.0)
-            * latitude_rad
-            - (3.0 * eccentricity_sq / 8.0
-                + 3.0 * eccentricity_sq.powi(2) / 32.0
-                + 45.0 * eccentricity_sq.powi(3) / 1024.0)
-                * (2.0 * latitude_rad).sin()
-            + (15.0 * eccentricity_sq.powi(2) / 256.0 + 45.0 * eccentricity_sq.powi(3) / 1024.0)
-                * (4.0 * latitude_rad).sin()
-            - (35.0 * eccentricity_sq.powi(3) / 3072.0) * (6.0 * latitude_rad).sin());
-
-    let easting = 500_000.0
-        + scale_factor
-            * radius_prime_vertical
-            * (normalized_longitude
-                + (1.0 - tangent_sq + second_eccentricity_cos_sq) * normalized_longitude.powi(3)
-                    / 6.0
-                + (5.0 - 18.0 * tangent_sq
-                    + tangent_sq.powi(2)
-                    + 72.0 * second_eccentricity_cos_sq
-                    - 58.0 * second_eccentricity_sq)
-                    * normalized_longitude.powi(5)
-                    / 120.0);
-
-    let mut northing = scale_factor
-        * (meridional_arc
-            + radius_prime_vertical
-                * tan_lat
-                * (normalized_longitude.powi(2) / 2.0
-                    + (5.0 - tangent_sq
-                        + 9.0 * second_eccentricity_cos_sq
-                        + 4.0 * second_eccentricity_cos_sq.powi(2))
-                        * normalized_longitude.powi(4)
-                        / 24.0
-                    + (61.0 - 58.0 * tangent_sq
-                        + tangent_sq.powi(2)
-                        + 600.0 * second_eccentricity_cos_sq
-                        - 330.0 * second_eccentricity_sq)
-                        * normalized_longitude.powi(6)
-                        / 720.0));
-
-    if !northern_hemisphere {
-        northing += 10_000_000.0;
-    }
-
-    checked_source_coord(easting, northing, coord.alt)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn epsg_code_uses_authority_first() {
-        let crs = CrsInfo::new(9999, "EPSG", 32637, "");
-        assert_eq!(crs.epsg_code(), Some(32637));
+    fn european_crs_roundtrips_and_preserves_height() {
+        for (code, lat, lon) in [
+            (2180, 51.1, 17.0),
+            (25832, 52.0, 9.0),
+            (25833, 52.0, 15.0),
+            (25834, 52.0, 21.0),
+            (25835, 52.0, 27.0),
+            (3035, 52.0, 10.0),
+            (27700, 51.5, -0.12),
+            (2056, 46.95, 7.44),
+            (28992, 52.16, 5.39),
+            (2154, 46.5, 3.0),
+            (32637, 21.0, 39.0),
+            (32732, -30.0, 9.0),
+        ] {
+            let transform = CrsInfo::from_epsg(code).unwrap().transform().unwrap();
+            let geo = GeoCoord::new(lat, lon, 123.5);
+            let xy = transform.wgs84_to_source_xy(geo).unwrap();
+            let roundtrip = transform
+                .source_xy_to_wgs84(xy.position.x, xy.position.y, xy.position.z)
+                .unwrap();
+            assert!(
+                (roundtrip.lat - lat).abs() < 1e-7,
+                "EPSG:{code}: {roundtrip:?}"
+            );
+            assert!(
+                (roundtrip.lon - lon).abs() < 1e-7,
+                "EPSG:{code}: {roundtrip:?}"
+            );
+            assert_eq!(roundtrip.alt, geo.alt);
+        }
     }
 
     #[test]
-    fn epsg_code_falls_back_to_supported_srs_id() {
-        let crs = CrsInfo::new(3857, "", 0, "");
-        assert_eq!(crs.epsg_code(), Some(3857));
+    fn epsg_projection_origins_match_published_parameters() {
+        for (code, x, y, lat, lon) in [
+            (3035, 4_321_000.0, 3_210_000.0, 52.0, 10.0),
+            (2154, 700_000.0, 6_600_000.0, 46.5, 3.0),
+            (25832, 500_000.0, 0.0, 0.0, 9.0),
+            (2180, 500_000.0, -5_300_000.0, 0.0, 19.0),
+        ] {
+            let geo = CrsInfo::from_epsg(code)
+                .unwrap()
+                .source_xy_to_wgs84(x, y, 0.0)
+                .unwrap();
+            assert!((geo.lat - lat).abs() < 1e-8, "EPSG:{code}: {geo:?}");
+            assert!((geo.lon - lon).abs() < 1e-8, "EPSG:{code}: {geo:?}");
+        }
     }
 
     #[test]
-    fn wgs84_lon_lat_to_geo_coord() {
-        let crs = CrsInfo::new(4326, "EPSG", 4326, "");
-        let coord = crs.source_xy_to_wgs84(17.0, 51.1, 12.0).unwrap();
-        assert!((coord.lon - 17.0).abs() < 1e-12);
-        assert!((coord.lat - 51.1).abs() < 1e-12);
-        assert!((coord.alt - 12.0).abs() < 1e-12);
+    fn custom_wkt_uses_projection_not_nested_geographic_authority() {
+        let wkt = crs_definitions::EPSG_2154
+            .wkt
+            .replace(",AUTHORITY[\"EPSG\",\"2154\"]", "");
+        let crs = CrsInfo::from_definition(wkt).unwrap();
+        assert_eq!(crs.epsg_code(), None);
+        let geo = crs.source_xy_to_wgs84(700_000.0, 6_600_000.0, 0.0).unwrap();
+        assert!((geo.lat - 46.5).abs() < 1e-8);
+        assert!((geo.lon - 3.0).abs() < 1e-8);
     }
 
     #[test]
-    fn web_mercator_to_wgs84_roundtrip() {
-        let crs = CrsInfo::new(3857, "EPSG", 3857, "");
-        let world = WebMercator::project(&GeoCoord::new(51.1, 17.0, 12.0));
-        let coord = crs
-            .source_xy_to_wgs84(world.position.x, world.position.y, world.position.z)
-            .unwrap();
-        assert!((coord.lon - 17.0).abs() < 1e-8);
-        assert!((coord.lat - 51.1).abs() < 1e-8);
-        assert!((coord.alt - 12.0).abs() < 1e-12);
+    fn custom_wgs84_wkt_preserves_its_prime_meridian_without_inferred_epsg() {
+        let wkt = r#"GEOGCS["WGS 84",DATUM["WGS_1984",SPHEROID["WGS 84",6378137,298.257223563]],PRIMEM["Paris",2.33722917],UNIT["degree",0.0174532925199433]]"#;
+        let crs = CrsInfo::from_definition(wkt).unwrap();
+        assert_eq!(crs.epsg_code(), None);
+        let geo = crs.source_xy_to_wgs84(0.0, 51.0, 0.0).unwrap();
+        assert!((geo.lon - 2.33722917).abs() < 1e-8);
+        assert!((geo.lat - 51.0).abs() < 1e-8);
     }
 
     #[test]
-    fn wgs84_to_web_mercator_roundtrip() {
-        let crs = CrsInfo::new(3857, "EPSG", 3857, "");
+    fn uncatalogued_epsg_uses_supplied_definition() {
+        let crs = CrsInfo::new(900_001, "EPSG", 900_001, crs_definitions::EPSG_2154.proj4);
+        let geo = crs.source_xy_to_wgs84(700_000.0, 6_600_000.0, 0.0).unwrap();
+        assert!((geo.lat - 46.5).abs() < 1e-8);
+        assert!((geo.lon - 3.0).abs() < 1e-8);
+    }
+
+    #[test]
+    fn invalid_coordinates_and_unknown_epsg_are_errors() {
+        let crs = CrsInfo::from_epsg(4326).unwrap();
+        assert!(crs.source_xy_to_wgs84(500_000.0, 5_000_000.0, 0.0).is_err());
+        assert!(crs.source_xy_to_wgs84(17.0, 51.0, f64::NAN).is_err());
+        assert!(matches!(
+            CrsInfo::from_epsg(999_999),
+            Err(CrsTransformError::UnsupportedCrs { .. })
+        ));
+        assert!(CrsInfo::from_definition("not a CRS").is_err());
+        let custom = CrsInfo::new(4326, "NONE", 0, "");
+        assert_eq!(custom.epsg_code(), None);
+        assert!(custom.transform().is_err());
+    }
+
+    #[test]
+    fn original_coordinate_conventions_are_preserved() {
         let coord = GeoCoord::new(51.1, 17.0, 12.0);
-        let source = crs.wgs84_to_source_xy(coord).unwrap();
-        let roundtrip = crs
-            .source_xy_to_wgs84(source.position.x, source.position.y, source.position.z)
-            .unwrap();
-        assert!((roundtrip.lon - coord.lon).abs() < 1e-8);
-        assert!((roundtrip.lat - coord.lat).abs() < 1e-8);
-        assert!((roundtrip.alt - coord.alt).abs() < 1e-12);
-    }
-
-    #[test]
-    fn utm_zone_37_to_wgs84() {
-        let crs = CrsInfo::new(32637, "EPSG", 32637, "");
-        let coord = crs
-            .source_xy_to_wgs84(600_000.0, 2_300_000.0, 12.5)
-            .unwrap();
-        assert!(coord.lat > 0.0 && coord.lat < 84.0, "lat={}", coord.lat);
-        assert!(coord.lon > 36.0 && coord.lon < 42.0, "lon={}", coord.lon);
-        assert!((coord.alt - 12.5).abs() < f64::EPSILON);
-    }
-
-    #[test]
-    fn wgs84_to_utm_zone_37_roundtrip() {
-        let crs = CrsInfo::new(32637, "EPSG", 32637, "");
-        let source = WorldCoord::new(600_000.0, 2_300_000.0, 12.5);
-        let coord = crs
-            .source_xy_to_wgs84(source.position.x, source.position.y, source.position.z)
-            .unwrap();
-        let roundtrip = crs.wgs84_to_source_xy(coord).unwrap();
-        assert!((roundtrip.position.x - source.position.x).abs() < 0.05);
-        assert!((roundtrip.position.y - source.position.y).abs() < 0.05);
-        assert!((roundtrip.position.z - source.position.z).abs() < f64::EPSILON);
-    }
-
-    #[test]
-    fn unsupported_crs_is_error() {
-        let crs = CrsInfo::new(31370, "EPSG", 31370, "");
-        let error = crs.source_xy_to_wgs84(0.0, 0.0, 0.0).unwrap_err();
-        assert!(matches!(error, CrsTransformError::UnsupportedCrs { .. }));
+        for code in [4326, 3857, 32633] {
+            let crs = CrsInfo::from_epsg(code).unwrap();
+            let source = crs.wgs84_to_source_xy(coord).unwrap();
+            let roundtrip = crs
+                .source_xy_to_wgs84(source.position.x, source.position.y, source.position.z)
+                .unwrap();
+            assert!((roundtrip.lat - coord.lat).abs() < 1e-8);
+            assert!((roundtrip.lon - coord.lon).abs() < 1e-8);
+            assert_eq!(roundtrip.alt, coord.alt);
+        }
     }
 }

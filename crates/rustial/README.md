@@ -36,5 +36,17 @@ assert_eq!(handle.read().camera.zoom, 10.0);
 | `disk-cache` | no | Enables on-disk tile caching support. |
 | `gltf` | no | Enables glTF model loading support. |
 | `obj` | no | Enables OBJ model loading support. |
-| `shapefile` | no | Enables ESRI Shapefile vector import through `rustial::data::open_dataset` with DBF attributes and PRJ CRS validation. |
+| `shapefile` | no | Enables Shapefile file/parts/ZIP import with DBF/CPG decoding and CRS overrides. |
 | `terrain-rgb` | no | Enables built-in AWS, MapTiler, and Mapbox Terrain-RGB helpers. |
+
+## Vector uploads and local metres
+
+`rustial::data` exposes path, byte-upload, and Shapefile-parts opening APIs.
+`OpenOptions` supplies missing/overridden CRS and DBF encoding, while
+`LayerInfo::wgs84_bounds()` converts source metadata extents. `rustial::crs`
+exposes EPSG/WKT/PROJ reprojection, and `rustial::math::LocalMetricFrame`
+converts geographic points to/from anchored ENU metres without a live map.
+
+See the [engine import and metre-frame guide](../rustial-engine/README.md#vector-dataset-import)
+for examples, supported encodings, datum/vertical accuracy limits, and web
+build requirements.

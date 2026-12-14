@@ -17,6 +17,36 @@ The separate WGPU-only WebAssembly build does not depend on this native decoder.
 
 See the workspace README for project-level usage and release notes.
 
+## Symbol icons
+
+The Bevy renderer draws placed `icon-image` symbols from host-loaded textures.
+Rustial does not fetch or decode style sprite assets for the host. Register each
+resolved sprite id with its texture handle, full texture size, and crop metadata
+using `SymbolIconProvider`:
+
+```rust,no_run
+use bevy::prelude::*;
+use rustial_engine::SpriteImage;
+use rustial_renderer_bevy::{SymbolIconProvider, SymbolIconTexture};
+
+fn register_symbol_sprite(
+    provider: &mut SymbolIconProvider,
+    texture: Handle<Image>,
+    sprite_sheet_size: UVec2,
+    sprite: &SpriteImage,
+) -> Result<(), rustial_renderer_bevy::SymbolIconTextureError> {
+    let icon = SymbolIconTexture::from_sprite(texture, sprite_sheet_size, sprite, false)?;
+    provider.register(sprite.id.clone(), icon);
+    Ok(())
+}
+```
+
+Set `sdf` to `true` for a signed-distance image; it uses the symbol fill color.
+SDF textures must use a linear format such as `R8Unorm` or `Rgba8Unorm`, not
+an sRGB format. Color sprites preserve their source colors and use symbol
+opacity. The WGPU renderer supports the same placed icon geometry through its
+host-owned `SymbolIconProvider`, which accepts decoded RGBA images.
+
 ## Tile providers and credits
 
 **The default Natural Earth basemap stops at source zoom 6.** Higher camera

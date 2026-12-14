@@ -23,6 +23,9 @@ use crate::camera_projection::CameraProjection;
 use rustial_math::{GeoCoord, TileId, WorldBounds};
 use std::collections::{BTreeSet, HashMap, HashSet};
 
+/// Raster pixel size corresponding to one symbol-em unit for sprite icons.
+pub const SYMBOL_ICON_EM_PX: f32 = 24.0;
+
 /// A requested glyph in a font stack.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct GlyphKey {
@@ -858,6 +861,63 @@ pub struct PlacedSymbol {
 }
 
 impl PlacedSymbol {
+    /// Return the engine's estimated text box size in pixels, ordered along
+    /// the symbol's local X and Y axes.
+    ///
+    /// This uses the same lightweight text-width estimate as placement and is
+    /// intended for renderers that need to size related symbol content.
+    pub fn estimated_text_size_px(&self) -> [f32; 2] {
+        let size_px = self.size_px.max(1.0) as f64;
+        let (width, height) = estimate_text_box(
+            self.text.as_deref(),
+            size_px,
+            self.placement,
+            self.text_max_width,
+            self.text_line_height,
+            self.text_letter_spacing,
+        );
+        let (width, height) = match self.writing_mode {
+            SymbolWritingMode::Horizontal => (width, height),
+            SymbolWritingMode::Vertical => (height, width),
+        };
+        [width.max(size_px) as f32, height.max(size_px) as f32]
+    }
+
+    /// Return the estimated icon quad dimensions in local world units.
+    ///
+    /// Text fitting uses the same estimated text dimensions as collision
+    /// placement. `image_size_px` is the sprite's intrinsic pixel size and
+    /// `render_em_px` is the renderer's pixel size for one symbol em.
+    pub fn estimated_icon_dimensions(
+        &self,
+        image_size_px: [u32; 2],
+        render_em_px: f32,
+    ) -> [f32; 2] {
+        let scale = self.size_px.max(1.0) / render_em_px.max(1.0);
+        let mut width = image_size_px[0] as f32 * scale;
+        let mut height = image_size_px[1] as f32 * scale;
+        if self.icon_text_fit == SymbolIconTextFit::None || self.text.is_none() {
+            return [width, height];
+        }
+
+        let [text_width, text_height] = self.estimated_text_size_px();
+        let padding = self.icon_text_fit_padding;
+        match self.icon_text_fit {
+            SymbolIconTextFit::None => {}
+            SymbolIconTextFit::Width => {
+                width = (text_width + padding[1] + padding[3]) * scale;
+            }
+            SymbolIconTextFit::Height => {
+                height = (text_height + padding[0] + padding[2]) * scale;
+            }
+            SymbolIconTextFit::Both => {
+                width = (text_width + padding[1] + padding[3]) * scale;
+                height = (text_height + padding[0] + padding[2]) * scale;
+            }
+        }
+        [width, height]
+    }
+
     /// Asset dependencies required by this placed symbol.
     pub fn dependencies(&self) -> SymbolAssetDependencies {
         SymbolCandidate {
@@ -2110,6 +2170,29 @@ mod tests {
             fill_color: [1.0, 1.0, 1.0, 1.0],
             halo_color: [0.0, 0.0, 0.0, 1.0],
         }
+    }
+
+    #[test]
+    fn placed_symbol_text_size_uses_placement_layout_options() {
+        let mut candidate = candidate("wrapped", 0.0, "abcd");
+        candidate.size_px = 10.0;
+        candidate.text_max_width = Some(2.0);
+        candidate.text_line_height = Some(1.5);
+        candidate.text_letter_spacing = Some(0.1);
+        let placed = SymbolPlacementEngine::new().place_candidates(
+            &[candidate],
+            CameraProjection::WebMercator,
+            1.0,
+            1.0,
+            None,
+        );
+
+        assert_eq!(placed.len(), 1);
+        assert_eq!(placed[0].estimated_text_size_px(), [20.0, 30.0]);
+        assert_eq!(
+            placed[0].estimated_icon_dimensions([24, 12], SYMBOL_ICON_EM_PX),
+            [10.0, 5.0]
+        );
     }
 
     #[test]

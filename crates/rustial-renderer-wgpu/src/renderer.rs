@@ -80,6 +80,7 @@ use crate::gpu::grid_scalar_vertex::GridScalarVertex;
 use crate::gpu::halo_vertex::{HaloInstanceData, HaloVertex};
 use crate::gpu::image_overlay_vertex::ImageOverlayVertex;
 use crate::gpu::model_vertex::ModelVertex;
+use crate::gpu::symbol_icon_vertex::build_symbol_icon_vertices;
 use crate::gpu::terrain_buffers::TerrainInteractionBuffers;
 use crate::gpu::terrain_grid_vertex::TerrainGridVertex;
 use crate::gpu::tile_atlas::TileAtlas;
@@ -110,12 +111,14 @@ use crate::pipeline::raster_particle_pipeline::{
     generate_initial_positions, RasterParticlePipeline, RasterParticleUniform, TRAIL_TEXTURE_SIZE,
 };
 use crate::pipeline::sky_pipeline::{SkyPipeline, SkyUniform};
+use crate::pipeline::symbol_icon_pipeline::SymbolIconPipeline;
 use crate::pipeline::symbol_pipeline::SymbolPipeline;
 use crate::pipeline::terrain_data_pipeline::TerrainDataPipeline;
 use crate::pipeline::terrain_pipeline::TerrainPipeline;
 use crate::pipeline::tile_pipeline::TilePipeline;
 use crate::pipeline::uniforms::ViewProjUniform;
 use crate::pipeline::vector_pipeline::VectorPipeline;
+use crate::symbol_icons::{SymbolIconProvider, SymbolIconTexture};
 use glam::{DVec3, Mat3, Mat4};
 use rustial_engine as rustial_math;
 use rustial_engine::TileId;
@@ -128,6 +131,7 @@ use rustial_engine::{
 };
 use std::collections::hash_map::DefaultHasher;
 use std::collections::BTreeSet;
+use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 use wgpu::util::DeviceExt;
@@ -148,10 +152,54 @@ struct TerrainTileUniform {
     atlas_uv_rect: [f32; 4],
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct SymbolIconTextureKey {
+    data_ptr: usize,
+    width: u32,
+    height: u32,
+    sdf: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SymbolIconBatchCacheKey {
+    symbols_fingerprint: u64,
+    origin: SceneOriginKey,
+    provider_revision: u64,
+}
+
+impl SymbolIconBatchCacheKey {
+    fn new(
+        symbols: &[rustial_engine::symbols::PlacedSymbol],
+        camera_origin: DVec3,
+        provider_revision: u64,
+    ) -> Self {
+        let mut hasher = DefaultHasher::new();
+        hash_placed_symbols(symbols, &mut hasher);
+        Self {
+            symbols_fingerprint: hasher.finish(),
+            origin: exact_scene_origin_key(camera_origin),
+            provider_revision,
+        }
+    }
+}
+
 struct SharedTerrainGridMesh {
     vertex_buffer: wgpu::Buffer,
     index_buffer: wgpu::Buffer,
     index_count: u32,
+}
+
+struct CachedSymbolIconBatch {
+    vertex_buffer: wgpu::Buffer,
+    index_buffer: wgpu::Buffer,
+    index_count: u32,
+    texture: Arc<CachedSymbolIconTexture>,
+}
+
+struct CachedSymbolIconTexture {
+    _texture: wgpu::Texture,
+    _texture_view: wgpu::TextureView,
+    bind_group: wgpu::BindGroup,
 }
 
 struct CachedHeightTexture {
@@ -1205,6 +1253,7 @@ pub struct WgpuMapRenderer {
     /// Heatmap colour-mapping pipeline (Pass 2: fullscreen ramp composite).
     heatmap_colormap_pipeline: HeatmapColormapPipeline,
     symbol_pipeline: SymbolPipeline,
+    symbol_icon_pipeline: SymbolIconPipeline,
     model_pipeline: ModelPipeline,
     image_overlay_pipeline: ImageOverlayPipeline,
     /// Sky / atmosphere fullscreen pipeline.
@@ -1481,6 +1530,18 @@ pub struct WgpuMapRenderer {
     symbol_glyph_atlas: rustial_engine::symbols::GlyphAtlas,
     /// Glyph provider for symbol rendering (font-based or procedural).
     symbol_glyph_provider: Box<dyn rustial_engine::symbols::GlyphProvider>,
+    /// Host-provided sprite images used by placed symbol icons.
+    symbol_icon_provider: SymbolIconProvider,
+    /// Revision of the active symbol-icon provider.
+    symbol_icon_provider_revision: u64,
+    /// Cached textured icon batches.
+    cached_symbol_icon_batches: Vec<CachedSymbolIconBatch>,
+    /// GPU textures shared by icon draw batches that reference the same image.
+    cached_symbol_icon_textures: HashMap<SymbolIconTextureKey, Arc<CachedSymbolIconTexture>>,
+    /// Cache key for the current icon batches.
+    symbol_icon_batch_cache_key: Option<SymbolIconBatchCacheKey>,
+    /// Missing registrations already reported to the host.
+    missing_symbol_icon_ids: std::collections::HashSet<String>,
 
     // -- Per-tile terrain bind caches -------------------------------------
     /// Cached per-tile terrain uniform buffers and bind groups.
@@ -1647,6 +1708,8 @@ impl WgpuMapRenderer {
         let heatmap_pipeline = HeatmapPipeline::new(device);
         let heatmap_colormap_pipeline = HeatmapColormapPipeline::new(device, format);
         let symbol_pipeline = SymbolPipeline::new(device, format);
+        let symbol_icon_pipeline =
+            SymbolIconPipeline::new(device, format, &symbol_pipeline.uniform_bind_group_layout);
         let model_pipeline = ModelPipeline::new(device, format);
         let image_overlay_pipeline = ImageOverlayPipeline::new(device, format);
         let sky_pipeline = SkyPipeline::new(device, format);
@@ -2271,6 +2334,7 @@ impl WgpuMapRenderer {
             heatmap_pipeline,
             heatmap_colormap_pipeline,
             symbol_pipeline,
+            symbol_icon_pipeline,
             model_pipeline,
             image_overlay_pipeline,
             sky_pipeline,
@@ -2397,6 +2461,12 @@ impl WgpuMapRenderer {
             symbol_batch_cache_key: None,
             symbol_glyph_atlas: rustial_engine::symbols::GlyphAtlas::new(),
             symbol_glyph_provider: Box::new(rustial_engine::symbols::ProceduralGlyphProvider::new()),
+            symbol_icon_provider: SymbolIconProvider::default(),
+            symbol_icon_provider_revision: 0,
+            cached_symbol_icon_batches: Vec::new(),
+            cached_symbol_icon_textures: HashMap::new(),
+            symbol_icon_batch_cache_key: None,
+            missing_symbol_icon_ids: std::collections::HashSet::new(),
             terrain_tile_bind_cache: std::collections::HashMap::new(),
             terrain_data_dirty: TerrainDataDirtyState::default(),
             cached_model_transforms: None,
@@ -2457,6 +2527,19 @@ impl WgpuMapRenderer {
         self.cached_symbol_batch = None;
         self.symbol_atlas_cache_key = None;
         self.symbol_batch_cache_key = None;
+    }
+
+    /// Replace the host-loaded images used for placed symbol icons.
+    ///
+    /// Any existing icon texture or geometry cache is invalidated so the next
+    /// rendered frame uses the newly registered images.
+    pub fn set_symbol_icon_provider(&mut self, provider: SymbolIconProvider) {
+        self.symbol_icon_provider = provider;
+        self.symbol_icon_provider_revision = self.symbol_icon_provider_revision.wrapping_add(1);
+        self.cached_symbol_icon_batches.clear();
+        self.cached_symbol_icon_textures.clear();
+        self.symbol_icon_batch_cache_key = None;
+        self.missing_symbol_icon_ids.clear();
     }
 
     // -- Tile upload ------------------------------------------------------
@@ -3889,6 +3972,13 @@ impl WgpuMapRenderer {
             }
         }
 
+        self.build_symbol_icon_batches(
+            params.device,
+            params.queue,
+            &frame.symbols,
+            scene_camera_origin,
+        );
+
         // Build placeholder quad batch for loading tiles.
         self.cached_placeholder_batch = build_placeholder_batches(
             params.device,
@@ -4427,6 +4517,7 @@ impl WgpuMapRenderer {
                     // Basic markers sit with the symbol family: after the
                     // geometry layers, just before placed text/icon glyphs.
                     self.render_symbol_marker_batches(&mut pass);
+                    self.render_symbol_icon_batches(&mut pass);
                     self.render_symbol_batch(&mut pass);
 
                     if !frame.models.is_empty() {
@@ -5427,6 +5518,169 @@ impl WgpuMapRenderer {
             pass.set_vertex_buffer(0, batch.vertex_buffer.slice(..));
             pass.set_index_buffer(batch.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
             pass.draw_indexed(0..6, 0, 0..1);
+        }
+    }
+
+    fn build_symbol_icon_batches(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        symbols: &[rustial_engine::symbols::PlacedSymbol],
+        camera_origin: DVec3,
+    ) {
+        let cache_key = SymbolIconBatchCacheKey::new(
+            symbols,
+            camera_origin,
+            self.symbol_icon_provider_revision,
+        );
+        if self.symbol_icon_batch_cache_key.as_ref() == Some(&cache_key) {
+            return;
+        }
+
+        let mut groups = Vec::<(
+            SymbolIconTextureKey,
+            Vec<(&rustial_engine::symbols::PlacedSymbol, &SymbolIconTexture)>,
+        )>::new();
+        for symbol in symbols {
+            if !symbol.visible || symbol.opacity <= 0.0 {
+                continue;
+            }
+            let Some(icon_id) = symbol.icon_image.as_deref() else {
+                continue;
+            };
+            let Some(icon) = self.symbol_icon_provider.get(icon_id) else {
+                if self.missing_symbol_icon_ids.insert(icon_id.to_owned()) {
+                    log::warn!(
+                        "Placed symbol references unregistered icon image `{icon_id}`; register it with `set_symbol_icon_provider`"
+                    );
+                }
+                continue;
+            };
+            self.missing_symbol_icon_ids.remove(icon_id);
+            let key = SymbolIconTextureKey {
+                data_ptr: Arc::as_ptr(&icon.image.data) as usize,
+                width: icon.image.width,
+                height: icon.image.height,
+                sdf: icon.sdf,
+            };
+            if let Some((last_key, last_group)) = groups.last_mut() {
+                if *last_key == key {
+                    last_group.push((symbol, icon));
+                    continue;
+                }
+            }
+            groups.push((key, vec![(symbol, icon)]));
+        }
+
+        let mut next_batches = Vec::with_capacity(groups.len());
+        let mut used_texture_keys = std::collections::HashSet::new();
+
+        for (key, icon_symbols) in groups {
+            let Some(build) = build_symbol_icon_vertices(&icon_symbols, camera_origin) else {
+                continue;
+            };
+            let vertex_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("symbol_icon_batch_vb"),
+                contents: bytemuck::cast_slice(&build.vertices),
+                usage: wgpu::BufferUsages::VERTEX,
+            });
+            let index_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("symbol_icon_batch_ib"),
+                contents: bytemuck::cast_slice(&build.indices),
+                usage: wgpu::BufferUsages::INDEX,
+            });
+
+            let icon = icon_symbols[0].1;
+            let texture = self
+                .cached_symbol_icon_textures
+                .entry(key)
+                .or_insert_with(|| {
+                    let format = if key.sdf {
+                        wgpu::TextureFormat::Rgba8Unorm
+                    } else {
+                        wgpu::TextureFormat::Rgba8UnormSrgb
+                    };
+                    let texture = device.create_texture(&wgpu::TextureDescriptor {
+                        label: Some("symbol_icon_texture"),
+                        size: wgpu::Extent3d {
+                            width: icon.image.width,
+                            height: icon.image.height,
+                            depth_or_array_layers: 1,
+                        },
+                        mip_level_count: 1,
+                        sample_count: 1,
+                        dimension: wgpu::TextureDimension::D2,
+                        format,
+                        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                        view_formats: &[],
+                    });
+                    queue.write_texture(
+                        wgpu::TexelCopyTextureInfo {
+                            texture: &texture,
+                            mip_level: 0,
+                            origin: wgpu::Origin3d::ZERO,
+                            aspect: wgpu::TextureAspect::All,
+                        },
+                        &icon.image.data,
+                        wgpu::TexelCopyBufferLayout {
+                            offset: 0,
+                            bytes_per_row: Some(icon.image.width * 4),
+                            rows_per_image: Some(icon.image.height),
+                        },
+                        wgpu::Extent3d {
+                            width: icon.image.width,
+                            height: icon.image.height,
+                            depth_or_array_layers: 1,
+                        },
+                    );
+                    let texture_view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+                    let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                        label: Some("symbol_icon_texture_bg"),
+                        layout: &self.symbol_icon_pipeline.texture_bind_group_layout,
+                        entries: &[
+                            wgpu::BindGroupEntry {
+                                binding: 0,
+                                resource: wgpu::BindingResource::TextureView(&texture_view),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 1,
+                                resource: wgpu::BindingResource::Sampler(&self.sampler),
+                            },
+                        ],
+                    });
+                    Arc::new(CachedSymbolIconTexture {
+                        _texture: texture,
+                        _texture_view: texture_view,
+                        bind_group,
+                    })
+                })
+                .clone();
+            used_texture_keys.insert(key);
+            next_batches.push(CachedSymbolIconBatch {
+                vertex_buffer,
+                index_buffer,
+                index_count: build.indices.len() as u32,
+                texture,
+            });
+        }
+
+        self.cached_symbol_icon_textures
+            .retain(|key, _| used_texture_keys.contains(key));
+        self.cached_symbol_icon_batches = next_batches;
+        self.symbol_icon_batch_cache_key = Some(cache_key);
+    }
+
+    fn render_symbol_icon_batches<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>) {
+        if self.cached_symbol_icon_batches.is_empty() {
+            return;
+        }
+        pass.set_pipeline(&self.symbol_icon_pipeline.pipeline);
+        pass.set_bind_group(0, &self.symbol_uniform_bind_group, &[]);
+        for batch in &self.cached_symbol_icon_batches {
+            pass.set_bind_group(1, &batch.texture.bind_group, &[]);
+            pass.set_vertex_buffer(0, batch.vertex_buffer.slice(..));
+            pass.set_index_buffer(batch.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+            pass.draw_indexed(0..batch.index_count, 0, 0..1);
         }
     }
 

@@ -161,14 +161,13 @@ Assert-Contains -Name "docs/style-spec-compatibility.md" -Content $styleCompatib
 $lib = Read-TextFile -Path (Join-Path $workspaceRoot "crates/rustial-engine/src/lib.rs")
 Assert-Contains -Name "crates/rustial-engine/src/lib.rs" -Content $lib -Needle "mod support_contract;"
 
-$supportContract = Read-TextFile -Path (Join-Path $workspaceRoot "crates/rustial-engine/src/support_contract.rs")
-Assert-Contains -Name "support_contract.rs" -Content $supportContract -Needle "Support-contract validation tests"
+$supportContract = Read-TextFile -Path (Join-Path $workspaceRoot "crates/rustial-engine/src/contracts/support_contract.rs")
+Assert-Contains -Name "contracts/support_contract.rs" -Content $supportContract -Needle "Support-contract validation tests"
 
-# NOTE: the 0.1.0 curated-facade refactor removed `MapHandle`/`handle.rs` in
-# favor of a Bevy host API (`RustialSet::Host`). The public-facade panic-policy
-# contract (previously asserted against handle.rs) must be re-established against
-# the new host API surface before the next release; the stale handle.rs
-# assertions are removed here so the contract validator matches the shipped code.
+$mapBuilder = Read-TextFile -Path (Join-Path $workspaceRoot "crates/rustial/src/builder.rs")
+Assert-Contains -Name "MapBuilder panic policy" -Content $mapBuilder -Needle "# Panics"
+Assert-Contains -Name "MapBuilder panic policy" -Content $mapBuilder -Needle "try_build"
+Assert-Contains -Name "MapBuilder panic policy" -Content $mapBuilder -Needle "build_panics_on_invalid_configuration"
 
 if ($errors.Count -gt 0) {
     Write-Error "Release contract validation failed:`n - $($errors -join "`n - ")"

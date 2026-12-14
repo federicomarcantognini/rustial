@@ -1,7 +1,8 @@
 //! SDF symbol / text render pipeline.
 //!
-//! Renders glyphs and icons from an SDF atlas texture.  The pipeline
-//! requires two bind groups:
+//! Renders placed text glyphs from an SDF atlas texture. Sprite icons use the
+//! separate [`super::symbol_icon_pipeline`] pipeline. This pipeline requires
+//! two bind groups:
 //!
 //! - Group 0: view-projection uniforms (shared).
 //! - Group 1: SDF atlas texture + sampler.

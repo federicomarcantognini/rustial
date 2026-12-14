@@ -24,7 +24,7 @@ disk-cache = []
 geopackage = ["dep:rusqlite", "dep:sqlite-wasm-rs"]
 gltf = ["dep:gltf", "dep:image", "dep:base64"]
 obj = ["dep:tobj", "dep:image"]
-shapefile = ["dep:shapefile"]
+shapefile = ["dep:shapefile", "dep:dbase", "dep:yore", "dep:zip"]
 text-shaping = ["dep:rustybuzz", "dep:ttf-parser", "dep:unicode-bidi"]
 
 [dependencies]
@@ -32,6 +32,9 @@ bytemuck.workspace = true
 glam.workspace = true
 log.workspace = true
 thiserror.workspace = true
+proj4rs-geodesic = "0.2"
+nom = "8"
+crs-definitions = "0.6"
 web-time.workspace = true
 httpdate = "1"
 serde = { version = "1", features = ["derive"], optional = true }
@@ -41,7 +44,10 @@ tobj = { version = "4", optional = true, default-features = false }
 image = { version = "0.25", optional = true, default-features = false, features = ["png", "jpeg", "webp"] }
 base64 = { version = "0.13", optional = true }
 rusqlite = { version = "0.41", optional = true, features = ["bundled", "serialize"] }
-shapefile = { version = "0.6", optional = true }
+shapefile = { version = "0.9", optional = true }
+dbase = { version = "0.8", optional = true, features = ["yore"] }
+yore = { version = "1", optional = true }
+zip = { version = "9", optional = true, default-features = false, features = ["deflate"] }
 rustybuzz = { version = "0.20", optional = true }
 ttf-parser = { version = "0.25", optional = true }
 unicode-bidi = { version = "0.3", optional = true }
@@ -49,8 +55,11 @@ unicode-bidi = { version = "0.3", optional = true }
 [target.'cfg(all(target_family = "wasm", target_os = "unknown"))'.dependencies]
 sqlite-wasm-rs = { version = "0.6", optional = true, features = ["wasm-bindgen"] }
 
-[dev-dependencies]
+[target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
 criterion = "0.5"
+
+[target.'cfg(all(target_family = "wasm", target_os = "unknown"))'.dev-dependencies]
+wasm-bindgen-test = "0.3"
 
 [[bench]]
 name = "terrain_mesh"
@@ -59,3 +68,6 @@ harness = false
 [[bench]]
 name = "hot_paths"
 harness = false
+
+[dev-dependencies]
+approx = "0.5"

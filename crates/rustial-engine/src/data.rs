@@ -6,8 +6,10 @@
 
 use crate::crs::{CrsInfo, CrsTransformError};
 use crate::geometry::FeatureCollection;
+#[cfg(feature = "geojson")]
+use crate::geometry::Geometry;
 #[cfg(any(feature = "geojson", feature = "shapefile"))]
-use crate::geometry::{Feature, Geometry, PropertyValue};
+use crate::geometry::{Feature, PropertyValue};
 #[cfg(any(feature = "geojson", feature = "shapefile"))]
 use crate::geometry_ops::geometry_bbox;
 use crate::GeoBounds;
@@ -19,7 +21,7 @@ use std::sync::Arc;
 use thiserror::Error;
 
 #[cfg(feature = "geojson")]
-use crate::geojson::parse_geojson;
+use crate::geojson::parse_geojson_document;
 
 #[cfg(feature = "geopackage")]
 use crate::geopackage::{
@@ -27,10 +29,40 @@ use crate::geopackage::{
 };
 
 #[cfg(feature = "shapefile")]
-use crate::shapefile_parser::{shape_to_geometry_in_crs, ShapefileError};
+use crate::shapefile_parser::{shape_to_geometry_with_transform, ShapefileError};
+
+#[cfg(feature = "shapefile")]
+#[path = "formats/shapefile_dataset.rs"]
+mod shapefile_dataset;
+#[cfg(feature = "shapefile")]
+pub use shapefile_dataset::{open_shapefile_from_parts, ShapefileParts};
 
 /// Default number of features requested by a batched layer reader.
 pub const DEFAULT_FEATURE_BATCH_SIZE: usize = 4096;
+
+/// Format-neutral import configuration.
+#[derive(Debug, Clone)]
+pub struct OpenOptions {
+    /// Explicit source CRS, overriding file metadata. For GeoPackages it applies
+    /// to every layer while preserving the original geometry SRS identifier.
+    pub source_crs: Option<CrsInfo>,
+    /// DBF encoding label, overriding `.cpg` and the DBF code-page mark.
+    /// Examples: `windows-1250`, `1250`, `UTF-8`.
+    pub dbf_encoding: Option<String>,
+    /// Maximum combined decompressed Shapefile component bytes in a ZIP.
+    /// Defaults to 256 MiB; exceeding it returns an import error.
+    pub max_archive_uncompressed_bytes: u64,
+}
+
+impl Default for OpenOptions {
+    fn default() -> Self {
+        Self {
+            source_crs: None,
+            dbf_encoding: None,
+            max_archive_uncompressed_bytes: 256 * 1024 * 1024,
+        }
+    }
+}
 
 /// Open a vector dataset from a local file path.
 ///
@@ -38,14 +70,107 @@ pub const DEFAULT_FEATURE_BATCH_SIZE: usize = 4096;
 /// feature enabled, `.gpkg` and `.geopackage` files are opened as GeoPackage
 /// datasets.
 pub fn open_dataset(path: impl AsRef<Path>) -> Result<Dataset, DataError> {
+    open_dataset_with_options(path, OpenOptions::default())
+}
+
+/// Open a dataset with explicit source CRS and DBF encoding options.
+pub fn open_dataset_with_options(
+    path: impl AsRef<Path>,
+    options: OpenOptions,
+) -> Result<Dataset, DataError> {
     let path = path.as_ref();
     match normalized_extension(path).as_deref() {
-        Some("geojson" | "json") => open_geojson_dataset(path),
-        Some("gpkg" | "geopackage") => open_geopackage_dataset(path),
-        Some("shp") => open_shapefile_dataset(path),
+        Some("geojson" | "json") => open_geojson_dataset(path, &options),
+        Some("gpkg" | "geopackage") => open_geopackage_dataset(path, &options),
+        Some("shp") => open_shapefile_dataset(path, &options),
+        Some("zip") => {
+            #[cfg(feature = "shapefile")]
+            {
+                open_shapefile_zip(path, read_dataset_file(path)?, &options)
+            }
+            #[cfg(not(feature = "shapefile"))]
+            {
+                open_shapefile_dataset(path, &options)
+            }
+        }
         _ => Err(DataError::UnsupportedFormat {
             path: path.to_path_buf(),
         }),
+    }
+}
+
+/// Open GeoJSON, GeoPackage, a zipped Shapefile, or raw `.shp` upload bytes.
+///
+/// The name selects the format and need not exist. Raw `.shp` bytes require a
+/// source CRS in the options variant; use `open_shapefile_from_parts` (with
+/// the `shapefile` feature) for DBF/PRJ/CPG companion buffers.
+pub fn open_dataset_from_bytes(
+    path_or_name: impl AsRef<Path>,
+    bytes: impl Into<Arc<[u8]>>,
+) -> Result<Dataset, DataError> {
+    open_dataset_from_bytes_with_options(path_or_name, bytes, OpenOptions::default())
+}
+
+/// Open upload bytes with explicit import options, without temporary files.
+pub fn open_dataset_from_bytes_with_options(
+    path_or_name: impl AsRef<Path>,
+    bytes: impl Into<Arc<[u8]>>,
+    options: OpenOptions,
+) -> Result<Dataset, DataError> {
+    let path = path_or_name.as_ref();
+    let bytes = bytes.into();
+    match normalized_extension(path).as_deref() {
+        Some("geojson" | "json") => open_geojson_bytes(path, &bytes, &options),
+        Some("gpkg" | "geopackage") => {
+            #[cfg(feature = "geopackage")]
+            {
+                open_geopackage_bytes(path, bytes, &options)
+            }
+            #[cfg(not(feature = "geopackage"))]
+            {
+                open_geopackage_bytes(path)
+            }
+        }
+        Some("zip") => open_shapefile_zip(path, bytes, &options),
+        Some("shp") => {
+            #[cfg(feature = "shapefile")]
+            {
+                open_shapefile_from_parts(path, ShapefileParts::new(bytes), options)
+            }
+            #[cfg(not(feature = "shapefile"))]
+            {
+                open_shapefile_dataset(path, &options)
+            }
+        }
+        _ => Err(DataError::UnsupportedFormat {
+            path: path.to_path_buf(),
+        }),
+    }
+}
+
+#[cfg(any(feature = "geojson", feature = "shapefile"))]
+fn read_dataset_file(path: &Path) -> Result<Arc<[u8]>, DataError> {
+    std::fs::read(path)
+        .map(Arc::from)
+        .map_err(|error| DataError::FileRead {
+            path: path.to_path_buf(),
+            message: error.to_string(),
+        })
+}
+
+fn open_shapefile_zip(
+    path: &Path,
+    bytes: Arc<[u8]>,
+    options: &OpenOptions,
+) -> Result<Dataset, DataError> {
+    #[cfg(feature = "shapefile")]
+    {
+        shapefile_dataset::open_zip(path, bytes, options)
+    }
+    #[cfg(not(feature = "shapefile"))]
+    {
+        let _ = bytes;
+        open_shapefile_dataset(path, options)
     }
 }
 
@@ -66,7 +191,7 @@ pub fn open_geopackage_from_bytes(
 ) -> Result<Dataset, DataError> {
     #[cfg(feature = "geopackage")]
     {
-        open_geopackage_bytes(path_or_name.as_ref(), bytes.into())
+        open_geopackage_bytes(path_or_name.as_ref(), bytes.into(), &OpenOptions::default())
     }
     #[cfg(not(feature = "geopackage"))]
     {
@@ -76,8 +201,15 @@ pub fn open_geopackage_from_bytes(
 }
 
 #[cfg(feature = "geopackage")]
-fn open_geopackage_bytes(path: &Path, bytes: Arc<[u8]>) -> Result<Dataset, DataError> {
-    let source = GeoPackageDataset::open_bytes(path, bytes).map_err(DataError::from)?;
+fn open_geopackage_bytes(
+    path: &Path,
+    bytes: Arc<[u8]>,
+    options: &OpenOptions,
+) -> Result<Dataset, DataError> {
+    let mut source = GeoPackageDataset::open_bytes(path, bytes).map_err(DataError::from)?;
+    if let Some(crs) = &options.source_crs {
+        source.override_crs(crs)?;
+    }
     let layers = source.layers().iter().map(LayerInfo::from).collect();
     Ok(Dataset {
         path: source.path().to_path_buf(),
@@ -97,45 +229,71 @@ fn open_geopackage_bytes(path: &Path) -> Result<Dataset, DataError> {
 }
 
 #[cfg(feature = "geojson")]
-fn open_geojson_dataset(path: &Path) -> Result<Dataset, DataError> {
-    let input = std::fs::read_to_string(path).map_err(|error| DataError::FileRead {
-        path: path.to_path_buf(),
-        message: error.to_string(),
-    })?;
-    let features = parse_geojson(&input).map_err(|error| DataError::Backend {
+fn open_geojson_dataset(path: &Path, options: &OpenOptions) -> Result<Dataset, DataError> {
+    open_geojson_bytes(path, &read_dataset_file(path)?, options)
+}
+
+#[cfg(feature = "geojson")]
+fn open_geojson_bytes(
+    path: &Path,
+    bytes: &[u8],
+    options: &OpenOptions,
+) -> Result<Dataset, DataError> {
+    let input = std::str::from_utf8(bytes).map_err(|error| DataError::Backend {
         format: DatasetFormat::GeoJson,
         message: error.to_string(),
     })?;
+    let parsed = parse_geojson_document(input, options.source_crs.as_ref()).map_err(|error| {
+        DataError::Backend {
+            format: DatasetFormat::GeoJson,
+            message: error.to_string(),
+        }
+    })?;
     let layer_name = file_stem_layer_name(path);
-    let layer = memory_layer_info(
-        layer_name,
-        DatasetFormat::GeoJson,
-        wgs84_crs("GeoJSON default CRS"),
-        None,
-        false,
-        false,
-        &features,
-        infer_property_fields(&features),
-    );
+    let layer = LayerInfo {
+        name: layer_name.clone(),
+        identifier: layer_name,
+        format: DatasetFormat::GeoJson,
+        crs: parsed.crs,
+        geometry_type: infer_geometry_type(&parsed.features),
+        geometry_column: None,
+        has_z: false,
+        has_m: false,
+        feature_count: parsed.features.len(),
+        source_bounds: parsed.source_bounds.map(SourceBounds::from),
+        fields: infer_property_fields(&parsed.features),
+    };
     Ok(memory_dataset(
         path,
         DatasetFormat::GeoJson,
         layer,
-        features,
+        parsed.features,
     ))
 }
 
 #[cfg(not(feature = "geojson"))]
-fn open_geojson_dataset(_path: &Path) -> Result<Dataset, DataError> {
+fn open_geojson_dataset(_path: &Path, _options: &OpenOptions) -> Result<Dataset, DataError> {
     Err(DataError::FormatFeatureDisabled {
         format: DatasetFormat::GeoJson,
         feature: "geojson",
     })
 }
 
+#[cfg(not(feature = "geojson"))]
+fn open_geojson_bytes(
+    path: &Path,
+    _bytes: &[u8],
+    options: &OpenOptions,
+) -> Result<Dataset, DataError> {
+    open_geojson_dataset(path, options)
+}
+
 #[cfg(feature = "geopackage")]
-fn open_geopackage_dataset(path: &Path) -> Result<Dataset, DataError> {
-    let source = GeoPackageDataset::open(path).map_err(DataError::from)?;
+fn open_geopackage_dataset(path: &Path, options: &OpenOptions) -> Result<Dataset, DataError> {
+    let mut source = GeoPackageDataset::open(path).map_err(DataError::from)?;
+    if let Some(crs) = &options.source_crs {
+        source.override_crs(crs)?;
+    }
     let layers = source.layers().iter().map(LayerInfo::from).collect();
     Ok(Dataset {
         path: source.path().to_path_buf(),
@@ -146,7 +304,7 @@ fn open_geopackage_dataset(path: &Path) -> Result<Dataset, DataError> {
 }
 
 #[cfg(not(feature = "geopackage"))]
-fn open_geopackage_dataset(_path: &Path) -> Result<Dataset, DataError> {
+fn open_geopackage_dataset(_path: &Path, _options: &OpenOptions) -> Result<Dataset, DataError> {
     Err(DataError::FormatFeatureDisabled {
         format: DatasetFormat::GeoPackage,
         feature: "geopackage",
@@ -154,76 +312,12 @@ fn open_geopackage_dataset(_path: &Path) -> Result<Dataset, DataError> {
 }
 
 #[cfg(feature = "shapefile")]
-fn open_shapefile_dataset(path: &Path) -> Result<Dataset, DataError> {
-    if !path.is_file() {
-        return Err(DataError::FileRead {
-            path: path.to_path_buf(),
-            message: "file does not exist".into(),
-        });
-    }
-
-    let crs = read_shapefile_prj(path)?;
-    let fields = read_shapefile_fields(path)?;
-    let mut reader = shapefile::Reader::from_path(path).map_err(shapefile_backend_error)?;
-    let header = *reader.header();
-    let feature_count = reader.shape_count().map_err(shapefile_backend_error)?;
-    let mut features = Vec::with_capacity(feature_count);
-
-    for item in reader.iter_shapes_and_records() {
-        let (shape, record) = item.map_err(shapefile_backend_error)?;
-        features.push(Feature {
-            geometry: shape_to_geometry_in_crs(shape, &crs).map_err(shapefile_data_error)?,
-            properties: dbase_record_to_properties(record),
-        });
-    }
-
-    let collection = FeatureCollection { features };
-    let source_bounds = header_source_bounds(
-        header.bbox.min.x,
-        header.bbox.min.y,
-        header.bbox.max.x,
-        header.bbox.max.y,
-    );
-    let layer = LayerInfo {
-        name: file_stem_layer_name(path),
-        identifier: file_stem_layer_name(path),
-        format: DatasetFormat::Shapefile,
-        geometry_type: shapefile_geometry_type(header.shape_type),
-        crs,
-        geometry_column: None,
-        has_z: matches!(
-            header.shape_type,
-            shapefile::ShapeType::PointZ
-                | shapefile::ShapeType::PolylineZ
-                | shapefile::ShapeType::PolygonZ
-                | shapefile::ShapeType::MultipointZ
-        ),
-        has_m: matches!(
-            header.shape_type,
-            shapefile::ShapeType::PointM
-                | shapefile::ShapeType::PolylineM
-                | shapefile::ShapeType::PolygonM
-                | shapefile::ShapeType::MultipointM
-                | shapefile::ShapeType::PointZ
-                | shapefile::ShapeType::PolylineZ
-                | shapefile::ShapeType::PolygonZ
-                | shapefile::ShapeType::MultipointZ
-        ),
-        feature_count: collection.len(),
-        source_bounds,
-        fields,
-    };
-
-    Ok(memory_dataset(
-        path,
-        DatasetFormat::Shapefile,
-        layer,
-        collection,
-    ))
+fn open_shapefile_dataset(path: &Path, options: &OpenOptions) -> Result<Dataset, DataError> {
+    shapefile_dataset::open_path(path, options)
 }
 
 #[cfg(not(feature = "shapefile"))]
-fn open_shapefile_dataset(_path: &Path) -> Result<Dataset, DataError> {
+fn open_shapefile_dataset(_path: &Path, _options: &OpenOptions) -> Result<Dataset, DataError> {
     Err(DataError::FormatFeatureDisabled {
         format: DatasetFormat::Shapefile,
         feature: "shapefile",
@@ -329,7 +423,11 @@ impl Dataset {
                 .read_layer_with_options(name, options)
                 .map_err(DataError::from),
             #[cfg(any(feature = "geojson", feature = "shapefile"))]
-            DatasetInner::Memory(dataset) => dataset.read_layer_with_options(name, options),
+            DatasetInner::Memory(datasets) => datasets
+                .iter()
+                .find(|dataset| dataset.layer.name == name || dataset.layer.identifier == name)
+                .ok_or_else(|| DataError::LayerNotFound(name.to_owned()))?
+                .read_layer_with_options(name, options),
         }
     }
 
@@ -352,7 +450,7 @@ enum DatasetInner {
     #[cfg(feature = "geopackage")]
     GeoPackage(GeoPackageDataset),
     #[cfg(any(feature = "geojson", feature = "shapefile"))]
-    Memory(Box<MemoryDataset>),
+    Memory(Vec<MemoryDataset>),
 }
 
 #[cfg(any(feature = "geojson", feature = "shapefile"))]
@@ -414,34 +512,7 @@ fn memory_dataset(
         path: path.to_path_buf(),
         format,
         layers: vec![layer.clone()],
-        inner: DatasetInner::Memory(Box::new(MemoryDataset { layer, features })),
-    }
-}
-
-#[cfg(any(feature = "geojson", feature = "shapefile"))]
-#[allow(clippy::too_many_arguments)]
-fn memory_layer_info(
-    name: String,
-    format: DatasetFormat,
-    crs: CrsInfo,
-    source_bounds: Option<SourceBounds>,
-    has_z: bool,
-    has_m: bool,
-    features: &FeatureCollection,
-    fields: Vec<PropertyField>,
-) -> LayerInfo {
-    LayerInfo {
-        name: name.clone(),
-        identifier: name,
-        format,
-        geometry_type: infer_geometry_type(features),
-        crs,
-        geometry_column: None,
-        has_z,
-        has_m,
-        feature_count: features.len(),
-        source_bounds: source_bounds.or_else(|| collection_source_bounds(features)),
-        fields,
+        inner: DatasetInner::Memory(vec![MemoryDataset { layer, features }]),
     }
 }
 
@@ -473,24 +544,19 @@ fn feature_intersects_bounds(feature: &Feature, bounds: &GeoBounds) -> bool {
     geometry_bbox(&feature.geometry).is_some_and(|bbox| bbox.intersects(bounds))
 }
 
-#[cfg(any(feature = "geojson", feature = "shapefile"))]
 fn source_bounds_to_wgs84_filter(
     bounds: SourceBounds,
     crs: &CrsInfo,
 ) -> Result<GeoBounds, DataError> {
-    let corners = [
-        (bounds.min_x, bounds.min_y),
-        (bounds.min_x, bounds.max_y),
-        (bounds.max_x, bounds.min_y),
-        (bounds.max_x, bounds.max_y),
-    ];
+    bounds.validate()?;
+    let transform = crs.transform()?;
     let mut west = f64::INFINITY;
     let mut south = f64::INFINITY;
     let mut east = f64::NEG_INFINITY;
     let mut north = f64::NEG_INFINITY;
 
-    for (source_x, source_y) in corners {
-        let coord = crs
+    for (source_x, source_y) in bounds_edge_coordinates(bounds) {
+        let coord = transform
             .source_xy_to_wgs84(source_x, source_y, 0.0)
             .map_err(DataError::from)?;
         west = west.min(coord.lon);
@@ -502,29 +568,21 @@ fn source_bounds_to_wgs84_filter(
     Ok(GeoBounds::from_coords(west, south, east, north))
 }
 
-#[cfg(any(feature = "geojson", feature = "shapefile"))]
-fn collection_source_bounds(features: &FeatureCollection) -> Option<SourceBounds> {
-    let mut min_x = f64::INFINITY;
-    let mut min_y = f64::INFINITY;
-    let mut max_x = f64::NEG_INFINITY;
-    let mut max_y = f64::NEG_INFINITY;
-    let mut found = false;
-
-    for feature in &features.features {
-        let Some(bounds) = geometry_bbox(&feature.geometry) else {
-            continue;
-        };
-        min_x = min_x.min(bounds.west());
-        min_y = min_y.min(bounds.south());
-        max_x = max_x.max(bounds.east());
-        max_y = max_y.max(bounds.north());
-        found = true;
-    }
-
-    found.then(|| SourceBounds::new(min_x, min_y, max_x, max_y))
+fn bounds_edge_coordinates(bounds: SourceBounds) -> impl Iterator<Item = (f64, f64)> {
+    (0..=32).flat_map(move |step| {
+        let t = f64::from(step) / 32.0;
+        let x = bounds.min_x + (bounds.max_x - bounds.min_x) * t;
+        let y = bounds.min_y + (bounds.max_y - bounds.min_y) * t;
+        [
+            (x, bounds.min_y),
+            (x, bounds.max_y),
+            (bounds.min_x, y),
+            (bounds.max_x, y),
+        ]
+    })
 }
 
-#[cfg(any(feature = "geojson", feature = "shapefile"))]
+#[cfg(feature = "geojson")]
 fn infer_geometry_type(features: &FeatureCollection) -> GeometryType {
     let mut geometry_type = None;
     for feature in &features.features {
@@ -538,7 +596,7 @@ fn infer_geometry_type(features: &FeatureCollection) -> GeometryType {
     geometry_type.unwrap_or_else(|| GeometryType::Other("EMPTY".into()))
 }
 
-#[cfg(any(feature = "geojson", feature = "shapefile"))]
+#[cfg(feature = "geojson")]
 fn geometry_type_from_geometry(geometry: &Geometry) -> GeometryType {
     match geometry {
         Geometry::Point(_) => GeometryType::Point,
@@ -611,11 +669,6 @@ fn merge_property_type(current: PropertyType, next: PropertyType) -> PropertyTyp
         (left, right) if left == right => left,
         _ => PropertyType::Other,
     }
-}
-
-#[cfg(feature = "geojson")]
-fn wgs84_crs(definition: impl Into<String>) -> CrsInfo {
-    CrsInfo::new(4326, "EPSG", 4326, definition)
 }
 
 /// Reader for one vector layer inside a dataset.
@@ -980,14 +1033,21 @@ fn validate_geo_bounds(bounds: GeoBounds) -> Result<(), DataError> {
 }
 
 fn source_bounds_from_wgs84(bounds: GeoBounds, crs: &CrsInfo) -> Result<SourceBounds, DataError> {
-    let corners = [bounds.sw(), bounds.nw(), bounds.se(), bounds.ne()];
+    let transform = crs.transform()?;
     let mut min_x = f64::INFINITY;
     let mut min_y = f64::INFINITY;
     let mut max_x = f64::NEG_INFINITY;
     let mut max_y = f64::NEG_INFINITY;
 
-    for corner in corners {
-        let source = crs.wgs84_to_source_xy(corner).map_err(DataError::from)?;
+    let geographic_bounds =
+        SourceBounds::new(bounds.west(), bounds.south(), bounds.east(), bounds.north());
+    for (lon, lat) in bounds_edge_coordinates(geographic_bounds) {
+        let source = transform
+            .wgs84_to_source_xy(
+                crate::GeoCoord::try_new(lat, lon, 0.0)
+                    .map_err(|error| DataError::CrsTransform(error.to_string()))?,
+            )
+            .map_err(DataError::from)?;
         min_x = min_x.min(source.position.x);
         min_y = min_y.min(source.position.y);
         max_x = max_x.max(source.position.x);
@@ -997,83 +1057,6 @@ fn source_bounds_from_wgs84(bounds: GeoBounds, crs: &CrsInfo) -> Result<SourceBo
     let source_bounds = SourceBounds::new(min_x, min_y, max_x, max_y);
     source_bounds.validate()?;
     Ok(source_bounds)
-}
-
-#[cfg(feature = "shapefile")]
-fn read_shapefile_prj(path: &Path) -> Result<CrsInfo, DataError> {
-    let prj_path = path.with_extension("prj");
-    if !prj_path.is_file() {
-        return Err(DataError::MissingProjection { path: prj_path });
-    }
-
-    let definition = std::fs::read_to_string(&prj_path).map_err(|error| DataError::FileRead {
-        path: prj_path.clone(),
-        message: error.to_string(),
-    })?;
-    let Some(code) = epsg_code_from_prj(&definition) else {
-        return Err(DataError::UnsupportedProjection {
-            path: prj_path,
-            definition,
-        });
-    };
-    if !is_supported_import_epsg(code) {
-        return Err(DataError::UnsupportedProjection {
-            path: prj_path,
-            definition,
-        });
-    }
-
-    Ok(CrsInfo::new(code, "EPSG", code, definition))
-}
-
-#[cfg(feature = "shapefile")]
-fn epsg_code_from_prj(definition: &str) -> Option<i32> {
-    let upper = definition.to_ascii_uppercase();
-    for marker in ["AUTHORITY[\"EPSG\"", "ID[\"EPSG\"", "EPSG:"] {
-        if let Some(code) = code_after_marker(&upper, marker) {
-            return Some(code);
-        }
-    }
-
-    if (upper.contains("WGS_1984") || upper.contains("WGS 84"))
-        && (upper.contains("GEOGCS") || upper.contains("GEODCRS"))
-    {
-        Some(4326)
-    } else {
-        None
-    }
-}
-
-#[cfg(feature = "shapefile")]
-fn code_after_marker(text: &str, marker: &str) -> Option<i32> {
-    let start = text.find(marker)? + marker.len();
-    let digits: String = text[start..]
-        .chars()
-        .skip_while(|character| !character.is_ascii_digit())
-        .take_while(|character| character.is_ascii_digit())
-        .collect();
-    digits.parse().ok()
-}
-
-#[cfg(feature = "shapefile")]
-fn is_supported_import_epsg(code: i32) -> bool {
-    matches!(code, 4326 | 3857 | 32601..=32660 | 32701..=32760)
-}
-
-#[cfg(feature = "shapefile")]
-fn read_shapefile_fields(path: &Path) -> Result<Vec<PropertyField>, DataError> {
-    let dbf_path = path.with_extension("dbf");
-    let file = std::fs::File::open(&dbf_path).map_err(|error| DataError::FileRead {
-        path: dbf_path.clone(),
-        message: error.to_string(),
-    })?;
-    let reader = shapefile::dbase::Reader::new(std::io::BufReader::new(file))
-        .map_err(dbase_backend_error)?;
-    Ok(reader
-        .fields()
-        .iter()
-        .map(dbase_field_to_property_field)
-        .collect())
 }
 
 #[cfg(feature = "shapefile")]
@@ -1240,6 +1223,20 @@ pub struct LayerInfo {
     pub source_bounds: Option<SourceBounds>,
     /// Attribute fields exposed by features from this layer.
     pub fields: Vec<PropertyField>,
+}
+
+impl LayerInfo {
+    /// Transform the metadata extent to WGS84 without reading features.
+    ///
+    /// Samples 32 segments along each source-box edge to account for curved
+    /// projection boundaries. The result is a geographic envelope estimate,
+    /// not an exact transformed polygon. Missing source metadata returns None;
+    /// invalid bounds or unsupported CRS returns an error.
+    pub fn wgs84_bounds(&self) -> Result<Option<GeoBounds>, DataError> {
+        self.source_bounds
+            .map(|bounds| source_bounds_to_wgs84_filter(bounds, &self.crs))
+            .transpose()
+    }
 }
 
 #[cfg(feature = "geopackage")]
@@ -1410,6 +1407,9 @@ impl From<&GeoPackageGeometryType> for GeometryType {
 /// Errors from dataset discovery and feature reads.
 #[derive(Debug, Error)]
 pub enum DataError {
+    /// A supplied CPG/DBF encoding label is not supported.
+    #[error("unsupported DBF encoding: {0}")]
+    UnsupportedEncoding(String),
     /// The file extension does not map to a supported vector dataset format.
     #[error("unsupported vector dataset format for path `{}`", path.display())]
     UnsupportedFormat {
@@ -1603,6 +1603,38 @@ mod geojson_dataset_tests {
 
         std::fs::remove_file(path).unwrap();
     }
+
+    #[test]
+    fn uploaded_geojson_preserves_source_crs_and_wgs84_extent() {
+        let bytes = br#"{"type":"Feature","crs":{"type":"name","properties":{"name":"EPSG:3035"}},"geometry":{"type":"Point","coordinates":[4321000,3210000]},"properties":{"name":"site"}}"#.to_vec();
+        let dataset = open_dataset_from_bytes("site.geojson", bytes).unwrap();
+        let layer = &dataset.layers()[0];
+        assert_eq!(layer.crs.epsg_code(), Some(3035));
+        assert_eq!(
+            layer.source_bounds,
+            Some(SourceBounds::new(
+                4321000.0, 3210000.0, 4321000.0, 3210000.0
+            ))
+        );
+        let extent = layer.wgs84_bounds().unwrap().unwrap();
+        assert!((extent.west() - 10.0).abs() < 1e-8);
+        assert!((extent.south() - 52.0).abs() < 1e-8);
+        let features = dataset.read_layer("site").unwrap();
+        assert_eq!(
+            features.features[0]
+                .property("name")
+                .and_then(PropertyValue::as_str),
+            Some("site")
+        );
+        assert!(open_dataset_from_bytes("invalid.geojson", vec![0xff]).is_err());
+        let projected = br#"{"type":"Point","coordinates":[700000,6600000]}"#.to_vec();
+        assert!(open_dataset_from_bytes("projected.json", projected.clone()).is_err());
+        let options = OpenOptions {
+            source_crs: Some(CrsInfo::from_epsg(2154).unwrap()),
+            ..Default::default()
+        };
+        assert!(open_dataset_from_bytes_with_options("projected.json", projected, options).is_ok());
+    }
 }
 
 #[cfg(test)]
@@ -1629,7 +1661,7 @@ mod shapefile_dataset_tests {
     }
 
     fn remove_shapefile(path: &Path) {
-        for extension in ["shp", "shx", "dbf", "prj"] {
+        for extension in ["shp", "shx", "dbf", "prj", "cpg"] {
             let file = path.with_extension(extension);
             if file.exists() {
                 std::fs::remove_file(file).unwrap();
@@ -1688,7 +1720,8 @@ mod shapefile_dataset_tests {
             .layer(path.file_stem().unwrap().to_str().unwrap())
             .unwrap();
         assert_eq!(layer.info().geometry_type, GeometryType::Point);
-        assert_eq!(layer.info().crs.epsg_code(), Some(4326));
+        assert_eq!(layer.info().crs.epsg_code(), None);
+        assert_eq!(layer.info().crs.definition, WGS84_PRJ);
         assert_eq!(layer.info().feature_count, 2);
         assert!(layer.info().fields.iter().any(|field| field.name == "NAME"));
         assert!(layer
@@ -1736,6 +1769,171 @@ mod shapefile_dataset_tests {
         let error = open_dataset(&path).unwrap_err();
         assert!(matches!(error, DataError::MissingProjection { .. }));
 
+        remove_shapefile(&path);
+    }
+
+    fn uploaded_parts(path: &Path) -> ShapefileParts {
+        ShapefileParts {
+            shp: std::fs::read(path).unwrap().into(),
+            shx: None,
+            dbf: Some(std::fs::read(path.with_extension("dbf")).unwrap().into()),
+            prj: None,
+            cpg: None,
+        }
+    }
+
+    #[test]
+    fn uploaded_parts_and_raw_shapes_accept_explicit_crs_without_prj_or_shx() {
+        let path = temp_path("shp");
+        write_point_shapefile(&path);
+        let parts = uploaded_parts(&path);
+        assert!(matches!(
+            open_shapefile_from_parts("site.shp", parts.clone(), OpenOptions::default()),
+            Err(DataError::MissingProjection { .. })
+        ));
+        let options = OpenOptions {
+            source_crs: Some(CrsInfo::from_epsg(4326).unwrap()),
+            ..Default::default()
+        };
+        let dataset =
+            open_shapefile_from_parts("site.shp", parts.clone(), options.clone()).unwrap();
+        assert_eq!(dataset.read_layer("site").unwrap().len(), 2);
+        assert_eq!(
+            dataset.read_layer("site").unwrap().features[0]
+                .property("NAME")
+                .and_then(PropertyValue::as_str),
+            Some("alpha")
+        );
+        let raw = open_dataset_from_bytes_with_options("geometry.shp", parts.shp, options).unwrap();
+        assert!(raw.read_layer("geometry").unwrap().features[0]
+            .properties
+            .is_empty());
+        remove_shapefile(&path);
+    }
+
+    #[test]
+    fn projected_wkt_without_epsg_and_metadata_extent_are_wgs84() {
+        let path = temp_path("shp");
+        let table = shapefile::dbase::TableWriterBuilder::new();
+        let mut writer = shapefile::Writer::from_path(&path, table).unwrap();
+        writer
+            .write_shape_and_record(
+                &shapefile::Point::new(700_000.0, 6_600_000.0),
+                &shapefile::dbase::Record::default(),
+            )
+            .unwrap();
+        drop(writer);
+        let mut parts = uploaded_parts(&path);
+        parts.prj = Some(
+            crs_definitions::EPSG_2154
+                .wkt
+                .replace(",AUTHORITY[\"EPSG\",\"2154\"]", ""),
+        );
+        let dataset =
+            open_shapefile_from_parts("lambert.shp", parts, OpenOptions::default()).unwrap();
+        assert_eq!(dataset.layers()[0].crs.epsg_code(), None);
+        let bounds = dataset.layers()[0].wgs84_bounds().unwrap().unwrap();
+        assert!((bounds.west() - 3.0).abs() < 1e-8);
+        assert!((bounds.south() - 46.5).abs() < 1e-8);
+        let Geometry::Point(point) = &dataset.read_layer("lambert").unwrap().features[0].geometry
+        else {
+            panic!("point expected")
+        };
+        assert!((point.coord.lat - 46.5).abs() < 1e-8);
+        remove_shapefile(&path);
+    }
+
+    #[test]
+    fn cpg_cp1250_and_encoding_override_decode_polish_attributes() {
+        let path = temp_path("shp");
+        let table = shapefile::dbase::TableWriterBuilder::with_encoding(yore::code_pages::CP1250)
+            .add_character_field(shapefile::dbase::FieldName::try_from("NAME").unwrap(), 32);
+        let mut writer = shapefile::Writer::from_path(&path, table).unwrap();
+        let mut record = shapefile::dbase::Record::default();
+        record.insert(
+            "NAME".into(),
+            shapefile::dbase::FieldValue::Character(Some("Łódź".into())),
+        );
+        writer
+            .write_shape_and_record(&shapefile::Point::new(17.0, 51.0), &record)
+            .unwrap();
+        drop(writer);
+        std::fs::write(path.with_extension("prj"), WGS84_PRJ).unwrap();
+        std::fs::write(path.with_extension("cpg"), "1250").unwrap();
+        let mut bytes = std::fs::read(path.with_extension("dbf")).unwrap();
+        bytes[29] = 0xf0;
+        std::fs::write(path.with_extension("dbf"), &bytes).unwrap();
+        let dataset = open_dataset(&path).unwrap();
+        let name = dataset.layers()[0].name.clone();
+        assert_eq!(
+            dataset.read_layer(&name).unwrap().features[0]
+                .property("NAME")
+                .and_then(PropertyValue::as_str),
+            Some("Łódź")
+        );
+        bytes[29] = 0xff;
+        std::fs::write(path.with_extension("dbf"), &bytes).unwrap();
+        let dataset = open_dataset(&path).unwrap();
+        assert_eq!(
+            dataset.read_layer(&name).unwrap().features[0]
+                .property("NAME")
+                .and_then(PropertyValue::as_str),
+            Some("Łódź")
+        );
+        let mut parts = uploaded_parts(&path);
+        parts.prj = Some(WGS84_PRJ.into());
+        parts.cpg = Some("UTF-8".into());
+        assert!(
+            open_shapefile_from_parts("encoded.shp", parts.clone(), OpenOptions::default())
+                .is_err()
+        );
+        let options = OpenOptions {
+            dbf_encoding: Some("windows-1250".into()),
+            ..Default::default()
+        };
+        let dataset = open_shapefile_from_parts("encoded.shp", parts.clone(), options).unwrap();
+        assert_eq!(
+            dataset.read_layer("encoded").unwrap().features[0]
+                .property("NAME")
+                .and_then(PropertyValue::as_str),
+            Some("Łódź")
+        );
+        parts.cpg = Some("not-an-encoding".into());
+        assert!(matches!(
+            open_shapefile_from_parts("encoded.shp", parts, OpenOptions::default()),
+            Err(DataError::UnsupportedEncoding(_))
+        ));
+        remove_shapefile(&path);
+    }
+
+    #[test]
+    fn zipped_shapefiles_open_multiple_layers_from_bytes_with_budget() {
+        use std::io::{Cursor, Write};
+        let path = temp_path("shp");
+        write_point_shapefile(&path);
+        let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        for layer in ["first", "second"] {
+            for extension in ["shp", "dbf", "prj"] {
+                zip.start_file(
+                    format!("nested/{layer}.{}", extension.to_ascii_uppercase()),
+                    zip::write::SimpleFileOptions::default(),
+                )
+                .unwrap();
+                zip.write_all(&std::fs::read(path.with_extension(extension)).unwrap())
+                    .unwrap();
+            }
+        }
+        let bytes = zip.finish().unwrap().into_inner();
+        let dataset = open_dataset_from_bytes("upload.zip", bytes.clone()).unwrap();
+        assert_eq!(dataset.layers().len(), 2);
+        assert_eq!(dataset.read_layer("first").unwrap().len(), 2);
+        assert_eq!(dataset.read_layer("second").unwrap().len(), 2);
+        let options = OpenOptions {
+            max_archive_uncompressed_bytes: 1,
+            ..Default::default()
+        };
+        assert!(open_dataset_from_bytes_with_options("upload.zip", bytes, options).is_err());
+        assert!(open_dataset_from_bytes("invalid.zip", vec![0; 10]).is_err());
         remove_shapefile(&path);
     }
 }
@@ -1798,8 +1996,58 @@ mod tests {
                 assert!(point.coord.lat > 0.0 && point.coord.lat < 84.0);
                 assert!(point.coord.lon > 36.0 && point.coord.lon < 42.0);
             }
+
             geometry => panic!("expected Point, got {}", geometry.type_name()),
         }
+    }
+
+    #[test]
+    fn generic_uploaded_geopackage_uses_wkt_without_epsg_metadata() {
+        let bytes = std::fs::read(asset_path("ped_nodes_v1_EPSG32637.gpkg")).unwrap();
+        let mut connection = rusqlite::Connection::open_in_memory().unwrap();
+        connection
+            .deserialize_read_exact(rusqlite::MAIN_DB, bytes.as_slice(), bytes.len(), false)
+            .unwrap();
+        let wkt = crs_definitions::EPSG_32637
+            .wkt
+            .replace(",AUTHORITY[\"EPSG\",\"32637\"]", "");
+        connection.execute(
+            "update gpkg_spatial_ref_sys set organization = 'NONE', organization_coordsys_id = 0, definition = ? where srs_id = 32637",
+            [&wkt],
+        ).unwrap();
+        let bytes = connection.serialize(rusqlite::MAIN_DB).unwrap().to_vec();
+        let dataset = open_dataset_from_bytes("custom.gpkg", bytes.clone()).unwrap();
+        assert_eq!(dataset.layers()[0].crs.epsg_code(), None);
+        let extent = dataset.layers()[0].wgs84_bounds().unwrap().unwrap();
+        assert!(extent.south() > 0.0 && extent.north() < 84.0);
+        assert!(extent.west() > 36.0 && extent.east() < 42.0);
+        assert_eq!(dataset.read_layer("ped_nodes").unwrap().len(), 716);
+        let options = OpenOptions {
+            source_crs: Some(CrsInfo::from_epsg(32636).unwrap()),
+            ..Default::default()
+        };
+        let dataset =
+            open_dataset_from_bytes_with_options("override.gpkg", bytes, options).unwrap();
+        assert_eq!(dataset.layers()[0].crs.epsg_code(), Some(32636));
+        assert_eq!(dataset.layers()[0].crs.srs_id, 32637);
+        assert_eq!(dataset.read_layer("ped_nodes").unwrap().len(), 716);
+
+        const WKT2: &str = r#"PROJCRS["WGS 84 / UTM zone 37N",BASEGEOGCRS["WGS 84",DATUM["World Geodetic System 1984",ELLIPSOID["WGS 84",6378137,298.257223563,LENGTHUNIT["metre",1]]],PRIMEM["Greenwich",0,ANGLEUNIT["degree",0.0174532925199433]],ID["EPSG",4326]],CONVERSION["UTM zone 37N",METHOD["Transverse Mercator",ID["EPSG",9807]],PARAMETER["Latitude of natural origin",0,ANGLEUNIT["degree",0.0174532925199433],ID["EPSG",8801]],PARAMETER["Longitude of natural origin",39,ANGLEUNIT["degree",0.0174532925199433],ID["EPSG",8802]],PARAMETER["Scale factor at natural origin",0.9996,SCALEUNIT["unity",1],ID["EPSG",8805]],PARAMETER["False easting",500000,LENGTHUNIT["metre",1],ID["EPSG",8806]],PARAMETER["False northing",0,LENGTHUNIT["metre",1],ID["EPSG",8807]]],CS[Cartesian,2],AXIS["(E)",east,ORDER[1],LENGTHUNIT["metre",1]],AXIS["(N)",north,ORDER[2],LENGTHUNIT["metre",1]]]"#;
+        connection
+            .execute(
+                "alter table gpkg_spatial_ref_sys add column definition_12_063 text",
+                [],
+            )
+            .unwrap();
+        connection.execute("update gpkg_spatial_ref_sys set definition = 'undefined', definition_12_063 = ? where srs_id = 32637", [WKT2]).unwrap();
+        let dataset = open_dataset_from_bytes(
+            "wkt2.gpkg",
+            connection.serialize(rusqlite::MAIN_DB).unwrap().to_vec(),
+        )
+        .unwrap();
+        assert!(dataset.layers()[0].crs.definition.starts_with("PROJCRS["));
+        assert_eq!(dataset.read_layer("ped_nodes").unwrap().len(), 716);
+        assert!(dataset.layers()[0].wgs84_bounds().unwrap().unwrap().west() > 36.0);
     }
 
     #[test]

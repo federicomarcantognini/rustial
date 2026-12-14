@@ -42,6 +42,76 @@ geometry extensions are rejected. The `obj` feature preserves all OBJ models and
 groups, resolves MTL libraries and textures from `ModelResources`, and
 triangulates geometry for rendering.
 
+## Vector dataset import
+
+Enable `geojson`, `shapefile`, or `geopackage` on the `rustial` facade.
+`rustial::data::open_dataset` opens local files, and
+`open_dataset_from_bytes` opens uploaded GeoJSON, GeoPackage, and Shapefile ZIPs
+without temporary files. The upload name selects the format and layer name;
+it need not exist. ZIPs can contain multiple layers and match sidecars
+case-insensitively within each archive directory. The default combined
+decompressed-component limit is 256 MiB, configurable through `OpenOptions`.
+
+`open_shapefile_from_parts` accepts a `ShapefileParts` bundle containing SHP and
+optional SHX, DBF, PRJ, and CPG buffers. Sequential reads do not require SHX.
+Without DBF the import is geometry-only. A missing PRJ is an error unless
+`OpenOptions::source_crs` supplies the CRS. Both path and byte opening have
+`*_with_options` variants; an explicit CRS overrides source metadata.
+
+DBF decoding follows **encoding override > CPG > DBF header**. Supported labels
+include UTF-8/65001, Windows/CP1250 through CP1256, and CP437, CP850, CP852,
+CP861, CP865, CP866, and CP874. Numeric, `CP`, `windows-`, and `ANSI` forms
+are accepted. Unknown labels and invalid encoded text return errors.
+Shapefile 0.9/DBF 0.8 applies overrides before interpreting a possibly unknown
+header code-page mark.
+
+All imported geometry is returned in WGS84. `CrsInfo::from_epsg` resolves the
+bundled EPSG catalogue, including 2180, 25832-25835, 3035, 27700, 2056, 28992,
+and 2154. `CrsInfo::from_definition` accepts WKT1, WKT2, and PROJ strings,
+including PRJ and GeoPackage definitions without a projected EPSG authority.
+GeoPackages also honor the optional `definition_12_063` WKT2 column.
+`CrsInfo::transform` compiles a reusable forward/inverse `CrsTransform`.
+Unsupported projection methods and invalid coordinates return errors.
+EPSG metadata is taken only from the declared authority; custom SRS ids and
+WKT names are not guessed to be EPSG codes.
+
+**CRS convention and accuracy:** source XY is easting/northing or
+longitude/latitude degrees, not EPSG authority axis order. Reprojection uses
+pure-Rust code vendored from `proj4rs` 0.3.1, not native PROJ. Datum accuracy depends on the definition's
+parameters; national correction grids and time-dependent transformations are
+not bundled. Custom WKT must include the required datum-shift parameters for
+non-WGS84 datums. Altitudes remain physical metres unchanged; no vertical
+datum correction is performed. This is not a survey-grade national-grid
+transformation service.
+
+GeoJSON defaults to RFC 7946 WGS84 longitude/latitude and validates every
+coordinate in debug and release builds. Document-level legacy named/EPSG `crs`
+members are reprojected, or callers can use `parse_geojson_in_crs` and import
+options. Linked CRS definitions are rejected rather than fetched implicitly.
+Nested declarations differing from the document CRS are rejected, not silently
+ignored; declare a common document CRS or supply an explicit source override.
+
+`LayerInfo::source_bounds` stays in the source CRS. `LayerInfo::wgs84_bounds()`
+transforms that metadata without reading geometry, sampling 32 segments on
+every bounding-box edge. It returns an envelope estimate, not exact transformed
+geometry. Missing bounds return `None`; invalid bounds or unsupported CRS
+return errors. Antimeridian-spanning results can be broad.
+
+```rust
+use rustial::crs::CrsInfo;
+use rustial::data::{open_dataset_from_bytes_with_options, OpenOptions};
+
+let options = OpenOptions {
+    source_crs: Some(CrsInfo::from_epsg(2180)?),
+    ..Default::default()
+};
+let dataset = open_dataset_from_bytes_with_options("site.zip", uploaded_bytes, options)?;
+for layer in dataset.layers() {
+    let extent = layer.wgs84_bounds()?;
+    // The host can decide which layers to read before loading their geometry.
+}
+```
+
 The optional `geopackage` importer uses `rusqlite` 0.41 with bundled SQLite
 3.54 or newer. A runtime-version regression test prevents reintroducing the
 older SQLite bundles affected by
@@ -52,8 +122,48 @@ rusqlite's `serialize` feature to deserialize into an in-memory SQLite
 connection; rusqlite 0.41's default features include its
 `ffi-sqlite-wasm-rs` backend for `wasm32-unknown-unknown`. For that target,
 the `geopackage` feature also enables sqlite-wasm-rs's `wasm-bindgen` host
-functions. Building that target requires `clang` for sqlite-wasm-rs's SQLite
-C shim.
+functions. In the browser, use the bytes APIs; there is no filesystem, so
+`open_dataset` path opens return an error.
+
+Building `geopackage` for `wasm32-unknown-unknown` compiles SQLite's C source,
+so `clang` with the WebAssembly backend must be on `PATH` (Ubuntu's `clang`
+package and the official LLVM releases include it). The WASM import is
+exercised in a real WebAssembly runtime by `tests/wasm_geopackage.rs`:
+
+```sh
+CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER=wasm-bindgen-test-runner \
+  cargo test -p rustial-engine --target wasm32-unknown-unknown \
+  --features geopackage --test wasm_geopackage
+```
+
+`wasm-bindgen-test-runner` must match the resolved `wasm-bindgen` version.
+Reprojection and WKT-to-PROJ conversion are vendored from `proj4rs` and
+`proj4wkt` (MIT) without their JS bindings: upstream always exports a
+`#[wasm_bindgen(start)]` function or generic names such as `Point` and
+`transform`, which collide with host application exports.
+
+## Map-independent local metres
+
+`rustial::math::LocalMetricFrame` converts geographic points to an anchored
+WGS84 ECEF tangent frame and back, without a map, camera, terrain, or renderer.
+Its local components are east, north, up in metres. The conversion is an exact
+ECEF/ENU coordinate change, not the first-order projected scene transform from
+`MapState::local_frame`.
+
+```rust
+use rustial::math::{GeoCoord, LocalMetricFrame};
+
+let frame = LocalMetricFrame::new(GeoCoord::try_new(51.0, 17.0, 100.0)?)?;
+let site_metres = frame.geographic_to_local(GeoCoord::try_new(51.0001, 17.0001, 103.0)?)?;
+let geographic = frame.local_to_geographic(site_metres)?;
+```
+
+Altitudes are WGS84 ellipsoidal metres, not terrain or orthometric heights.
+Local horizontal distances are tangent-frame/chord coordinates, not geodesic
+surface distances; distant points acquire curvature-related local Z. Use an
+appropriate projected CRS for regional planar engineering grids. Invalid
+inputs return `LocalMetricFrameError`. CAD/circulation-object conversion and
+application-specific policy remain host-owned (for example, Mobilitx).
 
 ## Frame-budget contract
 

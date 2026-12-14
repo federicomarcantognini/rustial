@@ -2,6 +2,12 @@
 
 ## Local metre frames and model placement
 
+For imported features and site coordinates independent of a live map, use
+`rustial::math::LocalMetricFrame`; see the
+[map-independent metre guide](../crates/rustial-engine/README.md#map-independent-local-metres).
+That WGS84 ECEF/ENU conversion does not produce a camera-relative scene
+transform or apply terrain heights.
+
 `MapState::local_frame(anchor, heading_rad, altitude_mode)` maps local
 east/north/up metres into the current camera-relative scene. Its inverse is
 `frame.inverse()`. Recompute after camera movement, projection changes, or

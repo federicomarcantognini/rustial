@@ -5,7 +5,7 @@
 //! latitude/longitude [`GeoCoord`] values before they reach map layers.
 
 use crate::coord::GeoCoord;
-use crate::crs::{CrsInfo, CrsTransformError};
+use crate::crs::{CrsInfo, CrsTransform, CrsTransformError};
 use crate::data::{PropertyField, PropertyType, ReadOptions, SourceBounds};
 use crate::geometry::{
     Feature, FeatureCollection, Geometry, LineString, MultiLineString, MultiPoint, MultiPolygon,
@@ -78,6 +78,16 @@ impl GeoPackageDataset {
         &self.layers
     }
 
+    pub(crate) fn override_crs(&mut self, crs: &CrsInfo) -> Result<(), CrsTransformError> {
+        crs.transform()?;
+        for layer in &mut self.layers {
+            let srs_id = layer.crs.srs_id;
+            layer.crs = crs.clone();
+            layer.crs.srs_id = srs_id;
+        }
+        Ok(())
+    }
+
     fn layer(&self, name: &str) -> Option<&GeoPackageLayerInfo> {
         self.layers
             .iter()
@@ -87,8 +97,8 @@ impl GeoPackageDataset {
     /// Read features from a layer using explicit options.
     ///
     /// Imported coordinates are reprojected to WGS-84 when the source layer CRS
-    /// is EPSG:4326, EPSG:3857, or a WGS-84 UTM zone (EPSG:32601-32660 and
-    /// EPSG:32701-32760). Unsupported CRS definitions return a hard error.
+    /// resolves from the EPSG catalogue or its WKT/PROJ definition.
+    /// Unsupported CRS definitions return a hard error.
     pub(crate) fn read_layer_with_options(
         &self,
         name: &str,
@@ -241,7 +251,17 @@ fn open_read_only_connection(path: &Path) -> Result<Connection, GeoPackageError>
 }
 
 fn load_layers(connection: &Connection) -> Result<Vec<GeoPackageLayerInfo>, GeoPackageError> {
-    let mut statement = connection.prepare(
+    let has_wkt2: bool = connection.query_row(
+        "select exists(select 1 from pragma_table_info('gpkg_spatial_ref_sys') where name = 'definition_12_063')",
+        [],
+        |row| row.get(0),
+    )?;
+    let definition = if has_wkt2 {
+        "coalesce(nullif(nullif(trim(s.definition_12_063), ''), 'undefined'), s.definition, '')"
+    } else {
+        "coalesce(s.definition, '')"
+    };
+    let mut statement = connection.prepare(&format!(
         "select c.table_name,
                 coalesce(c.identifier, c.table_name),
                 c.min_x,
@@ -255,13 +275,13 @@ fn load_layers(connection: &Connection) -> Result<Vec<GeoPackageLayerInfo>, GeoP
                 g.m,
                 coalesce(s.organization, ''),
                 coalesce(s.organization_coordsys_id, g.srs_id),
-                coalesce(s.definition, '')
+                {definition}
          from gpkg_contents c
          join gpkg_geometry_columns g on g.table_name = c.table_name
          left join gpkg_spatial_ref_sys s on s.srs_id = g.srs_id
          where c.data_type = 'features'
-         order by c.table_name",
-    )?;
+         order by c.table_name"
+    ))?;
 
     let mut rows = statement.query([])?;
     let mut layers = Vec::new();
@@ -389,6 +409,7 @@ fn read_layer_features(
     layer: &GeoPackageLayerInfo,
     options: ReadOptions,
 ) -> Result<FeatureCollection, GeoPackageError> {
+    let transform = layer.crs.transform()?;
     let table = quote_identifier(&layer.table_name)?;
     let selected_columns = selected_column_sql(layer, options.property_fields.as_deref())?;
     let mut sql = format!("select {selected_columns} from {table} as t");
@@ -451,7 +472,13 @@ fn read_layer_features(
 
     let mut rows = statement.query(params_from_iter(parameter_values.iter()))?;
     while let Some(row) = rows.next()? {
-        features.push(row_to_feature(row, &column_names, geometry_index, layer)?);
+        features.push(row_to_feature(
+            row,
+            &column_names,
+            geometry_index,
+            layer,
+            &transform,
+        )?);
     }
 
     Ok(FeatureCollection { features })
@@ -478,10 +505,11 @@ fn row_to_feature(
     column_names: &[String],
     geometry_index: usize,
     layer: &GeoPackageLayerInfo,
+    transform: &CrsTransform,
 ) -> Result<Feature, GeoPackageError> {
     let geometry = match row.get_ref(geometry_index)? {
         ValueRef::Null => Geometry::GeometryCollection(Vec::new()),
-        ValueRef::Blob(bytes) => decode_geopackage_geometry(bytes, layer)?,
+        ValueRef::Blob(bytes) => decode_geopackage_geometry(bytes, layer, transform)?,
         ValueRef::Integer(_) | ValueRef::Real(_) | ValueRef::Text(_) => {
             return Err(GeoPackageError::InvalidGeometry(format!(
                 "geometry column `{}` is not a blob",
@@ -528,6 +556,7 @@ fn quote_identifier(identifier: &str) -> Result<String, GeoPackageError> {
 fn decode_geopackage_geometry(
     bytes: &[u8],
     layer: &GeoPackageLayerInfo,
+    transform: &CrsTransform,
 ) -> Result<Geometry, GeoPackageError> {
     if bytes.len() < 8 {
         return Err(GeoPackageError::InvalidGeometry(
@@ -580,7 +609,7 @@ fn decode_geopackage_geometry(
         ));
     }
 
-    let mut cursor = WkbCursor::new(&bytes[wkb_offset..], &layer.crs);
+    let mut cursor = WkbCursor::new(&bytes[wkb_offset..], transform);
     cursor.read_geometry()
 }
 
@@ -613,11 +642,11 @@ impl ByteOrder {
 struct WkbCursor<'a> {
     bytes: &'a [u8],
     offset: usize,
-    crs: &'a CrsInfo,
+    crs: &'a CrsTransform,
 }
 
 impl<'a> WkbCursor<'a> {
-    fn new(bytes: &'a [u8], crs: &'a CrsInfo) -> Self {
+    fn new(bytes: &'a [u8], crs: &'a CrsTransform) -> Self {
         Self {
             bytes,
             offset: 0,

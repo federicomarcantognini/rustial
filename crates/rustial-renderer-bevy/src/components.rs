@@ -16,6 +16,7 @@
 //! TerrainEntity    sync_terrain                     Update
 //! VectorEntity     sync_vectors                     Update
 //! SymbolTextEntity sync_symbol_text                 Update
+//! SymbolIconEntity sync_symbol_icons                Update
 //! ModelEntity      sync_models                      Update
 //! MapEntity +      sync_geo_entities                Update
 //!   GeoTransform     (user-spawned, system repositions)
@@ -95,6 +96,8 @@ pub struct DeferredAssetDrop {
     prev_hillshade_materials: Vec<Handle<crate::hillshade_material::HillshadeMaterial>>,
     /// Grid scalar material handles kept alive from the previous frame's despawns.
     prev_grid_scalar_materials: Vec<Handle<crate::grid_scalar_material::GridScalarMaterial>>,
+    /// Symbol icon material handles kept alive from the previous frame's despawns.
+    prev_symbol_icon_materials: Vec<Handle<crate::materials::VectorSymbolIconMaterial>>,
     /// Mesh handles from this frame's despawns (promoted to `prev` next frame).
     curr_meshes: Vec<Handle<bevy::prelude::Mesh>>,
     /// Material handles from this frame's despawns (promoted to `prev` next frame).
@@ -103,6 +106,8 @@ pub struct DeferredAssetDrop {
     curr_hillshade_materials: Vec<Handle<crate::hillshade_material::HillshadeMaterial>>,
     /// Grid scalar material handles from this frame's despawns (promoted to `prev` next frame).
     curr_grid_scalar_materials: Vec<Handle<crate::grid_scalar_material::GridScalarMaterial>>,
+    /// Symbol icon material handles from this frame's despawns (promoted next frame).
+    curr_symbol_icon_materials: Vec<Handle<crate::materials::VectorSymbolIconMaterial>>,
 }
 
 impl DeferredAssetDrop {
@@ -132,6 +137,14 @@ impl DeferredAssetDrop {
         self.curr_grid_scalar_materials.push(handle);
     }
 
+    /// Stash a symbol icon material handle to keep it alive until the next frame.
+    pub fn keep_symbol_icon_material(
+        &mut self,
+        handle: Handle<crate::materials::VectorSymbolIconMaterial>,
+    ) {
+        self.curr_symbol_icon_materials.push(handle);
+    }
+
     /// Advance the deferred drop by one frame: drop `prev` handles
     /// (now two frames old) and promote `curr` to `prev`.
     pub fn advance_frame(&mut self) {
@@ -139,6 +152,7 @@ impl DeferredAssetDrop {
         self.prev_materials.clear();
         self.prev_hillshade_materials.clear();
         self.prev_grid_scalar_materials.clear();
+        self.prev_symbol_icon_materials.clear();
         std::mem::swap(&mut self.prev_meshes, &mut self.curr_meshes);
         std::mem::swap(&mut self.prev_materials, &mut self.curr_materials);
         std::mem::swap(
@@ -148,6 +162,10 @@ impl DeferredAssetDrop {
         std::mem::swap(
             &mut self.prev_grid_scalar_materials,
             &mut self.curr_grid_scalar_materials,
+        );
+        std::mem::swap(
+            &mut self.prev_symbol_icon_materials,
+            &mut self.curr_symbol_icon_materials,
         );
     }
 }
@@ -314,6 +332,15 @@ pub struct VectorEntity {
 pub struct SymbolTextEntity {
     /// Camera world-space origin at the time the mesh was built.
     pub spawn_origin: DVec3,
+}
+
+/// Marker component for a symbol-icon mesh, rebuilt from placed symbols.
+#[derive(Component)]
+pub struct SymbolIconEntity {
+    /// Camera world-space origin at the time the mesh was built.
+    pub spawn_origin: DVec3,
+    /// Image id used to resolve this icon's texture and sprite rectangle.
+    pub image_id: String,
 }
 
 /// Marker component for image overlay entities.

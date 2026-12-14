@@ -23,7 +23,10 @@ use rustial_engine::{
     VisibleTile, WebMercator, WorldCoord,
 };
 use rustial_renderer_bevy::MapCamera;
-use rustial_renderer_bevy::{MapStateResource, RustialBevyConfig, RustialBevyPlugin};
+use rustial_renderer_bevy::{
+    MapStateResource, RustialBevyConfig, RustialBevyPlugin, SymbolIconEntity, SymbolIconProvider,
+    SymbolIconTexture,
+};
 use std::sync::{Arc, Mutex};
 
 const WIDTH: u32 = 128;
@@ -721,6 +724,80 @@ fn bevy_headless_produces_non_trivial_output() {
 }
 
 #[test]
+fn bevy_symbol_icon_material_renders_registered_sprite() {
+    let _guard = GPU_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+    let target = rustial_engine::GeoCoord::from_lat_lon(0.0, 0.0);
+    let mut state = MapState::new();
+    state.set_viewport(WIDTH, HEIGHT);
+    state.set_camera_target(target);
+    state.set_camera_distance(1_000.0);
+    state.push_layer(Box::new(VectorLayer::new(
+        "sprite-icon",
+        FeatureCollection {
+            features: vec![Feature {
+                geometry: Geometry::Point(Point { coord: target }),
+                properties: Default::default(),
+            }],
+        },
+        {
+            let mut style = VectorStyle::symbol([1.0; 4], [0.0; 4], 256.0);
+            style.symbol_icon_image = Some("marker".to_owned());
+            style
+        },
+    )));
+
+    let mut app = build_headless_app(state);
+    let texture = app
+        .world_mut()
+        .resource_mut::<Assets<Image>>()
+        .add(Image::new(
+            Extent3d {
+                width: 4,
+                height: 4,
+                depth_or_array_layers: 1,
+            },
+            TextureDimension::D2,
+            [255, 0, 255, 255].repeat(4 * 4),
+            TextureFormat::Rgba8UnormSrgb,
+            RenderAssetUsages::default(),
+        ));
+    app.world_mut()
+        .resource_mut::<SymbolIconProvider>()
+        .register(
+            "marker",
+            SymbolIconTexture::standalone(texture, UVec2::splat(4), false)
+                .expect("valid icon texture"),
+        );
+
+    let mut latest = None;
+    for _ in 0..MAX_FRAMES {
+        app.update();
+        if let Some(pixels) = app.world().resource::<CapturedPixels>().0.as_ref() {
+            latest = Some(pixels.clone());
+        }
+    }
+
+    let world = app.world_mut();
+    let icon_count = world
+        .query_filtered::<Entity, With<SymbolIconEntity>>()
+        .iter(world)
+        .count();
+    assert_eq!(
+        icon_count, 1,
+        "the registered style icon should be extracted"
+    );
+    require_gpu_readback(&latest);
+    if let Some(pixels) = latest {
+        assert!(
+            pixels
+                .chunks_exact(4)
+                .any(|pixel| pixel[0] > 200 && pixel[1] < 40 && pixel[2] > 200),
+            "registered sprite color must appear in the rendered image"
+        );
+    }
+}
+
+#[test]
 fn bevy_grid_scalar_headless_produces_non_trivial_output() {
     let _guard = GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let pixels = match render_headless_pixels(build_grid_scalar_scene(false, false)) {
@@ -776,15 +853,11 @@ fn bevy_grid_scalar_value_update_changes_output() {
     assert!(!initial.is_empty() && initial.iter().any(|&b| b != 0));
     assert!(!updated.is_empty() && updated.iter().any(|&b| b != 0));
 
-    // TODO: custom GridScalarMaterial overlay not yet rendering in headless
-    // mode — once fixed, tighten this to `diff > 1.0`.
     let diff = rustial_engine::compute_rmse(&initial, &updated);
-    if diff < 1.0 {
-        eprintln!(
-            "bevy_grid_scalar_value_update: RMSE={diff:.4} (custom material overlay \
-             not yet visible in headless — expected once shader loading is resolved)"
-        );
-    }
+    assert!(
+        diff > 1.0,
+        "GridScalar value update did not materially change rendered pixels (RMSE={diff:.4})"
+    );
 }
 
 #[test]
@@ -854,15 +927,11 @@ fn bevy_point_cloud_value_update_changes_output() {
     assert!(!initial.is_empty() && initial.iter().any(|&b| b != 0));
     assert!(!updated.is_empty() && updated.iter().any(|&b| b != 0));
 
-    // TODO: custom PointCloudMaterial overlay not yet rendering in headless
-    // mode — once fixed, tighten this to `diff > 1.0`.
     let diff = rustial_engine::compute_rmse(&initial, &updated);
-    if diff < 1.0 {
-        eprintln!(
-            "bevy_point_cloud_value_update: RMSE={diff:.4} (custom material overlay \
-             not yet visible in headless — expected once shader loading is resolved)"
-        );
-    }
+    assert!(
+        diff > 1.0,
+        "PointCloud value update did not materially change rendered pixels (RMSE={diff:.4})"
+    );
 }
 
 #[test]
