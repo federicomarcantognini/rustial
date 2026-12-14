@@ -259,9 +259,9 @@ function Invoke-Validation {
         # glam 0.32, Bevy glam 0.33). The gate covers every feature across three
         # renderer-disjoint invocations: renderer-independent core, the
         # Bevy + wgpu column, and the scena + wgpu column.
-        @("cargo", "build", "-p", "rustial-engine", "-p", "rustial-geo", "-p", "rustial-renderer-wgpu", "--all-features", "-j", "1"),
-        @("cargo", "test", "-p", "rustial-engine", "-p", "rustial-geo", "-p", "rustial-renderer-wgpu", "--all-features", "-j", "1", "--", "--test-threads=1"),
-        @("cargo", "clippy", "-p", "rustial-engine", "-p", "rustial-geo", "-p", "rustial-renderer-wgpu", "--all-features", "--all-targets", "--", "-D", "warnings"),
+        @("cargo", "build", "-p", "rustial-engine", "-p", "rustial-renderer-wgpu", "--all-features", "-j", "1"),
+        @("cargo", "test", "-p", "rustial-engine", "-p", "rustial-renderer-wgpu", "--all-features", "-j", "1", "--", "--test-threads=1"),
+        @("cargo", "clippy", "-p", "rustial-engine", "-p", "rustial-renderer-wgpu", "--all-features", "--all-targets", "--", "-D", "warnings"),
         @("cargo", "test", "-p", "rustial", "--no-default-features", "--features", "bevy-renderer,wgpu-renderer,geojson,geopackage,shapefile,style-json,disk-cache,terrain-rgb,gltf,obj", "-j", "1", "--", "--test-threads=1"),
         @("cargo", "clippy", "-p", "rustial", "--no-default-features", "--features", "bevy-renderer,wgpu-renderer,geojson,geopackage,shapefile,style-json,disk-cache,terrain-rgb,gltf,obj", "--all-targets", "--", "-D", "warnings"),
         @("cargo", "test", "-p", "rustial-examples", "--no-default-features", "--features", "bevy-examples,wgpu-examples", "-j", "1", "--", "--test-threads=1"),
@@ -271,10 +271,10 @@ function Invoke-Validation {
         @("cargo", "test", "-p", "rustial-examples", "--no-default-features", "--features", "scena-examples,wgpu-examples", "-j", "1", "--", "--test-threads=1"),
         @("cargo", "clippy", "-p", "rustial-examples", "--no-default-features", "--features", "scena-examples,wgpu-examples", "--all-targets", "--", "-D", "warnings"),
         @("cargo", "fmt", "--all", "--", "--check"),
-        @("cargo", "doc", "-p", "rustial-engine", "-p", "rustial-geo", "-p", "rustial-renderer-wgpu", "--no-deps", "--all-features"),
+        @("cargo", "doc", "-p", "rustial-engine", "-p", "rustial-renderer-wgpu", "--no-deps", "--all-features"),
         @("cargo", "doc", "-p", "rustial", "--no-default-features", "--features", "bevy-renderer,wgpu-renderer,geojson,geopackage,shapefile,style-json,disk-cache,terrain-rgb,gltf,obj", "--no-deps"),
         @("cargo", "doc", "-p", "rustial", "--no-default-features", "--features", "scena-renderer,wgpu-renderer,geojson,geopackage,shapefile,style-json,disk-cache,terrain-rgb,gltf,obj", "--no-deps"),
-        @("cargo", "+1.97.1", "check", "-p", "rustial-engine", "-p", "rustial-geo", "-p", "rustial-renderer-wgpu", "--all-features"),
+        @("cargo", "+1.97.1", "check", "-p", "rustial-engine", "-p", "rustial-renderer-wgpu", "--all-features"),
         @("cargo", "+1.97.1", "check", "-p", "rustial", "--no-default-features", "--features", "bevy-renderer,wgpu-renderer,geojson,geopackage,shapefile,style-json,disk-cache,terrain-rgb,gltf,obj"),
         @("cargo", "+1.97.1", "check", "-p", "rustial", "--no-default-features", "--features", "scena-renderer,wgpu-renderer,geojson,geopackage,shapefile,style-json,disk-cache,terrain-rgb,gltf,obj"),
         @("cargo", "audit"),

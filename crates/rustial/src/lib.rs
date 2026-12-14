@@ -14,7 +14,6 @@
 //! ```text
 //! rustial                          ← curated facade (you are here)
 //!   ├── rustial-engine             framework-agnostic map engine
-//!   ├── rustial-geo                planar geometry
 //!   ├── rustial-renderer-wgpu      pure wgpu renderer
 //!   ├── rustial-renderer-bevy      Bevy plugin renderer
 //!   └── rustial-renderer-scena     Scena renderer
@@ -72,9 +71,6 @@ mod terrain_sources;
 
 /// Full `rustial-engine` surface (advanced / escape hatch).
 pub use rustial_engine as engine;
-
-/// Pure-Rust planar geometry (`buffer`, boolean ops).
-pub use rustial_geo as geo;
 
 // ---------------------------------------------------------------------------
 // Facade-owned

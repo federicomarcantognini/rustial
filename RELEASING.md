@@ -30,13 +30,12 @@ with Bevy's SIMD reflect types once Cargo unifies features on a shared glam
 release. Today scena links glam 0.32 and Bevy 0.20 glam 0.33, so the conflict is
 dormant, but the gate stays independent of that coincidence: it covers every
 feature across three renderer-disjoint invocations — the renderer-independent
-core (engine + rustial-geo + wgpu), the Bevy + wgpu column, and the scena + wgpu
-column:
+core (engine + wgpu), the Bevy + wgpu column, and the scena + wgpu column:
 
 - `./scripts/release.ps1 -ContractOnly -Version <version>`
-- `cargo build -p rustial-engine -p rustial-geo -p rustial-renderer-wgpu --all-features -j 1`
-- `cargo test -p rustial-engine -p rustial-geo -p rustial-renderer-wgpu --all-features -j 1 -- --test-threads=1`
-- `cargo clippy -p rustial-engine -p rustial-geo -p rustial-renderer-wgpu --all-features --all-targets -- -D warnings`
+- `cargo build -p rustial-engine -p rustial-renderer-wgpu --all-features -j 1`
+- `cargo test -p rustial-engine -p rustial-renderer-wgpu --all-features -j 1 -- --test-threads=1`
+- `cargo clippy -p rustial-engine -p rustial-renderer-wgpu --all-features --all-targets -- -D warnings`
 - `cargo test -p rustial --no-default-features --features bevy-renderer,wgpu-renderer,geojson,geopackage,shapefile,style-json,disk-cache,terrain-rgb,gltf,obj -j 1 -- --test-threads=1`
 - `cargo test -p rustial-examples --no-default-features --features bevy-examples,wgpu-examples -j 1 -- --test-threads=1`
 - `cargo clippy -p rustial --no-default-features --features bevy-renderer,wgpu-renderer,geojson,geopackage,shapefile,style-json,disk-cache,terrain-rgb,gltf,obj --all-targets -- -D warnings`
@@ -46,10 +45,10 @@ column:
 - `cargo clippy -p rustial --no-default-features --features scena-renderer,wgpu-renderer,geojson,geopackage,shapefile,style-json,disk-cache,terrain-rgb,gltf,obj --all-targets -- -D warnings`
 - `cargo clippy -p rustial-examples --no-default-features --features scena-examples,wgpu-examples --all-targets -- -D warnings`
 - `cargo fmt --all -- --check`
-- `cargo doc -p rustial-engine -p rustial-geo -p rustial-renderer-wgpu --no-deps --all-features`
+- `cargo doc -p rustial-engine -p rustial-renderer-wgpu --no-deps --all-features`
 - `cargo doc -p rustial --no-default-features --features bevy-renderer,wgpu-renderer,geojson,geopackage,shapefile,style-json,disk-cache,terrain-rgb,gltf,obj --no-deps`
 - `cargo doc -p rustial --no-default-features --features scena-renderer,wgpu-renderer,geojson,geopackage,shapefile,style-json,disk-cache,terrain-rgb,gltf,obj --no-deps`
-- `cargo +1.97.1 check -p rustial-engine -p rustial-geo -p rustial-renderer-wgpu --all-features`
+- `cargo +1.97.1 check -p rustial-engine -p rustial-renderer-wgpu --all-features`
 - `cargo +1.97.1 check -p rustial --no-default-features --features bevy-renderer,wgpu-renderer,geojson,geopackage,shapefile,style-json,disk-cache,terrain-rgb,gltf,obj`
 - `cargo +1.97.1 check -p rustial --no-default-features --features scena-renderer,wgpu-renderer,geojson,geopackage,shapefile,style-json,disk-cache,terrain-rgb,gltf,obj`
 - `cargo audit`
@@ -120,6 +119,9 @@ The reproducible scripted path is:
 - create and push the release tag `v<version>`
 - run `pwsh ./scripts/release.ps1 -Stage Publish -Version v<version>`
 
+For a GitHub-only release, create the release from the merged, validated tag
+without running the crates.io publish stage.
+
 During publish, the script waits for each just-published crate version to appear
 on crates.io before continuing to the dependent crate.
 
@@ -128,7 +130,9 @@ on crates.io before continuing to the dependent crate.
 The repository includes `.github/workflows/release.yml`.
 
 - `workflow_dispatch` supports `validate`, `dry-run`, and `publish` stages.
-- pushing a tag matching `v*` runs the publish stage automatically.
+- pushing a tag matching `v*` runs the publish stage automatically only if the
+  repository Actions variable `PUBLISH_TO_CRATES_IO` is `true`. Publishing also
+  requires the `CARGO_REGISTRY_TOKEN` Actions secret.
 - the workflow installs the stable toolchain, adds `wasm32-unknown-unknown`,
   runs the same validation checklist, and then executes the scripted release
   sequence.
