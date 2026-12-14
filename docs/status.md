@@ -1,6 +1,6 @@
 # Rustial — Live Status
 
-_Last updated: 2026-12-13_
+_Last updated: 2026-12-14_
 
 This is the concise, current snapshot. [roadmap.md](./roadmap.md) is the
 canonical plan; [style-spec-compatibility.md](./style-spec-compatibility.md)
@@ -10,7 +10,7 @@ records style parsing and resolution coverage.
 
 | Area | State | Notes |
 |---|---|---|
-| Workspace | Rustial 0.3.0 | Rust 1.97.1, Bevy 0.20.1, WGPU 30.0.2. |
+| Workspace | Rustial 0.3.1 | Rust 1.97.1, Bevy 0.20.1, WGPU 30.0.2. |
 | Engine boundary | Stable | `rustial-engine` owns geospatial state and frame output; it has no Bevy/WGPU dependency. |
 | Renderers | Separate | Bevy and WGPU consume engine output; Scena is a separate optional backend. |
 | Engine source layout | Grouped | `camera/`, `formats/`, `geometry/`, `interaction/`, `tiles/`, and `contracts/` group related modules; `layers/`, `map_state/`, `math/`, `models/`, `style/`, `symbols/`, `terrain/`, and `visualization/` remain dedicated domains. |
@@ -19,9 +19,6 @@ records style parsing and resolution coverage.
 | Default raster source | Limited | Natural Earth is only source zoom 0–6; detailed maps need a host-configured provider. |
 | Vector ingestion | Implemented | EPSG/WKT/PROJ reprojection, byte/parts/ZIP imports, CRS and DBF encoding overrides, and WGS84 metadata extent estimates. |
 | Independent local metres | Implemented | WGS84 ECEF/ENU `LocalMetricFrame`; no map or renderer dependency. |
-
-`rustial-geo` remains a small, separate planar-geometry crate and is re-exported
-by the facade. It is not a duplicate of the engine's geographic feature model.
 
 ## Symbol icon integration
 

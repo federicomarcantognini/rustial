@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-14
+
 ### Added
 - General pure-Rust EPSG/WKT1/WKT2/PROJ dataset reprojection, including the
   requested European grids; reusable compiled forward/inverse `CrsTransform`.
@@ -73,6 +75,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `ATTRIBUTE_LINE_DATA` vertex attribute (normal, distance, cap/join flag).
 
 ### Removed
+- **BREAKING:** removed `rustial-geo` and the `rustial::geo` re-export.
+  Rustapp's local planar geometry helpers now live in `rustapp-geometry`;
+  other consumers can use `geo` directly. Rustial's geographic geometry
+  API (`rustial::geometry`) is unchanged.
 - **BREAKING:** the tile-pipeline debug regression harness: the engine
   `regression` module and its `TilePipeline{Regression,Certification}*`
   re-exports, `rustial_renderer_bevy::debug_regression` (and its
