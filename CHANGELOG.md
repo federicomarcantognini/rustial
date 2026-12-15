@@ -21,8 +21,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   over attributes named `id` or `feature_id`.
 - **BREAKING:** `RustialBevyConfig` is no longer `Clone`: the previous clone silently
   dropped its terrain configuration. Construct a config for each plugin instance.
-- **BREAKING:** `BoolExpression` includes a new indoor-level predicate; update
-  exhaustive matches on this enum.
+- **BREAKING:** obtain `LayerInfo` from `Dataset::layers()` instead of constructing
+  it with a struct literal. It now stores the imported WGS84 bounds internally.
+- **BREAKING:** update exhaustive matches on `BoolExpression` (indoor level),
+  `PainterPass` and `PainterSet` (custom scene), and `SymbolIconTextureError`
+  (SVG errors).
 
 ### Fixed
 - MVT vertices now inverse-project fractional Web Mercator tile coordinates,
