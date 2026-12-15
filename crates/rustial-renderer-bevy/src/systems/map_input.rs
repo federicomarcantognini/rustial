@@ -127,6 +127,31 @@ impl Default for MapInputEnabled {
     }
 }
 
+/// Optional cooperative-gesture restrictions for embedded maps.
+#[derive(Resource, Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct CooperativeGestures {
+    /// Require Ctrl to zoom with the mouse wheel.
+    pub ctrl_to_zoom: bool,
+    /// Require a two-finger touch gesture to pan/zoom the map.
+    pub two_finger_touch: bool,
+}
+
+/// Current cooperative-gesture prompt state for host interfaces.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CooperativePromptKind {
+    /// Ask the user to hold Ctrl while scrolling to zoom.
+    CtrlToZoom,
+    /// Ask the user to use two fingers for touch navigation.
+    TwoFingerTouch,
+}
+
+/// State consumed by the renderer's prompt overlay and host UI integrations.
+#[derive(Resource, Debug, Default)]
+pub struct CooperativeGestureStatus(pub Option<CooperativePromptKind>);
+
+#[derive(Component)]
+pub(crate) struct CooperativePromptText;
+
 // ---------------------------------------------------------------------------
 // PrevCursorPos -- local resource for tracking cursor delta
 // ---------------------------------------------------------------------------
@@ -138,7 +163,12 @@ impl Default for MapInputEnabled {
 /// subtracting the previous position.  Stored as an `Option` to handle
 /// the first frame (and re-entry after the cursor leaves the window).
 #[derive(Resource, Default)]
-pub(crate) struct PrevCursorPos(pub Option<Vec2>, pub std::collections::HashSet<u64>);
+pub(crate) struct PrevCursorPos(
+    pub Option<Vec2>,
+    pub std::collections::HashSet<u64>,
+    std::collections::HashMap<u64, Vec2>,
+    std::collections::HashSet<u64>,
+);
 
 // ---------------------------------------------------------------------------
 // sync_viewport
@@ -261,6 +291,8 @@ pub(crate) fn sync_viewport(
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn handle_default_input(
     enabled: Res<MapInputEnabled>,
+    cooperative: Option<Res<CooperativeGestures>>,
+    mut cooperative_status: Option<ResMut<CooperativeGestureStatus>>,
     mouse_buttons: Res<ButtonInput<MouseButton>>,
     keys: Res<ButtonInput<KeyCode>>,
     mut cursor_events: MessageReader<CursorMoved>,
@@ -280,11 +312,13 @@ pub(crate) fn handle_default_input(
             for _ in touch.read() {}
         }
         prev_cursor.0 = None;
-        for id in prev_cursor.1.drain() {
+        for id in prev_cursor.3.drain() {
             state
                 .0
                 .handle_input(InputEvent::touch(id, EngineTouchPhase::Cancelled, 0.0, 0.0));
         }
+        prev_cursor.1.clear();
+        prev_cursor.2.clear();
         return;
     }
 
@@ -366,10 +400,25 @@ pub(crate) fn handle_default_input(
 
     // -- Zoom (mouse wheel) -----------------------------------------------
     let zoom_cursor = pointer.filter(|position| state.1.rect.contains(*position));
+    let ctrl_to_zoom = cooperative
+        .as_ref()
+        .is_some_and(|policy| policy.ctrl_to_zoom);
+    let ctrl_pressed = keys.pressed(KeyCode::ControlLeft) || keys.pressed(KeyCode::ControlRight);
 
     for wheel in mouse_wheel.read() {
         if state.1.window.is_some_and(|window| wheel.window != window) || zoom_cursor.is_none() {
             continue;
+        }
+        if ctrl_to_zoom && !ctrl_pressed {
+            if let Some(status) = cooperative_status.as_deref_mut() {
+                status.0 = Some(CooperativePromptKind::CtrlToZoom);
+            }
+            continue;
+        }
+        if let Some(status) = cooperative_status.as_deref_mut() {
+            if status.0 == Some(CooperativePromptKind::CtrlToZoom) {
+                status.0 = None;
+            }
         }
         let y = wheel.y as f64;
         if y.abs() > f64::EPSILON {
@@ -396,9 +445,17 @@ pub(crate) fn handle_default_input(
             }
         }
     }
+    if let Some(status) = cooperative_status.as_deref_mut() {
+        if status.0 == Some(CooperativePromptKind::CtrlToZoom) && (!ctrl_to_zoom || ctrl_pressed) {
+            status.0 = None;
+        }
+    }
 
     // -- Touch input → engine gesture recognizer --------------------------
     if let Some(mut touch_reader) = touch_events {
+        let two_finger_required = cooperative
+            .as_ref()
+            .is_some_and(|policy| policy.two_finger_touch);
         for touch in touch_reader.read() {
             if state.1.window.is_some_and(|window| touch.window != window) {
                 continue;
@@ -408,8 +465,60 @@ pub(crate) fn handle_default_input(
                     continue;
                 }
                 prev_cursor.1.insert(touch.id);
+                prev_cursor.2.insert(touch.id, touch.position);
+                if two_finger_required {
+                    if prev_cursor.1.len() < 2 {
+                        if let Some(status) = cooperative_status.as_deref_mut() {
+                            status.0 = Some(CooperativePromptKind::TwoFingerTouch);
+                        }
+                        continue;
+                    }
+                    if let Some(status) = cooperative_status.as_deref_mut() {
+                        if status.0 == Some(CooperativePromptKind::TwoFingerTouch) {
+                            status.0 = None;
+                        }
+                    }
+                    if prev_cursor.3.is_empty() {
+                        let active_touches: Vec<_> = prev_cursor
+                            .2
+                            .iter()
+                            .map(|(&id, &position)| (id, position))
+                            .collect();
+                        for (id, position) in active_touches {
+                            state.0.handle_input(InputEvent::touch(
+                                id,
+                                EngineTouchPhase::Started,
+                                (position.x - viewport_offset.x) as f64,
+                                (position.y - viewport_offset.y) as f64,
+                            ));
+                            prev_cursor.3.insert(id);
+                        }
+                    } else if prev_cursor.3.insert(touch.id) {
+                        state.0.handle_input(InputEvent::touch(
+                            touch.id,
+                            EngineTouchPhase::Started,
+                            (touch.position.x - viewport_offset.x) as f64,
+                            (touch.position.y - viewport_offset.y) as f64,
+                        ));
+                    }
+                    continue;
+                }
             } else if !prev_cursor.1.contains(&touch.id) {
                 continue;
+            }
+            if two_finger_required {
+                prev_cursor.2.insert(touch.id, touch.position);
+                if !prev_cursor.3.contains(&touch.id) {
+                    if matches!(
+                        touch.phase,
+                        bevy::input::touch::TouchPhase::Ended
+                            | bevy::input::touch::TouchPhase::Canceled
+                    ) {
+                        prev_cursor.1.remove(&touch.id);
+                        prev_cursor.2.remove(&touch.id);
+                    }
+                    continue;
+                }
             }
             let phase = match touch.phase {
                 bevy::input::touch::TouchPhase::Started => EngineTouchPhase::Started,
@@ -428,7 +537,31 @@ pub(crate) fn handle_default_input(
                 bevy::input::touch::TouchPhase::Ended | bevy::input::touch::TouchPhase::Canceled
             ) {
                 prev_cursor.1.remove(&touch.id);
+                prev_cursor.2.remove(&touch.id);
+                prev_cursor.3.remove(&touch.id);
+                if two_finger_required && prev_cursor.1.len() < 2 {
+                    let cancelled_touches = std::mem::take(&mut prev_cursor.3);
+                    for id in cancelled_touches {
+                        let position = prev_cursor.2.get(&id).copied().unwrap_or(touch.position);
+                        state.0.handle_input(InputEvent::touch(
+                            id,
+                            EngineTouchPhase::Cancelled,
+                            (position.x - viewport_offset.x) as f64,
+                            (position.y - viewport_offset.y) as f64,
+                        ));
+                    }
+                }
             }
+        }
+    }
+
+    if let Some(status) = cooperative_status.as_deref_mut() {
+        if !cooperative
+            .as_ref()
+            .is_some_and(|policy| policy.two_finger_touch)
+            && status.0 == Some(CooperativePromptKind::TwoFingerTouch)
+        {
+            status.0 = None;
         }
     }
 
@@ -439,6 +572,48 @@ pub(crate) fn handle_default_input(
             CameraMode::Orthographic => CameraMode::Perspective,
         };
         state.0.set_camera_mode(new_mode);
+    }
+}
+
+/// Keeps the built-in cooperative-gesture hint in sync with the input policy.
+pub(crate) fn sync_cooperative_prompt(
+    mut commands: Commands,
+    status: Option<Res<CooperativeGestureStatus>>,
+    mut existing: Query<(Entity, &mut Text), With<CooperativePromptText>>,
+    cameras: Query<Entity, With<MapCamera>>,
+) {
+    let prompt = status.and_then(|status| status.0).map(|kind| match kind {
+        CooperativePromptKind::CtrlToZoom => "Hold Ctrl while scrolling to zoom",
+        CooperativePromptKind::TwoFingerTouch => "Use two fingers to move the map",
+    });
+    let Ok((entity, mut text)) = existing.single_mut() else {
+        if let (Some(prompt), Ok(camera)) = (prompt, cameras.single()) {
+            commands.spawn((
+                CooperativePromptText,
+                UiTargetCamera(camera),
+                Text::new(prompt),
+                TextFont {
+                    font_size: 14.0.into(),
+                    ..default()
+                },
+                TextColor(Color::WHITE),
+                BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.75)),
+                Node {
+                    position_type: PositionType::Absolute,
+                    left: px(12.0),
+                    bottom: px(12.0),
+                    padding: UiRect::axes(px(10.0), px(6.0)),
+                    ..default()
+                },
+                GlobalZIndex(101),
+            ));
+        }
+        return;
+    };
+    if let Some(prompt) = prompt {
+        text.0 = prompt.to_owned();
+    } else {
+        commands.entity(entity).despawn();
     }
 }
 

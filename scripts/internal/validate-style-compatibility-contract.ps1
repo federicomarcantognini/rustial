@@ -79,7 +79,7 @@ $ciWorkflow = Read-TextFile -Path (Join-Path $workspaceRoot ".github/workflows/c
 foreach ($required in @(
     "Validate Style Compatibility Contract",
     "scripts/internal/validate-style-compatibility-contract.ps1",
-    "cargo test -p rustial-engine -p rustial-geo -p rustial-renderer-wgpu --all-features"
+    "cargo test -p rustial-engine -p rustial-renderer-wgpu --all-features"
 )) {
     Assert-Contains -Name ".github/workflows/ci.yml" -Content $ciWorkflow -Needle $required
 }

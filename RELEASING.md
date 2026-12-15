@@ -30,13 +30,12 @@ with Bevy's SIMD reflect types once Cargo unifies features on a shared glam
 release. Today scena links glam 0.32 and Bevy 0.20 glam 0.33, so the conflict is
 dormant, but the gate stays independent of that coincidence: it covers every
 feature across three renderer-disjoint invocations — the renderer-independent
-core (engine + rustial-geo + wgpu), the Bevy + wgpu column, and the scena + wgpu
-column:
+core (engine + wgpu), the Bevy + wgpu column, and the scena + wgpu column:
 
 - `./scripts/release.ps1 -ContractOnly -Version <version>`
-- `cargo build -p rustial-engine -p rustial-geo -p rustial-renderer-wgpu --all-features -j 1`
-- `cargo test -p rustial-engine -p rustial-geo -p rustial-renderer-wgpu --all-features -j 1 -- --test-threads=1`
-- `cargo clippy -p rustial-engine -p rustial-geo -p rustial-renderer-wgpu --all-features --all-targets -- -D warnings`
+- `cargo build -p rustial-engine -p rustial-renderer-wgpu --all-features -j 1`
+- `cargo test -p rustial-engine -p rustial-renderer-wgpu --all-features -j 1 -- --test-threads=1`
+- `cargo clippy -p rustial-engine -p rustial-renderer-wgpu --all-features --all-targets -- -D warnings`
 - `cargo test -p rustial --no-default-features --features bevy-renderer,wgpu-renderer,geojson,geopackage,shapefile,style-json,disk-cache,terrain-rgb,gltf,obj -j 1 -- --test-threads=1`
 - `cargo test -p rustial-examples --no-default-features --features bevy-examples,wgpu-examples -j 1 -- --test-threads=1`
 - `cargo clippy -p rustial --no-default-features --features bevy-renderer,wgpu-renderer,geojson,geopackage,shapefile,style-json,disk-cache,terrain-rgb,gltf,obj --all-targets -- -D warnings`
@@ -46,10 +45,10 @@ column:
 - `cargo clippy -p rustial --no-default-features --features scena-renderer,wgpu-renderer,geojson,geopackage,shapefile,style-json,disk-cache,terrain-rgb,gltf,obj --all-targets -- -D warnings`
 - `cargo clippy -p rustial-examples --no-default-features --features scena-examples,wgpu-examples --all-targets -- -D warnings`
 - `cargo fmt --all -- --check`
-- `cargo doc -p rustial-engine -p rustial-geo -p rustial-renderer-wgpu --no-deps --all-features`
+- `cargo doc -p rustial-engine -p rustial-renderer-wgpu --no-deps --all-features`
 - `cargo doc -p rustial --no-default-features --features bevy-renderer,wgpu-renderer,geojson,geopackage,shapefile,style-json,disk-cache,terrain-rgb,gltf,obj --no-deps`
 - `cargo doc -p rustial --no-default-features --features scena-renderer,wgpu-renderer,geojson,geopackage,shapefile,style-json,disk-cache,terrain-rgb,gltf,obj --no-deps`
-- `cargo +1.97.1 check -p rustial-engine -p rustial-geo -p rustial-renderer-wgpu --all-features`
+- `cargo +1.97.1 check -p rustial-engine -p rustial-renderer-wgpu --all-features`
 - `cargo +1.97.1 check -p rustial --no-default-features --features bevy-renderer,wgpu-renderer,geojson,geopackage,shapefile,style-json,disk-cache,terrain-rgb,gltf,obj`
 - `cargo +1.97.1 check -p rustial --no-default-features --features scena-renderer,wgpu-renderer,geojson,geopackage,shapefile,style-json,disk-cache,terrain-rgb,gltf,obj`
 - `cargo audit`

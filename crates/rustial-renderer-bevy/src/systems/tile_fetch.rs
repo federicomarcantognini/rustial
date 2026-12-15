@@ -465,7 +465,7 @@ pub(crate) fn init_http_client(mut commands: Commands) {
         .filter(|&n| n >= 1)
         .unwrap_or_else(|| cpu.clamp(2, 4));
 
-    let rt = tokio::runtime::Builder::new_multi_thread()
+    let rt = match tokio::runtime::Builder::new_multi_thread()
         .worker_threads(workers)
         .thread_name("rustial-tile-io")
         // Cap the `spawn_blocking` thread pool used for image decode +
@@ -487,9 +487,17 @@ pub(crate) fn init_http_client(mut commands: Commands) {
         )
         .enable_all()
         .build()
-        .expect("failed to build tokio runtime for tile fetching");
+    {
+        Ok(runtime) => runtime,
+        Err(error) => {
+            log::error!(
+                "Rustial HTTP tile source disabled: failed to build Tokio runtime: {error}"
+            );
+            return;
+        }
+    };
 
-    let client = rt.block_on(async {
+    let client_result = rt.block_on(async {
         reqwest::Client::builder()
             // Keep more idle connections warm per host so bursty tile
             // selection (post fly_to) does not pay TCP+TLS handshake on
@@ -506,8 +514,14 @@ pub(crate) fn init_http_client(mut commands: Commands) {
             // silently dropped by NATs/routers between viewport changes.
             .tcp_keepalive(std::time::Duration::from_secs(60))
             .build()
-            .expect("failed to build HTTP client")
     });
+    let client = match client_result {
+        Ok(client) => client,
+        Err(error) => {
+            log::error!("Rustial HTTP tile source disabled: failed to build HTTP client: {error}");
+            return;
+        }
+    };
 
     commands.insert_resource(TileHttpTransport {
         client: Arc::new(client),

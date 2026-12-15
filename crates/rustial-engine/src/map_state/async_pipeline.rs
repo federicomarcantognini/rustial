@@ -152,10 +152,10 @@ impl MapState {
                                 .iter()
                                 .map(|tile| tile.target),
                         );
-                        self.visible_tiles = Arc::new(tile_layer.visible_tiles().tiles.clone());
                     }
                 }
             }
+            self.prepare_raster_tiles();
 
             self.request_coordinator.report(
                 SourcePriority::Raster,

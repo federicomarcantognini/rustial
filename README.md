@@ -120,7 +120,7 @@ local-scale maps and set an application-specific HTTP user agent; see
 
 ```bash
 cargo build -p rustial             # WGPU facade
-cargo test -p rustial-engine -p rustial-geo -p rustial-renderer-wgpu --all-features -j 1
+cargo test -p rustial-engine -p rustial-renderer-wgpu --all-features -j 1
 cargo test -p rustial --no-default-features --features bevy-renderer,wgpu-renderer -j 1
 cargo test -p rustial --no-default-features --features scena-renderer,wgpu-renderer -j 1
 cargo fmt --all -- --check

@@ -416,6 +416,16 @@ pub enum BoolExpression {
     ///
     /// Evaluates to `false` when the context has no geometry.
     Within(Geometry),
+    /// Match an indoor-level property against an active level.
+    ///
+    /// String values may contain semicolon- or comma-separated integer
+    /// levels, while numeric values match the requested level exactly.
+    LevelMatches {
+        /// Feature property containing one or more level values.
+        property: String,
+        /// Active building level.
+        level: i32,
+    },
 }
 
 // ---------------------------------------------------------------------------
@@ -568,6 +578,16 @@ impl BoolExpression {
             BoolExpression::Lt(a, b) => a.eval(ctx) < b.eval(ctx),
             BoolExpression::Lte(a, b) => a.eval(ctx) <= b.eval(ctx),
             BoolExpression::StrEq(a, b) => a.eval(ctx) == b.eval(ctx),
+            BoolExpression::LevelMatches { property, level } => {
+                ctx.get_property(property).is_some_and(|value| {
+                    value
+                        .as_f64()
+                        .is_some_and(|number| number.fract() == 0.0 && number == f64::from(*level))
+                        || value
+                            .as_str()
+                            .is_some_and(|text| crate::indoor::level_tag_matches(text, *level))
+                })
+            }
             BoolExpression::Within(ref_geometry) => ctx
                 .geometry
                 .map(|g| {
@@ -873,7 +893,8 @@ impl BoolExpression {
             BoolExpression::GetProperty { .. }
             | BoolExpression::GetState { .. }
             | BoolExpression::Has(_)
-            | BoolExpression::Within(_) => true,
+            | BoolExpression::Within(_)
+            | BoolExpression::LevelMatches { .. } => true,
             BoolExpression::Not(a) => a.is_data_driven(),
             BoolExpression::All(exprs) | BoolExpression::Any(exprs) => {
                 exprs.iter().any(|e| e.is_data_driven())

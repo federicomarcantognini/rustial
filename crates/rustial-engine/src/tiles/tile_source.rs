@@ -114,18 +114,26 @@ pub struct DecodedImage {
     /// downsample -- on the critical frame path. `None` when the chain was
     /// not precomputed; consumers fall back to building it on demand.
     pub mip_chain: Option<Arc<RasterMipChain>>,
+    opaque: bool,
 }
 
 impl DecodedImage {
     /// Construct a decoded image with no precomputed mip chain.
     #[inline]
     pub fn new(width: u32, height: u32, data: Arc<Vec<u8>>) -> Self {
+        let opaque = data.iter().skip(3).step_by(4).all(|alpha| *alpha == 255);
         Self {
             width,
             height,
             data,
             mip_chain: None,
+            opaque,
         }
+    }
+
+    /// True if every pixel has full alpha.
+    pub fn is_opaque(&self) -> bool {
+        self.opaque
     }
 
     /// Attach a precomputed mip chain, returning the updated image.
@@ -331,12 +339,12 @@ static LINEAR_TO_SRGB_LUT: LazyLock<[u8; 4096]> = LazyLock::new(|| {
 });
 
 #[inline]
-fn srgb8_to_linear(v: u8) -> f32 {
+pub(crate) fn srgb8_to_linear(v: u8) -> f32 {
     SRGB_TO_LINEAR_LUT[v as usize]
 }
 
 #[inline]
-fn linear_to_srgb8(v: f32) -> u8 {
+pub(crate) fn linear_to_srgb8(v: f32) -> u8 {
     let idx = ((v * 4095.0) + 0.5) as usize;
     LINEAR_TO_SRGB_LUT[if idx > 4095 { 4095 } else { idx }]
 }

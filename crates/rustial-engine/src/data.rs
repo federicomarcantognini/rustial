@@ -250,6 +250,11 @@ fn open_geojson_bytes(
         }
     })?;
     let layer_name = file_stem_layer_name(path);
+    let source_bounds: Vec<_> = parsed
+        .feature_source_bounds
+        .into_iter()
+        .map(|bounds| bounds.map(SourceBounds::from))
+        .collect();
     let layer = LayerInfo {
         name: layer_name.clone(),
         identifier: layer_name,
@@ -260,14 +265,21 @@ fn open_geojson_bytes(
         has_z: false,
         has_m: false,
         feature_count: parsed.features.len(),
-        source_bounds: parsed.source_bounds.map(SourceBounds::from),
+        source_bounds: source_bounds.iter().flatten().copied().reduce(|a, b| {
+            SourceBounds::new(
+                a.min_x.min(b.min_x),
+                a.min_y.min(b.min_y),
+                a.max_x.max(b.max_x),
+                a.max_y.max(b.max_y),
+            )
+        }),
+        imported_wgs84_bounds: collection_bounds(&parsed.features),
         fields: infer_property_fields(&parsed.features),
     };
     Ok(memory_dataset(
         path,
         DatasetFormat::GeoJson,
-        layer,
-        parsed.features,
+        MemoryDataset::new(layer, parsed.features, source_bounds),
     ))
 }
 
@@ -458,10 +470,24 @@ enum DatasetInner {
 struct MemoryDataset {
     layer: LayerInfo,
     features: FeatureCollection,
+    source_bounds: Vec<Option<SourceBounds>>,
 }
 
 #[cfg(any(feature = "geojson", feature = "shapefile"))]
 impl MemoryDataset {
+    fn new(
+        layer: LayerInfo,
+        features: FeatureCollection,
+        source_bounds: Vec<Option<SourceBounds>>,
+    ) -> Self {
+        debug_assert_eq!(features.len(), source_bounds.len());
+        Self {
+            layer,
+            features,
+            source_bounds,
+        }
+    }
+
     fn read_layer_with_options(
         &self,
         name: &str,
@@ -471,25 +497,25 @@ impl MemoryDataset {
             return Err(DataError::LayerNotFound(name.to_owned()));
         }
 
-        let filter_bounds = options
-            .source_bounds
-            .map(|bounds| source_bounds_to_wgs84_filter(bounds, &self.layer.crs))
-            .transpose()?;
         let mut skipped = 0_usize;
         let mut output = Vec::new();
 
-        for feature in &self.features.features {
-            if let Some(bounds) = filter_bounds.as_ref() {
-                if !feature_intersects_bounds(feature, bounds) {
+        for (feature, source_bounds) in self.features.iter().zip(&self.source_bounds) {
+            if output.len() == options.limit.unwrap_or(usize::MAX) {
+                break;
+            }
+            if let Some(bounds) = options.wgs84_bounds {
+                if !geometry_bbox(&feature.geometry).is_some_and(|bbox| bbox.intersects(&bounds)) {
+                    continue;
+                }
+            } else if let Some(bounds) = options.source_bounds {
+                if !source_bounds.is_some_and(|other| other.intersects(bounds)) {
                     continue;
                 }
             }
             if skipped < options.offset {
                 skipped += 1;
                 continue;
-            }
-            if output.len() == options.limit.unwrap_or(usize::MAX) {
-                break;
             }
             output.push(project_memory_feature(
                 feature,
@@ -502,17 +528,12 @@ impl MemoryDataset {
 }
 
 #[cfg(any(feature = "geojson", feature = "shapefile"))]
-fn memory_dataset(
-    path: &Path,
-    format: DatasetFormat,
-    layer: LayerInfo,
-    features: FeatureCollection,
-) -> Dataset {
+fn memory_dataset(path: &Path, format: DatasetFormat, dataset: MemoryDataset) -> Dataset {
     Dataset {
         path: path.to_path_buf(),
         format,
-        layers: vec![layer.clone()],
-        inner: DatasetInner::Memory(vec![MemoryDataset { layer, features }]),
+        layers: vec![dataset.layer.clone()],
+        inner: DatasetInner::Memory(vec![dataset]),
     }
 }
 
@@ -540,11 +561,21 @@ fn project_memory_feature(feature: &Feature, property_fields: Option<&[String]>)
 }
 
 #[cfg(any(feature = "geojson", feature = "shapefile"))]
-fn feature_intersects_bounds(feature: &Feature, bounds: &GeoBounds) -> bool {
-    geometry_bbox(&feature.geometry).is_some_and(|bbox| bbox.intersects(bounds))
+fn collection_bounds(features: &FeatureCollection) -> Option<GeoBounds> {
+    features
+        .iter()
+        .filter_map(|feature| geometry_bbox(&feature.geometry))
+        .reduce(|a, b| {
+            GeoBounds::from_coords(
+                a.west().min(b.west()),
+                a.south().min(b.south()),
+                a.east().max(b.east()),
+                a.north().max(b.north()),
+            )
+        })
 }
 
-fn source_bounds_to_wgs84_filter(
+fn source_bounds_to_wgs84_bounds(
     bounds: SourceBounds,
     crs: &CrsInfo,
 ) -> Result<GeoBounds, DataError> {
@@ -830,6 +861,14 @@ pub struct SourceBounds {
 }
 
 impl SourceBounds {
+    #[cfg(any(feature = "geojson", feature = "shapefile"))]
+    fn intersects(self, other: Self) -> bool {
+        self.min_x <= other.max_x
+            && self.max_x >= other.min_x
+            && self.min_y <= other.max_y
+            && self.max_y >= other.min_y
+    }
+
     /// Create source coordinate-space bounds from min/max edges.
     pub fn new(min_x: f64, min_y: f64, max_x: f64, max_y: f64) -> Self {
         Self {
@@ -966,9 +1005,10 @@ impl ReadOptions {
     }
 
     fn resolve_for_layer(mut self, layer: &LayerInfo) -> Result<Self, DataError> {
-        if let Some(bounds) = self.wgs84_bounds {
-            self.source_bounds = Some(source_bounds_from_wgs84(bounds, &layer.crs)?);
-            self.wgs84_bounds = None;
+        if layer.format == DatasetFormat::GeoPackage {
+            if let Some(bounds) = self.wgs84_bounds.take() {
+                self.source_bounds = Some(source_bounds_from_wgs84(bounds, &layer.crs)?);
+            }
         }
         validate_property_fields(&self, layer)?;
         Ok(self)
@@ -1221,20 +1261,23 @@ pub struct LayerInfo {
     pub feature_count: usize,
     /// Optional source coordinate-space bounds.
     pub source_bounds: Option<SourceBounds>,
+    imported_wgs84_bounds: Option<GeoBounds>,
     /// Attribute fields exposed by features from this layer.
     pub fields: Vec<PropertyField>,
 }
 
 impl LayerInfo {
-    /// Transform the metadata extent to WGS84 without reading features.
+    /// Return the WGS84 extent without rereading features.
     ///
-    /// Samples 32 segments along each source-box edge to account for curved
-    /// projection boundaries. The result is a geographic envelope estimate,
-    /// not an exact transformed polygon. Missing source metadata returns None;
-    /// invalid bounds or unsupported CRS returns an error.
+    /// GeoJSON and Shapefile use the imported WGS84 geometries. GeoPackage
+    /// estimates the envelope from samples along the source metadata box;
+    /// do not use that estimate to exclude a layer.
     pub fn wgs84_bounds(&self) -> Result<Option<GeoBounds>, DataError> {
+        if self.format != DatasetFormat::GeoPackage {
+            return Ok(self.imported_wgs84_bounds);
+        }
         self.source_bounds
-            .map(|bounds| source_bounds_to_wgs84_filter(bounds, &self.crs))
+            .map(|bounds| source_bounds_to_wgs84_bounds(bounds, &self.crs))
             .transpose()
     }
 }
@@ -1253,6 +1296,7 @@ impl From<&GeoPackageLayerInfo> for LayerInfo {
             has_m: layer.has_m,
             feature_count: layer.feature_count,
             source_bounds: layer.source_bounds,
+            imported_wgs84_bounds: None,
             fields: layer.fields.clone(),
         }
     }
@@ -1840,6 +1884,17 @@ mod shapefile_dataset_tests {
             panic!("point expected")
         };
         assert!((point.coord.lat - 46.5).abs() < 1e-8);
+        let exact_source = SourceBounds::new(700_000.0, 6_600_000.0, 700_000.0, 6_600_000.0);
+        assert_eq!(
+            dataset
+                .read_layer_with_options(
+                    "lambert",
+                    ReadOptions::default().with_source_bounds(exact_source)
+                )
+                .unwrap()
+                .len(),
+            1
+        );
         remove_shapefile(&path);
     }
 
@@ -1935,6 +1990,59 @@ mod shapefile_dataset_tests {
         assert!(open_dataset_from_bytes_with_options("upload.zip", bytes, options).is_err());
         assert!(open_dataset_from_bytes("invalid.zip", vec![0; 10]).is_err());
         remove_shapefile(&path);
+    }
+}
+
+#[cfg(test)]
+#[cfg(feature = "geojson")]
+mod memory_filter_tests {
+    use super::*;
+
+    #[test]
+    fn projected_source_filter_keeps_features_inside_the_source_window() {
+        let geojson = br#"{
+            "type":"FeatureCollection",
+            "crs":{"type":"name","properties":{"name":"EPSG:3413"}},
+            "features":[
+                {"type":"Feature","properties":{},"geometry":{"type":"Point","coordinates":[1000,0]}},
+                {"type":"Feature","properties":{},"geometry":{"type":"MultiPoint",
+                    "coordinates":[[-150000,-150000],[150000,150000]]}}
+            ]
+        }"#;
+        let dataset = open_dataset_from_bytes("polar.geojson", geojson.as_slice()).unwrap();
+        let layer = &dataset.layers()[0].name;
+        let source_window = SourceBounds::new(-100_000.0, -100_000.0, 100_000.0, 100_000.0);
+
+        assert_eq!(dataset.read_layer(layer).unwrap().len(), 2);
+        assert_eq!(
+            dataset
+                .read_layer_with_options(
+                    layer,
+                    ReadOptions::default().with_source_bounds(source_window)
+                )
+                .unwrap()
+                .len(),
+            2
+        );
+        let boundary = SourceBounds::new(1000.0, 0.0, 1000.0, 0.0);
+        assert!(matches!(
+            &dataset
+                .read_layer_with_options(layer, ReadOptions::default().with_source_bounds(boundary))
+                .unwrap()
+                .features[0]
+                .geometry,
+            Geometry::Point(_)
+        ));
+        let extent = dataset.layers()[0].wgs84_bounds().unwrap().unwrap();
+        assert!(extent.north() > 89.99);
+        let wgs84 = GeoBounds::from_coords(-180.0, 89.98, 180.0, 90.0);
+        assert_eq!(
+            dataset
+                .read_layer_with_options(layer, ReadOptions::default().with_wgs84_bounds(wgs84))
+                .unwrap()
+                .len(),
+            1
+        );
     }
 }
 

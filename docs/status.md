@@ -20,9 +20,6 @@ records style parsing and resolution coverage.
 | Vector ingestion | Implemented | EPSG/WKT/PROJ reprojection, byte/parts/ZIP imports, CRS and DBF encoding overrides, and WGS84 metadata extent estimates. |
 | Independent local metres | Implemented | WGS84 ECEF/ENU `LocalMetricFrame`; no map or renderer dependency. |
 
-`rustial-geo` remains a small, separate planar-geometry crate and is re-exported
-by the facade. It is not a duplicate of the engine's geographic feature model.
-
 ## Symbol icon integration
 
 The engine parses icon style fields, places symbols, and tracks sprite metadata.

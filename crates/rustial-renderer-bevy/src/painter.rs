@@ -91,6 +91,8 @@ pub enum PainterPass {
     DrapeLayers,
     /// Main opaque scene phase: tiles / terrain / vectors / models.
     OpaqueScene,
+    /// Host-defined map geometry and custom Bevy materials.
+    CustomScene,
     /// Hillshade overlay phase rendered on top of the opaque scene.
     HillshadeOverlay,
     /// Precipitation particles (rain / snow) overlaid on the scene.
@@ -167,6 +169,8 @@ pub enum PainterSet {
     DrapeLayers,
     /// Base opaque scene sync / upload stage.
     OpaqueScene,
+    /// Host-owned mesh and material updates, ordered before overlays.
+    CustomScene,
     /// Hillshade overlay sync / upload stage.
     HillshadeOverlay,
     /// Precipitation sync / upload stage.

@@ -28,40 +28,29 @@ fn headless_render_draws_visible_tile() {
     state.set_camera_pitch(55_f64.to_radians());
     state.update_camera(1.0 / 60.0);
 
-    let mut pixels = vec![0u8; 256 * 256 * 4];
-    for (i, pixel) in pixels.chunks_exact_mut(4).enumerate() {
-        let x = (i % 256) as u8;
-        let y = (i / 256) as u8;
-        pixel[0] = 200;
-        pixel[1] = 40;
-        pixel[2] = 40;
-        pixel[3] = 255;
-        let _ = (x, y);
-    }
-
-    state.set_visible_tiles(vec![VisibleTile {
+    let visible_tile = |rgba: [u8; 4]| VisibleTile {
         target: tile,
         actual: tile,
         data: Some(TileData::Raster(DecodedImage::new(
-            256,
-            256,
-            Arc::new(pixels),
+            1,
+            1,
+            Arc::new(rgba.to_vec()),
         ))),
         fade_opacity: 1.0,
-    }]);
+    };
 
     let mut renderer = ScenaMapRenderer::headless(width, height).expect("headless scena");
-    renderer.render(&state).expect("render");
-
-    let frame = renderer.frame_rgba8();
-    assert_eq!(frame.len(), (width * height * 4) as usize);
-
-    let mut max_channel = 0u8;
-    for chunk in frame.chunks_exact(4) {
-        max_channel = max_channel.max(chunk[0]).max(chunk[1]).max(chunk[2]);
-    }
+    state.set_visible_tiles(vec![visible_tile([200, 40, 40, 255])]);
+    renderer.render(&state).expect("render original imagery");
+    let before = renderer.frame_rgba8().to_vec();
+    assert_eq!(before.len(), (width * height * 4) as usize);
+    state.set_visible_tiles(vec![visible_tile([40, 40, 200, 255])]);
+    renderer.render(&state).expect("render replacement imagery");
     assert!(
-        max_channel > 8,
-        "expected non-black headless output, max_channel={max_channel}"
+        before
+            .chunks_exact(4)
+            .zip(renderer.frame_rgba8().chunks_exact(4))
+            .any(|(a, b)| a[0] > a[2].saturating_add(30) && b[2] > b[0].saturating_add(30)),
+        "expected a red pixel to become blue without moving the map"
     );
 }

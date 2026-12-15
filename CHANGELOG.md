@@ -41,12 +41,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   shader source.
 
 ### Changed
+- Moved the app-specific planar geometry helpers out of Rustial; they now live
+  in rustapp's `rustapp-geometry` crate rather than being exposed by the map
+  library facade.
 - Reorganized Rustial engine sources into camera, formats, geometry,
   interaction, tiles, and contracts directories without changing module paths.
 - Updated the live status and roadmap to distinguish renderer parity from
   style parsing support.
 
 ### Fixed
+- MVT vertices now inverse-project fractional Web Mercator tile coordinates,
+  fixing latitude drift away from tile edges.
+- GeoJSON and Shapefile bounds filters retain the original coordinate space,
+  including projections whose geographic extrema occur inside the query.
+- Stacked raster sources composite in layer order using pixel alpha and layer
+  opacity. Renderers refresh imagery when pixels change at the same XYZ tile.
 - GeoJSON coordinates are checked in all builds instead of relying on debug
   assertions. Document-level legacy CRS declarations are reprojected.
 - GeoPackage import works on `wasm32-unknown-unknown` and is tested inside a

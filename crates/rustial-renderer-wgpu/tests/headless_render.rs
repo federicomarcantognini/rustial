@@ -119,6 +119,55 @@ fn create_device() -> Option<(wgpu::Device, wgpu::Queue, wgpu::TextureFormat)> {
 }
 
 #[test]
+fn replaces_and_blends_raster_pixels_at_the_same_xyz() {
+    let Some((device, queue, format)) = create_device() else {
+        eprintln!("Skipping raster replacement test: no suitable adapter/device available");
+        return;
+    };
+    let mut state = MapState::new();
+    state.set_viewport(WIDTH, HEIGHT);
+    state.set_camera_target(rustial_math::GeoCoord::from_lat_lon(0.0, 0.0));
+    state.set_camera_distance(1_000_000.0);
+    state.set_camera_pitch(0.0);
+    state.update_camera(1.0 / 60.0);
+
+    let id = TileId::new(0, 0, 0);
+    let mut renderer = WgpuMapRenderer::new(&device, &queue, format, WIDTH, HEIGHT);
+    let mut render = |size, rgba: [u8; 4]| {
+        state.set_visible_tiles(vec![VisibleTile {
+            target: id,
+            actual: id,
+            data: Some(TileData::Raster(DecodedImage::new(
+                size,
+                size,
+                Arc::new(rgba.repeat((size * size) as usize)),
+            ))),
+            fade_opacity: 1.0,
+        }]);
+        let pixels = renderer
+            .render_to_buffer(
+                &state,
+                &device,
+                &queue,
+                state.visible_tiles(),
+                state.vector_meshes(),
+            )
+            .expect("read raster render");
+        let i = ((HEIGHT / 2 * WIDTH + WIDTH / 2) * 4) as usize;
+        <[u8; 4]>::try_from(&pixels[i..i + 4]).unwrap()
+    };
+    let red = render(256, [255, 0, 0, 255]);
+    let blue = render(1, [0, 0, 255, 255]);
+    let translucent_blue = render(1, [0, 0, 255, 128]);
+    assert!(red[0] > red[2].saturating_add(100), "{red:?}");
+    assert!(blue[2] > blue[0].saturating_add(100), "{blue:?}");
+    assert!(
+        translucent_blue[0] > blue[0].saturating_add(30),
+        "expected the background through the blue tile: {blue:?} -> {translucent_blue:?}"
+    );
+}
+
+#[test]
 fn prepared_model_draws_render_with_shared_asset_resource_caches() {
     let Some((device, queue, format)) = create_device() else {
         eprintln!("Skipping prepared model headless test: no suitable adapter/device available");

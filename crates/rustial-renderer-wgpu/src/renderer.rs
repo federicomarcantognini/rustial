@@ -2546,13 +2546,13 @@ impl WgpuMapRenderer {
 
     /// Enqueue a decoded tile image for deferred GPU upload.
     ///
-    /// If the tile is already present this is a no-op.  Otherwise the slot
-    /// is allocated and a deferred upload is enqueued.  The actual GPU
+    /// An unchanged image is a no-op. A replacement image at the same
+    /// coordinates reuses the atlas slot. The actual GPU
     /// `write_texture` happens when [`flush_atlas_uploads`] is called
     /// during the frame.  Page bind groups are rebuilt if a new atlas page
     /// was created.
     pub fn upload_tile(&mut self, device: &wgpu::Device, tile_id: TileId, image: &DecodedImage) {
-        if self.tile_atlas.contains(&tile_id) {
+        if self.tile_atlas.contains_image(tile_id, image) {
             return;
         }
 

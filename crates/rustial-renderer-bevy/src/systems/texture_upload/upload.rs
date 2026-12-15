@@ -149,12 +149,19 @@ pub fn upload_textures(
             continue;
         };
 
-        let (already_textured, current_fade) = {
+        let texture_key = UploadedTextureKey::Exact(actual_id);
+        needed_keys.insert(texture_key);
+        let cached = texture_cache
+            .handles
+            .get(&texture_key)
+            .filter(|texture| texture.matches(img));
+        let (texture_is_current, current_fade) = {
             let Some(material) = materials.get(&material_handle.0) else {
                 continue;
             };
             (
-                material.flags.has_texture > 0.5,
+                cached
+                    .is_some_and(|texture| material.tile_texture.as_ref() == Some(&texture.handle)),
                 material.flags.fade_opacity,
             )
         };
@@ -173,20 +180,14 @@ pub fn upload_textures(
             }
         }
 
-        if tile.has_exact_texture && already_textured {
+        if texture_is_current {
             continue;
         }
-        if already_textured && !is_exact {
-            continue;
-        }
-
-        let texture_key = UploadedTextureKey::Exact(actual_id);
-        needed_keys.insert(texture_key);
 
         // Budget gate: if this exact texture requires a new mip chain
         // (not cached) and we've hit the per-frame budget, defer to next
         // frame.  The tile keeps its fallback texture in the meantime.
-        if !texture_cache.handles.contains_key(&texture_key) {
+        if cached.is_none() {
             if is_exact {
                 if mip_uploads_this_frame >= MAX_MIP_UPLOADS_PER_FRAME {
                     if crossfade_render_tiles.contains(&render_key.tile_id) {
@@ -210,7 +211,11 @@ pub fn upload_textures(
                     {
                         let fallback_key = UploadedTextureKey::Exact(fallback_actual);
                         needed_keys.insert(fallback_key);
-                        if !texture_cache.handles.contains_key(&fallback_key) {
+                        if !texture_cache
+                            .handles
+                            .get(&fallback_key)
+                            .is_some_and(|texture| texture.matches(fallback_img))
+                        {
                             continue;
                         }
                         let Some(fallback_handle) = get_or_create_uploaded_image(
@@ -229,6 +234,7 @@ pub fn upload_textures(
                                 fallback_handle,
                                 fade_by_render_key.get(&render_key).copied().unwrap_or(1.0),
                                 texture_region_uniform(tile.tile_id, fallback_actual),
+                                fallback_img.is_opaque(),
                             );
                             *visibility = Visibility::Inherited;
                             tile.has_exact_texture = false;
@@ -264,6 +270,7 @@ pub fn upload_textures(
                 image_handle,
                 fade_by_render_key.get(&render_key).copied().unwrap_or(1.0),
                 texture_region_uniform(tile.tile_id, actual_id),
+                img.is_opaque(),
             );
             *visibility = Visibility::Inherited;
             tile.has_exact_texture = is_exact;
@@ -333,25 +340,21 @@ pub fn upload_textures(
         let Some(material) = materials.get(&material_handle.0) else {
             continue;
         };
-        let already_textured = material.flags.has_texture > 0.5;
-        let needs_crop = actual_id != tile_id;
-        let is_exact = !needs_crop;
-
-        if terrain.has_exact_texture {
-            continue;
-        }
-        if already_textured && !is_exact {
-            continue;
-        }
-
         let texture_key = UploadedTextureKey::Exact(actual_id);
         needed_keys.insert(texture_key);
+        let cached = texture_cache
+            .handles
+            .get(&texture_key)
+            .filter(|texture| texture.matches(img));
+        if cached.is_some_and(|texture| material.tile_texture.as_ref() == Some(&texture.handle)) {
+            continue;
+        }
 
         // Terrain fallback binds the loaded ancestor texture directly and
         // samples the child subregion in the shader. That avoids allocating
         // cropped fallback images and removes the hidden-tile window while
         // exact child imagery streams in.
-        if !texture_cache.handles.contains_key(&texture_key) {
+        if cached.is_none() {
             if mip_uploads_this_frame >= MAX_MIP_UPLOADS_PER_FRAME {
                 continue;
             }
@@ -372,11 +375,15 @@ pub fn upload_textures(
 
         // Assign the texture to this terrain tile as soon as it is available.
         if let Some(mut material) = materials.get_mut(&material_handle.0) {
-            material.tile_texture = Some(image_handle);
-            material.flags.has_texture = 1.0;
-            material.flags.texture_region = texture_region_uniform(tile_id, actual_id);
+            assign_tile_material(
+                &mut material,
+                image_handle,
+                1.0,
+                texture_region_uniform(tile_id, actual_id),
+                img.is_opaque(),
+            );
             *visibility = Visibility::Inherited;
-            terrain.has_exact_texture = is_exact;
+            terrain.has_exact_texture = actual_id == tile_id;
         }
     }
 

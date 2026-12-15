@@ -121,7 +121,7 @@ Assert-Matches -Name "CHANGELOG.md" -Content $changelog -Pattern $releaseHeading
 $releasing = Read-TextFile -Path (Join-Path $workspaceRoot "RELEASING.md")
 Assert-Contains -Name "RELEASING.md" -Content $releasing -Needle "scripts/release.ps1 -ContractOnly"
 Assert-Contains -Name "RELEASING.md" -Content $releasing -Needle "cargo audit"
-Assert-Contains -Name "RELEASING.md" -Content $releasing -Needle "cargo +1.97.1 check -p rustial-engine -p rustial-geo -p rustial-renderer-wgpu --all-features"
+Assert-Contains -Name "RELEASING.md" -Content $releasing -Needle "cargo +1.97.1 check -p rustial-engine -p rustial-renderer-wgpu --all-features"
 Assert-Contains -Name "RELEASING.md" -Content $releasing -Needle "target/release-evidence/"
 
 $releaseScript = Read-TextFile -Path (Join-Path $workspaceRoot "scripts/release.ps1")

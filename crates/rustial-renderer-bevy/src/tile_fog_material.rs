@@ -180,6 +180,9 @@ pub struct TileFogMaterial {
     /// Drape atlas bounds + active flag.
     #[uniform(8)]
     pub drape: DrapeUniforms,
+
+    /// Whether current raster imagery contains transparent pixels.
+    pub imagery_has_alpha: bool,
 }
 
 impl Material for TileFogMaterial {
@@ -195,10 +198,9 @@ impl Material for TileFogMaterial {
         // Fully faded raster tiles are visually opaque and must write depth.
         // Keeping them in Bevy's transparent phase lets camera-distance sorting
         // reorder basemap tiles over flat vector overlays as yaw/pitch changes.
-        let fully_visible_flat_tile = self.terrain.options.x <= 0.5
-            && self.flags.has_texture > 0.5
-            && self.flags.fade_opacity >= OPAQUE_FADE_THRESHOLD;
-        if self.terrain.options.x > 0.5 || fully_visible_flat_tile {
+        let fully_visible_flat_tile =
+            self.flags.has_texture > 0.5 && self.flags.fade_opacity >= OPAQUE_FADE_THRESHOLD;
+        if !self.imagery_has_alpha && (self.terrain.options.x > 0.5 || fully_visible_flat_tile) {
             AlphaMode::Opaque
         } else {
             AlphaMode::Blend

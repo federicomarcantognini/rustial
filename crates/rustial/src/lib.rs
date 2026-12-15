@@ -14,7 +14,6 @@
 //! ```text
 //! rustial                          ← curated facade (you are here)
 //!   ├── rustial-engine             framework-agnostic map engine
-//!   ├── rustial-geo                planar geometry
 //!   ├── rustial-renderer-wgpu      pure wgpu renderer
 //!   ├── rustial-renderer-bevy      Bevy plugin renderer
 //!   └── rustial-renderer-scena     Scena renderer
@@ -73,9 +72,6 @@ mod terrain_sources;
 /// Full `rustial-engine` surface (advanced / escape hatch).
 pub use rustial_engine as engine;
 
-/// Pure-Rust planar geometry (`buffer`, boolean ops).
-pub use rustial_geo as geo;
-
 // ---------------------------------------------------------------------------
 // Facade-owned
 // ---------------------------------------------------------------------------
@@ -100,7 +96,8 @@ pub mod math {
         tile_bounds_world, AlbersEqualAreaConic, ElevationGrid, Ellipsoid, EqualEarth,
         Equirectangular, Frustum, GeoBounds, GeoCoord, GeodesicError, GeodesicResult, Globe,
         LambertConformalConic, LocalMetricFrame, LocalMetricFrameError, NaturalEarth, Plane,
-        Projection, TileCoord, TileId, VerticalPerspective, WebMercator, WinkelTripel, WorldBounds,
+        Projection, ProjectionSupport, TileCoord, TileId, TileProjectionMesh,
+        TileProjectionMeshError, VerticalPerspective, WebMercator, WinkelTripel, WorldBounds,
         WorldCoord, EARTH_RADIUS_M, MAX_ZOOM,
     };
 }
@@ -174,6 +171,11 @@ pub mod models {
         ModelSceneId, ModelTexture, ModelValidationError, PbrMaterial, PreparedModelDraw,
         ProcessedModelPrimitive,
     };
+}
+
+/// Indoor building levels and active-floor selection.
+pub mod indoor {
+    pub use rustial_engine::{IndoorBuilding, IndoorLevel, IndoorLevelError};
 }
 
 /// Scientific visualization overlays (grids, agents, markers, …).

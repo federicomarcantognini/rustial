@@ -39,12 +39,10 @@ pub fn open_shapefile_from_parts(
     options: OpenOptions,
 ) -> Result<Dataset, DataError> {
     let path = path_or_name.as_ref();
-    let (layer, features) = decode_parts(path, parts, &options)?;
     Ok(memory_dataset(
         path,
         DatasetFormat::Shapefile,
-        layer,
-        features,
+        decode_parts(path, parts, &options)?,
     ))
 }
 
@@ -68,12 +66,10 @@ pub(super) fn open_path(path: &Path, options: &OpenOptions) -> Result<Dataset, D
             None
         },
     };
-    let (layer, features) = decode_parts(path, parts, options)?;
     Ok(memory_dataset(
         path,
         DatasetFormat::Shapefile,
-        layer,
-        features,
+        decode_parts(path, parts, options)?,
     ))
 }
 
@@ -117,7 +113,7 @@ fn decode_parts(
     path: &Path,
     parts: ShapefileParts,
     options: &OpenOptions,
-) -> Result<(LayerInfo, FeatureCollection), DataError> {
+) -> Result<MemoryDataset, DataError> {
     let crs = match &options.source_crs {
         Some(crs) => crs.clone(),
         None => CrsInfo::from_definition(parts.prj.as_deref().ok_or_else(|| {
@@ -149,15 +145,19 @@ fn decode_parts(
         }
         None => (Vec::new(), None),
     };
+    let mut source_bounds = Vec::new();
     let mut features = shapes
         .iter_shapes()
         .map(|shape| {
+            let shape = shape.map_err(shapefile_backend_error)?;
+            let bounds = shape_bounds(&shape);
+            if let Some(bounds) = bounds {
+                bounds.validate()?;
+            }
+            source_bounds.push(bounds);
             Ok(Feature {
-                geometry: shape_to_geometry_with_transform(
-                    shape.map_err(shapefile_backend_error)?,
-                    &transform,
-                )
-                .map_err(shapefile_data_error)?,
+                geometry: shape_to_geometry_with_transform(shape, &transform)
+                    .map_err(shapefile_data_error)?,
                 properties: HashMap::new(),
             })
         })
@@ -174,6 +174,7 @@ fn decode_parts(
             feature.properties = dbase_record_to_properties(record);
         }
     }
+    let features = FeatureCollection { features };
     let layer = LayerInfo {
         name: file_stem_layer_name(path),
         identifier: file_stem_layer_name(path),
@@ -206,9 +207,37 @@ fn decode_parts(
             header.bbox.max.x,
             header.bbox.max.y,
         ),
+        imported_wgs84_bounds: collection_bounds(&features),
         fields,
     };
-    Ok((layer, FeatureCollection { features }))
+    Ok(MemoryDataset::new(layer, features, source_bounds))
+}
+
+fn shape_bounds(shape: &shapefile::Shape) -> Option<SourceBounds> {
+    macro_rules! bbox {
+        ($shape:expr) => {{
+            let bounds = $shape.bbox();
+            SourceBounds::new(bounds.min.x, bounds.min.y, bounds.max.x, bounds.max.y)
+        }};
+    }
+
+    use shapefile::Shape;
+    Some(match shape {
+        Shape::NullShape => return None,
+        Shape::Point(p) => SourceBounds::new(p.x, p.y, p.x, p.y),
+        Shape::PointM(p) => SourceBounds::new(p.x, p.y, p.x, p.y),
+        Shape::PointZ(p) => SourceBounds::new(p.x, p.y, p.x, p.y),
+        Shape::Multipoint(s) => bbox!(s),
+        Shape::MultipointM(s) => bbox!(s),
+        Shape::MultipointZ(s) => bbox!(s),
+        Shape::Polyline(s) => bbox!(s),
+        Shape::PolylineM(s) => bbox!(s),
+        Shape::PolylineZ(s) => bbox!(s),
+        Shape::Polygon(s) => bbox!(s),
+        Shape::PolygonM(s) => bbox!(s),
+        Shape::PolygonZ(s) => bbox!(s),
+        Shape::Multipatch(s) => bbox!(s),
+    })
 }
 
 pub(super) fn open_zip(
@@ -295,18 +324,18 @@ pub(super) fn open_zip(
                 None
             },
         };
-        let (layer, features) = decode_parts(Path::new(&name), parts, options)?;
+        let dataset = decode_parts(Path::new(&name), parts, options)?;
         if layers
             .iter()
-            .any(|existing: &LayerInfo| existing.name == layer.name)
+            .any(|existing: &LayerInfo| existing.name == dataset.layer.name)
         {
             return Err(backend(format!(
                 "duplicate layer name in archive: {}",
-                layer.name
+                dataset.layer.name
             )));
         }
-        layers.push(layer.clone());
-        datasets.push(MemoryDataset { layer, features });
+        layers.push(dataset.layer.clone());
+        datasets.push(dataset);
     }
     Ok(Dataset {
         path: path.to_path_buf(),

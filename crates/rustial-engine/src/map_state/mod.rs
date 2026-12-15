@@ -115,6 +115,7 @@ mod fit_bounds;
 mod heavy_layers;
 pub(crate) mod local_frame;
 mod picking;
+mod raster;
 #[cfg(test)]
 mod tests;
 mod tile_selection;
@@ -405,9 +406,7 @@ pub struct FrameOutput {
     /// `None` only before the first call to `update()`.
     pub frustum: Option<Frustum>,
 
-    /// Visible tiles (loaded imagery or parent-tile fallbacks).
-    ///
-    /// Wrapped in `Arc` for zero-copy sharing with render threads.
+    /// Visible raster imagery, composited in layer-stack order.
     pub tiles: Arc<Vec<VisibleTile>>,
 
     /// Terrain meshes to render (one per visible tile with elevation data).
@@ -1001,8 +1000,10 @@ pub struct MapState {
     /// Prepared hillshade rasters for the last `update()`.
     hillshade_rasters: Arc<Vec<PreparedHillshadeRaster>>,
 
-    /// Visible tiles produced by the tile layer (or set externally).
+    /// Visible raster imagery, composited in layer-stack order.
     visible_tiles: Arc<Vec<VisibleTile>>,
+
+    raster_composer: raster::RasterComposer,
 
     /// Cached result of [`desired_terrain_tiles`](Self::desired_terrain_tiles)
     /// keyed by a fingerprint of (camera pose, viewport, visible tiles Arc
@@ -1302,6 +1303,7 @@ impl Default for MapState {
             pending_terrain_meshes: None,
             hillshade_rasters: Arc::new(Vec::new()),
             visible_tiles: Arc::new(Vec::new()),
+            raster_composer: raster::RasterComposer::default(),
             desired_terrain_cache: None,
             covering_tiles_cache: None,
             covering_tiles_task: None,
@@ -1478,8 +1480,6 @@ impl MapState {
         let update_started = web_time::Instant::now();
         self.churn_clock_seconds += dt.max(0.0);
         self.begin_frame_budget_diagnostics();
-        let was_flying = self.animator.is_flying() || self.animator.is_easing();
-
         let camera_start = web_time::Instant::now();
         self.update_camera(dt);
         self.pending_engine_update_breakdown_ms.camera = stage_ms(camera_start);
@@ -1529,6 +1529,7 @@ impl MapState {
             || async_pending
             || tiles_in_flight
             || tile_retries_due
+            || self.raster_tiles_are_fading()
             || !self.dirty_streamed_symbol_layers.is_empty()
             || !self.dirty_streamed_symbol_tiles.is_empty();
 
@@ -1584,19 +1585,6 @@ impl MapState {
             self.pending_engine_update_breakdown_ms.terrain += heavy_ms * 0.5;
             self.pending_engine_update_breakdown_ms.vector += heavy_ms * 0.5;
             self.refresh_async_pending_budget_counts();
-        }
-
-        // Post-animation catch-up: ensure a full data update fires on the
-        // first frame after a fly-to / ease-to animation finishes.
-        if was_flying && !is_flying && self.async_pipeline.is_none() {
-            self.update_tile_layers();
-            self.update_heavy_layers(dt);
-        }
-
-        // Auto-clear engine-installed prefetch route once the animation ends.
-        if was_flying && !is_flying && self.prefetch_route_auto {
-            self.prefetch_route = None;
-            self.prefetch_route_auto = false;
         }
 
         self.style_time += dt.max(0.0);
@@ -1719,14 +1707,30 @@ impl MapState {
     /// which converts multi-touch sequences into pan / zoom / rotate
     /// events before forwarding them to the camera controller.
     pub fn handle_input(&mut self, event: InputEvent) {
+        let before = (
+            *self.camera.target(),
+            self.camera.distance(),
+            self.camera.yaw(),
+            self.camera.pitch(),
+        );
         if let InputEvent::Touch(contact) = event {
             let derived = self.gesture_recognizer.process(contact);
             for e in derived {
                 CameraController::handle_event(&mut self.camera, e, &self.constraints);
             }
-            return;
+        } else {
+            CameraController::handle_event(&mut self.camera, event, &self.constraints);
         }
-        CameraController::handle_event(&mut self.camera, event, &self.constraints);
+        if before
+            != (
+                *self.camera.target(),
+                self.camera.distance(),
+                self.camera.yaw(),
+                self.camera.pitch(),
+            )
+        {
+            self.stop_camera_animation();
+        }
     }
 
     /// Access the gesture recognizer (e.g. to call [`reset`](crate::gesture::GestureRecognizer::reset)).
@@ -1749,22 +1753,26 @@ impl MapState {
     /// loop to start loading destination tiles mid-flight, hiding
     /// network latency at arrival.
     pub fn fly_to(&mut self, options: crate::camera_animator::FlyToOptions) {
-        if options.prefetch_route {
-            if let Some(dest) = options.center {
-                let origin = *self.camera.target();
-                let route = crate::geo_wrap::great_circle_polyline(
-                    origin,
-                    dest,
-                    options.prefetch_route_samples,
-                );
-                self.set_prefetch_route(route);
-                // Mark as engine-installed *after* set_prefetch_route
-                // (which always clears the flag) so it can be auto-cleared
-                // when the animation completes.
-                self.prefetch_route_auto = self.prefetch_route.is_some();
-            }
+        if let Err(error) = self.try_fly_to(options) {
+            log::warn!("Could not start camera flight: {error}");
         }
-        self.animator.start_fly_to(&mut self.camera, &options);
+    }
+
+    /// Begin a flight. Invalid options leave the current pose and animation unchanged.
+    pub fn try_fly_to(
+        &mut self,
+        options: crate::camera_animator::FlyToOptions,
+    ) -> Result<(), RobustnessError> {
+        let origin = *self.camera.target();
+        self.animator.try_start_fly_to(&mut self.camera, &options)?;
+        self.update_animation_prefetch(
+            origin,
+            options
+                .center
+                .filter(|_| options.prefetch_route && self.animator.is_flying()),
+            options.prefetch_route_samples,
+        );
+        Ok(())
     }
 
     /// Begin an ease-to animation.
@@ -1774,19 +1782,79 @@ impl MapState {
     /// engine installs a great-circle prefetch polyline -- see
     /// [`Self::fly_to`] for details.
     pub fn ease_to(&mut self, options: crate::camera_animator::EaseToOptions) {
-        if options.prefetch_route {
-            if let Some(dest) = options.center {
-                let origin = *self.camera.target();
-                let route = crate::geo_wrap::great_circle_polyline(
+        if let Err(error) = self.try_ease_to(options) {
+            log::warn!("Could not start camera ease: {error}");
+        }
+    }
+
+    /// Begin an ease. Invalid options leave the current pose and animation unchanged.
+    pub fn try_ease_to(
+        &mut self,
+        options: crate::camera_animator::EaseToOptions,
+    ) -> Result<(), RobustnessError> {
+        let origin = *self.camera.target();
+        self.animator
+            .try_start_ease_to(&mut self.camera, &options)?;
+        self.update_animation_prefetch(
+            origin,
+            options
+                .center
+                .filter(|_| options.prefetch_route && self.animator.is_easing()),
+            options.prefetch_route_samples,
+        );
+        Ok(())
+    }
+
+    fn clear_animation_prefetch(&mut self) {
+        if self.prefetch_route_auto {
+            self.prefetch_route = None;
+            self.prefetch_route_auto = false;
+        }
+    }
+
+    fn update_animation_prefetch(
+        &mut self,
+        origin: GeoCoord,
+        center: Option<GeoCoord>,
+        samples: usize,
+    ) {
+        self.clear_animation_prefetch();
+        if self.prefetch_route.is_none() {
+            if let Some(destination) =
+                center.filter(|dest| origin.lat != dest.lat || origin.lon != wrap_lon_180(dest.lon))
+            {
+                self.set_prefetch_route(crate::geo_wrap::great_circle_polyline(
                     origin,
-                    dest,
-                    options.prefetch_route_samples,
-                );
-                self.set_prefetch_route(route);
+                    destination,
+                    samples,
+                ));
                 self.prefetch_route_auto = self.prefetch_route.is_some();
             }
         }
-        self.animator.start_ease_to(&mut self.camera, &options);
+    }
+
+    /// Smoothly retarget yaw and pitch (radians) without changing the orbit
+    /// center or distance. Yaw takes the shorter turn; pitch is clamped to
+    /// the camera's range. Replaces any active camera animation.
+    ///
+    /// Call again to retarget from the current displayed orientation.
+    /// Non-finite angles leave the previous animation unchanged.
+    pub fn animate_rotate(&mut self, yaw: f64, pitch: f64) -> Result<(), RobustnessError> {
+        require_finite("yaw", yaw)?;
+        require_finite("pitch", pitch)?;
+        self.stop_camera_animation();
+        self.animator.animate_rotate(yaw, pitch);
+        Ok(())
+    }
+
+    /// Stop camera animation at the current pose without snapping to the
+    /// destination. Any explicitly installed prefetch route is preserved.
+    pub fn stop_camera_animation(&mut self) {
+        if self.animator.is_flying() || self.animator.is_easing() {
+            self.tile_reselection_requested = true;
+        }
+        self.animator.cancel();
+        self.clear_animation_prefetch();
     }
 
     /// Immediately jump the camera to the given state.
@@ -1797,7 +1865,7 @@ impl MapState {
         pitch: Option<f64>,
         yaw: Option<f64>,
     ) -> Result<(), RobustnessError> {
-        self.try_set_camera_target(target)?;
+        let target = crate::camera_animator::normalize_target(target)?;
         require_positive("distance", distance)?;
         if let Some(pitch) = pitch {
             require_finite("pitch", pitch)?;
@@ -1806,7 +1874,8 @@ impl MapState {
             require_finite("yaw", yaw)?;
         }
 
-        self.animator.cancel();
+        self.stop_camera_animation();
+        self.camera.set_target(target);
         self.try_set_camera_distance(distance)?;
         if let Some(p) = pitch {
             self.try_set_camera_pitch(p)?;
@@ -1819,7 +1888,7 @@ impl MapState {
 
     /// Immediately jump the camera to the given state.
     ///
-    /// Invalid values are ignored; use [`try_jump_to`](Self::try_jump_to) to
+    /// Invalid input leaves the camera unchanged; use [`try_jump_to`](Self::try_jump_to) to
     /// receive validation errors.
     pub fn jump_to(
         &mut self,
@@ -1828,12 +1897,24 @@ impl MapState {
         pitch: Option<f64>,
         yaw: Option<f64>,
     ) {
-        let _ = self.try_jump_to(target, distance, pitch, yaw);
+        if let Err(error) = self.try_jump_to(target, distance, pitch, yaw) {
+            log::warn!("Could not jump camera: {error}");
+        }
     }
 
     /// Tick the camera animator and recompute zoom / viewport / frustum.
+    ///
+    /// [`Self::update_with_dt`] already calls this. Use this method for a
+    /// camera-only update; zero seconds refreshes derived camera geometry
+    /// without advancing animation or recording a new motion sample.
     pub fn update_camera(&mut self, dt: f64) {
+        let was_transitioning = self.animator.is_flying() || self.animator.is_easing();
         self.animator.tick(&mut self.camera, dt);
+        if was_transitioning && !self.animator.is_flying() && !self.animator.is_easing() {
+            self.clear_animation_prefetch();
+            // Force a full selection on arrival, bypassing the transition throttle.
+            self.tile_reselection_requested = true;
+        }
 
         // Normalize the camera longitude after every animation tick to
         // keep it within [-180, 180).  Without this, fly-to and ease-to
@@ -1845,8 +1926,10 @@ impl MapState {
             let target = *self.camera.target();
             let wrapped_lon = wrap_lon_180(target.lon);
             if (wrapped_lon - target.lon).abs() > 1e-12 {
-                self.camera
-                    .set_target(GeoCoord::from_lat_lon(target.lat, wrapped_lon));
+                self.camera.set_target(GeoCoord {
+                    lon: wrapped_lon,
+                    ..target
+                });
             }
         }
 
@@ -1857,13 +1940,14 @@ impl MapState {
         self.frustum = Some(Frustum::from_view_projection(
             &self.camera.view_projection_matrix(),
         ));
-        self.update_camera_motion_state(dt);
-
-        let fractional_zoom = self.fractional_zoom();
-        self.camera_zoom_delta = self
-            .previous_fractional_zoom
-            .map_or(0.0, |previous| fractional_zoom - previous);
-        self.previous_fractional_zoom = Some(fractional_zoom);
+        if dt.is_finite() && dt > 0.0 {
+            self.update_camera_motion_state(dt);
+            let fractional_zoom = self.fractional_zoom();
+            self.camera_zoom_delta = self
+                .previous_fractional_zoom
+                .map_or(0.0, |previous| fractional_zoom - previous);
+            self.previous_fractional_zoom = Some(fractional_zoom);
+        }
     }
 
     /// Build a detached per-frame snapshot for renderers.
@@ -1945,7 +2029,7 @@ impl MapState {
                 duration: options.duration,
                 ..Default::default()
             };
-            self.fly_to(fly);
+            self.try_fly_to(fly)?;
         } else {
             self.try_jump_to(
                 *fitted.target(),
@@ -2036,12 +2120,26 @@ impl MapState {
     /// Cast a ray and intersect with the terrain surface.
     ///
     /// Falls back to flat ground intersection if terrain is disabled or
-    /// no intersection is found.
+    /// no intersection is found. The direction is normalized internally, so
+    /// its magnitude does not change the ray or its search distance.
     pub fn ray_to_geo_on_terrain(
         &self,
         origin: glam::DVec3,
         direction: glam::DVec3,
     ) -> Option<GeoCoord> {
+        if !origin.is_finite() || !direction.is_finite() {
+            return None;
+        }
+        let direction_scale = direction.abs().max_element();
+        if direction_scale == 0.0 || !direction_scale.is_finite() {
+            return None;
+        }
+        let scaled_direction = direction / direction_scale;
+        let direction_length = scaled_direction.length();
+        if direction_length == 0.0 || !direction_length.is_finite() {
+            return None;
+        }
+        let direction = scaled_direction / direction_length;
         if !self.terrain.enabled() {
             return self.ray_to_geo(origin, direction);
         }

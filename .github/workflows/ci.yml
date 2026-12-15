@@ -54,7 +54,7 @@ jobs:
   # uses glam 0.33), but it breaks `bevy_reflect` again as soon as both share
   # a glam release. The gate therefore covers every feature across three
   # renderer-disjoint invocations, independent of that version coincidence:
-  #   * renderer-independent core (engine + rustial-geo + wgpu), all features
+  #   * renderer-independent core (engine + wgpu), all features
   #   * the Bevy + wgpu column (facade + examples)
   #   * the scena + wgpu column (facade + examples)
   # `-j 1` is intentional (Windows parallel-example-link stability).
@@ -86,7 +86,7 @@ jobs:
           restore-keys: no-debug-${{ runner.os }}-cargo-
 
       - name: Build & test renderer-independent crates (all features)
-        run: cargo test -p rustial-engine -p rustial-geo -p rustial-renderer-wgpu --all-features -j 1 -- --test-threads=1
+        run: cargo test -p rustial-engine -p rustial-renderer-wgpu --all-features -j 1 -- --test-threads=1
 
       - name: Test glTF optional texture-source feature
         run: cargo test -p rustial-engine --features gltf,gltf/allow_empty_texture --lib models::loader::tests -j 1
@@ -226,7 +226,7 @@ jobs:
           key: no-debug-clippy-${{ hashFiles('**/Cargo.toml') }}
       # Renderer-disjoint columns (see the Test job note on scena/Bevy glam).
       - name: Clippy — renderer-independent core (all features)
-        run: cargo clippy -p rustial-engine -p rustial-geo -p rustial-renderer-wgpu --all-features --all-targets -- -D warnings
+        run: cargo clippy -p rustial-engine -p rustial-renderer-wgpu --all-features --all-targets -- -D warnings
       - name: Clippy — Bevy + wgpu column
         run: |
           cargo clippy -p rustial --no-default-features --features bevy-renderer,wgpu-renderer,geojson,geopackage,shapefile,style-json,disk-cache,terrain-rgb,gltf,obj --all-targets -- -D warnings
@@ -269,7 +269,7 @@ jobs:
           key: no-debug-doc-${{ hashFiles('**/Cargo.toml') }}
       # Renderer-disjoint columns (see the Test job note on scena/Bevy glam).
       - name: Doc — renderer-independent core (all features)
-        run: cargo doc -p rustial-engine -p rustial-geo -p rustial-renderer-wgpu --no-deps --all-features
+        run: cargo doc -p rustial-engine -p rustial-renderer-wgpu --no-deps --all-features
       - name: Doc — Bevy + wgpu column
         run: |
           cargo doc -p rustial --no-default-features --features bevy-renderer,wgpu-renderer,geojson,geopackage,shapefile,style-json,disk-cache,terrain-rgb,gltf,obj --no-deps
@@ -299,7 +299,7 @@ jobs:
           key: no-debug-msrv-${{ hashFiles('**/Cargo.toml') }}
       # Renderer-disjoint columns (see the Test job note on scena/Bevy glam).
       - name: MSRV check — renderer-independent core (all features)
-        run: cargo +1.97.1 check -p rustial-engine -p rustial-geo -p rustial-renderer-wgpu --all-features
+        run: cargo +1.97.1 check -p rustial-engine -p rustial-renderer-wgpu --all-features
       - name: MSRV check — Bevy + wgpu column
         run: cargo +1.97.1 check -p rustial --no-default-features --features bevy-renderer,wgpu-renderer,geojson,geopackage,shapefile,style-json,disk-cache,terrain-rgb,gltf,obj
       - name: MSRV check — scena + wgpu column

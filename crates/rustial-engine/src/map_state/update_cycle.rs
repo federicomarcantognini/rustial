@@ -16,6 +16,7 @@ impl MapState {
     pub(super) fn touch_layers(&mut self) {
         self.layers_revision = self.layers_revision.wrapping_add(1);
         self.style = None;
+        self.tile_reselection_requested = true;
     }
 
     pub(super) fn compute_view_fingerprint(&self) -> u64 {
@@ -23,6 +24,7 @@ impl MapState {
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         target.lat.to_bits().hash(&mut hasher);
         target.lon.to_bits().hash(&mut hasher);
+        target.alt.to_bits().hash(&mut hasher);
         self.camera.distance().to_bits().hash(&mut hasher);
         self.camera.pitch().to_bits().hash(&mut hasher);
         self.camera.yaw().to_bits().hash(&mut hasher);

@@ -30,6 +30,7 @@ thiserror.workspace = true
 web-time.workspace = true
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"], optional = true }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
+resvg = "0.50"
 
 # Native HTTP tiles run on a dedicated Tokio runtime; browsers drive the same
 # `reqwest` futures through `fetch` on the page's event loop.

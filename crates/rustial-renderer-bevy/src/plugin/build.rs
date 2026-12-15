@@ -9,6 +9,7 @@ use super::setup::{
 use crate::components::DeferredAssetDrop;
 use crate::grid_scalar_material::GridScalarMaterial;
 use crate::hillshade_material::HillshadeMaterial;
+use crate::indoor;
 use crate::painter::{
     update_painter_plan, update_terrain_interaction_buffers, PainterPlanResource, PainterSet,
     TerrainInteractionBuffersResource,
@@ -216,6 +217,8 @@ pub(crate) fn register(app: &mut App) {
         .init_resource::<PerformanceTraceState>()
         .init_resource::<map_input::PrevCursorPos>()
         .init_resource::<map_input::MapInputEnabled>()
+        .init_resource::<map_input::CooperativeGestures>()
+        .init_resource::<map_input::CooperativeGestureStatus>()
         .init_resource::<DeferredAssetDrop>()
         .init_resource::<UploadedTileTextures>()
         .init_resource::<UploadedHillshadeTextures>()
@@ -260,6 +263,7 @@ pub(crate) fn register(app: &mut App) {
                 PainterSet::TerrainData,
                 PainterSet::DrapeLayers,
                 PainterSet::OpaqueScene,
+                PainterSet::CustomScene,
                 PainterSet::HillshadeOverlay,
             )
                 .chain(),
@@ -271,6 +275,7 @@ pub(crate) fn register(app: &mut App) {
                 PainterSet::TerrainData,
                 PainterSet::DrapeLayers,
                 PainterSet::OpaqueScene,
+                PainterSet::CustomScene,
                 PainterSet::HillshadeOverlay,
                 RustialSet::AfterUpload,
             )
@@ -294,6 +299,12 @@ pub(crate) fn register(app: &mut App) {
             map_input::handle_default_input
                 .in_set(RustialSet::Host)
                 .after(map_input::sync_viewport),
+        )
+        .add_systems(
+            PreUpdate,
+            map_input::sync_cooperative_prompt
+                .in_set(RustialSet::Host)
+                .after(map_input::handle_default_input),
         )
         .add_systems(PreUpdate, update_map_state_timed.in_set(RustialSet::Engine))
         .add_systems(
@@ -370,7 +381,7 @@ pub(crate) fn register(app: &mut App) {
             Update,
             mark_after_opaque_exclusive
                 .after(PainterSet::OpaqueScene)
-                .before(PainterSet::HillshadeOverlay),
+                .before(PainterSet::CustomScene),
         )
         .add_systems(
             Update,
@@ -385,6 +396,9 @@ pub(crate) fn register(app: &mut App) {
                 .in_set(PainterSet::DrapeLayers),
         )
         .add_systems(Update, sync_tiles.in_set(PainterSet::OpaqueScene))
+        .add_systems(Update, indoor::build_floor_pickers)
+        .add_systems(Update, indoor::update_floor_picker_interaction)
+        .add_observer(indoor::select_floor)
         .add_systems(Update, sync_placeholders.in_set(PainterSet::OpaqueScene))
         .add_systems(Update, sync_terrain.in_set(PainterSet::OpaqueScene))
         .add_systems(Update, sync_vectors.in_set(PainterSet::OpaqueScene))

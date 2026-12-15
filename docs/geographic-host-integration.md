@@ -90,7 +90,28 @@ Built-in pointer input only handles the target window and ignores positions
 outside the viewport. Offscreen hosts should disable built-in input with
 `MapInputEnabled(false)` and route their widget input explicitly.
 
-## Elevated targets and floor picking
+## Camera animation and elevated targets
+
+Use `MapState::try_ease_to(EaseToOptions { .. })` for a timed transition and
+`MapState::try_fly_to(FlyToOptions { .. })` for a flight that can zoom out and
+back in. Both animate absolute target altitude when `center` is provided. Omit
+`center` to keep the current orbit target, including its altitude. A duration
+of zero applies the requested pose immediately. Invalid options return an
+error without interrupting an active animation.
+
+For continuously retargeted controls, use
+`MapState::animate_rotate(yaw_rad, pitch_rad)?`. It smooths rotation only,
+takes the shorter yaw turn, and does not move the orbit target or change its
+distance. Call it again to retarget from the current orientation. Use
+`is_animating()` to decide whether to request another frame and
+`stop_camera_animation()` to stop in place. A new animation replaces the
+current one, and input that moves the camera interrupts it.
+
+Standalone hosts call `update_with_dt(seconds)` once per frame. The Bevy
+plugin already does this for `MapStateResource`; send it commands before
+`RustialSet::Engine` (for example, in `RustialSet::Host`) to apply them that
+frame. Don't call `update_camera(0.0)` after the engine tick: it only refreshes
+camera geometry and does not run the rest of the map pipeline.
 
 `try_set_camera_target(GeoCoord::new(lat, lon, alt))` preserves absolute
 altitude. Nonzero target altitude is not replaced by Bevy's terrain look-at

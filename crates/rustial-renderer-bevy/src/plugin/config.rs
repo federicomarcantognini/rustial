@@ -130,22 +130,6 @@ impl Default for RustialBevyConfig {
     }
 }
 
-impl Clone for RustialBevyConfig {
-    fn clone(&self) -> Self {
-        Self {
-            center: self.center,
-            zoom: self.zoom,
-            viewport: self.viewport,
-            terrain: None,
-            pitch: self.pitch,
-            max_pitch: self.max_pitch,
-            debug: self.debug,
-            auto_size_tile_budget: self.auto_size_tile_budget,
-            fog: self.fog,
-        }
-    }
-}
-
 impl std::fmt::Debug for RustialBevyConfig {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("RustialBevyConfig")

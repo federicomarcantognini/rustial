@@ -20,7 +20,7 @@
 //!
 //! Coordinates in MVT are integer tile-local pixel positions in a grid
 //! of `extent` units (typically 4096).  This decoder converts them to
-//! WGS-84 [`GeoCoord`] using the tile's geographic bounds.
+//! WGS-84 [`GeoCoord`] by inverse-projecting fractional XYZ coordinates.
 //!
 //! # Usage
 //!
@@ -105,13 +105,12 @@ pub type DecodedVectorTile = HashMap<String, FeatureCollection>;
 ///
 /// Coordinates are transformed from tile-local integer positions to
 /// WGS-84 geographic coordinates using `tile_id` to derive the
-/// tile's geographic bounds.
+/// tile's XYZ coordinates.
 pub fn decode_mvt(
     bytes: &[u8],
     tile_id: &TileId,
     options: &MvtDecodeOptions,
 ) -> Result<DecodedVectorTile, MvtError> {
-    let tile_bounds = tile_geo_bounds(tile_id);
     let mut result = DecodedVectorTile::new();
     let mut reader = PbReader::new(bytes);
 
@@ -121,7 +120,7 @@ pub fn decode_mvt(
             // Tile.layers (field 3, length-delimited)
             (3, WIRE_LEN) => {
                 let layer_bytes = reader.read_bytes()?;
-                match decode_layer(layer_bytes, &tile_bounds, options) {
+                match decode_layer(layer_bytes, tile_id, options) {
                     Ok(Some((name, features))) => {
                         result
                             .entry(name)
@@ -147,48 +146,18 @@ pub fn decode_mvt(
 }
 
 // ---------------------------------------------------------------------------
-// Tile geographic bounds
+// Tile coordinates
 // ---------------------------------------------------------------------------
-
-/// Geographic bounds of a tile in WGS-84 degrees.
-struct TileGeoBounds {
-    west: f64,
-    south: f64,
-    east: f64,
-    north: f64,
-}
-
-fn tile_geo_bounds(tile: &TileId) -> TileGeoBounds {
-    let n = (1u64 << tile.zoom) as f64;
-    let west = tile.x as f64 / n * 360.0 - 180.0;
-    let east = (tile.x as f64 + 1.0) / n * 360.0 - 180.0;
-
-    let north_rad = std::f64::consts::PI * (1.0 - 2.0 * tile.y as f64 / n);
-    let south_rad = std::f64::consts::PI * (1.0 - 2.0 * (tile.y as f64 + 1.0) / n);
-
-    let north = north_rad.sinh().atan().to_degrees();
-    let south = south_rad.sinh().atan().to_degrees();
-
-    TileGeoBounds {
-        west,
-        south,
-        east,
-        north,
-    }
-}
 
 /// Convert tile-local integer coordinates to WGS-84.
 #[inline]
-fn tile_coord_to_geo(
-    x: i32,
-    y: i32,
-    extent: u32,
-    bounds: &TileGeoBounds,
-) -> rustial_math::GeoCoord {
-    let extent_f = extent as f64;
-    let lon = bounds.west + (x as f64 / extent_f) * (bounds.east - bounds.west);
-    let lat = bounds.north + (y as f64 / extent_f) * (bounds.south - bounds.north);
-    rustial_math::GeoCoord::from_lat_lon(lat, lon)
+fn tile_coord_to_geo(x: i32, y: i32, extent: u32, tile: &TileId) -> rustial_math::GeoCoord {
+    let extent = f64::from(extent);
+    rustial_math::tile_xy_to_geo(
+        tile.zoom,
+        f64::from(tile.x) + f64::from(x) / extent,
+        f64::from(tile.y) + f64::from(y) / extent,
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -197,7 +166,7 @@ fn tile_coord_to_geo(
 
 fn decode_layer(
     bytes: &[u8],
-    bounds: &TileGeoBounds,
+    tile: &TileId,
     options: &MvtDecodeOptions,
 ) -> Result<Option<(String, FeatureCollection)>, MvtError> {
     let mut reader = PbReader::new(bytes);
@@ -251,7 +220,7 @@ fn decode_layer(
 
     let mut features = Vec::with_capacity(features_bytes.len());
     for feat_bytes in features_bytes {
-        match decode_feature(feat_bytes, &keys, &values, extent, bounds) {
+        match decode_feature(feat_bytes, &keys, &values, extent, tile) {
             Ok(feature) => features.push(feature),
             Err(e) => {
                 log::debug!("skipping malformed MVT feature in layer '{name}': {e}");
@@ -327,7 +296,7 @@ fn decode_feature(
     keys: &[String],
     values: &[PropertyValue],
     extent: u32,
-    bounds: &TileGeoBounds,
+    tile: &TileId,
 ) -> Result<Feature, MvtError> {
     let mut reader = PbReader::new(bytes);
     let mut geom_type: u32 = GEOM_UNKNOWN;
@@ -360,12 +329,12 @@ fn decode_feature(
         }
     }
 
-    let geometry = decode_geometry(geom_type, geometry_bytes, extent, bounds)?;
+    let geometry = decode_geometry(geom_type, geometry_bytes, extent, tile)?;
     let properties = decode_tags(tags_bytes, keys, values)?;
 
     let mut props = properties;
     if let Some(id) = feature_id {
-        props.insert("$id".to_owned(), PropertyValue::Number(id as f64));
+        props.insert("$id".to_owned(), PropertyValue::String(id.to_string()));
     }
 
     Ok(Feature {
@@ -413,10 +382,10 @@ fn decode_geometry(
     geom_type: u32,
     bytes: &[u8],
     extent: u32,
-    bounds: &TileGeoBounds,
+    tile: &TileId,
 ) -> Result<Geometry, MvtError> {
     let commands = decode_commands(bytes)?;
-    let rings = commands_to_rings(&commands, extent, bounds);
+    let rings = commands_to_rings(&commands, extent, tile);
 
     match geom_type {
         GEOM_POINT => geometry_from_points(rings),
@@ -477,7 +446,7 @@ fn decode_commands(bytes: &[u8]) -> Result<Vec<GeomCommand>, MvtError> {
 fn commands_to_rings(
     commands: &[GeomCommand],
     extent: u32,
-    bounds: &TileGeoBounds,
+    tile: &TileId,
 ) -> Vec<Vec<rustial_math::GeoCoord>> {
     let mut rings: Vec<Vec<rustial_math::GeoCoord>> = Vec::new();
     let mut current_ring: Vec<rustial_math::GeoCoord> = Vec::new();
@@ -489,12 +458,12 @@ fn commands_to_rings(
                     rings.push(std::mem::take(&mut current_ring));
                 }
                 for &(x, y) in &cmd.params {
-                    current_ring.push(tile_coord_to_geo(x, y, extent, bounds));
+                    current_ring.push(tile_coord_to_geo(x, y, extent, tile));
                 }
             }
             CMD_LINE_TO => {
                 for &(x, y) in &cmd.params {
-                    current_ring.push(tile_coord_to_geo(x, y, extent, bounds));
+                    current_ring.push(tile_coord_to_geo(x, y, extent, tile));
                 }
             }
             CMD_CLOSE_PATH => {
@@ -812,20 +781,24 @@ mod tests {
 
     #[test]
     fn tile_geo_bounds_zoom_0() {
-        let bounds = tile_geo_bounds(&TileId::new(0, 0, 0));
-        assert!((bounds.west - (-180.0)).abs() < 1e-6);
-        assert!((bounds.east - 180.0).abs() < 1e-6);
-        assert!(bounds.north > 85.0);
-        assert!(bounds.south < -85.0);
+        let bounds = TileId::new(0, 0, 0);
+        let north_west = tile_coord_to_geo(0, 0, 4096, &bounds);
+        let south_east = tile_coord_to_geo(4096, 4096, 4096, &bounds);
+        assert!((north_west.lon - (-180.0)).abs() < 1e-6);
+        assert!((south_east.lon - 180.0).abs() < 1e-6);
+        assert!(north_west.lat > 85.0);
+        assert!(south_east.lat < -85.0);
     }
 
     #[test]
     fn tile_geo_bounds_higher_zoom() {
-        let bounds = tile_geo_bounds(&TileId::new(1, 0, 0));
-        assert!((bounds.west - (-180.0)).abs() < 1e-6);
-        assert!((bounds.east - 0.0).abs() < 1e-6);
-        assert!(bounds.north > 85.0);
-        assert!(bounds.south > -1.0); // north half
+        let bounds = TileId::new(1, 0, 0);
+        let north_west = tile_coord_to_geo(0, 0, 4096, &bounds);
+        let south_east = tile_coord_to_geo(4096, 4096, 4096, &bounds);
+        assert!((north_west.lon - (-180.0)).abs() < 1e-6);
+        assert!((south_east.lon - 0.0).abs() < 1e-6);
+        assert!(north_west.lat > 85.0);
+        assert!(south_east.lat > -1.0); // north half
     }
 
     // -- Signed ring area -------------------------------------------------
@@ -864,7 +837,7 @@ mod tests {
 
     #[test]
     fn tile_coord_to_geo_corners() {
-        let bounds = tile_geo_bounds(&TileId::new(0, 0, 0));
+        let bounds = TileId::new(0, 0, 0);
         let nw = tile_coord_to_geo(0, 0, 4096, &bounds);
         assert!((nw.lon - (-180.0)).abs() < 0.01);
         assert!(nw.lat > 85.0);
@@ -1033,7 +1006,75 @@ mod tests {
 
         // Check feature id
         let id_prop = features.features[0].property("$id");
-        assert_eq!(id_prop.and_then(|v| v.as_f64()), Some(42.0));
+        assert_eq!(id_prop.and_then(|value| value.as_str()), Some("42"));
+    }
+
+    #[test]
+    fn decode_preserves_large_feature_ids_exactly_for_queries() {
+        let id = (1_u64 << 53) + 1;
+        let geom = encode_geometry_commands(&[(CMD_MOVE_TO, &[(2048, 2048)])]);
+        let feature = build_mvt_feature(Some(id), GEOM_POINT, &[], &geom);
+        let layer = build_mvt_layer("points", &[feature], &[], &[], 4096);
+        let bytes = build_mvt_tile(&[layer]);
+        let decoded =
+            decode_mvt(&bytes, &TileId::new(0, 0, 0), &MvtDecodeOptions::default()).unwrap();
+        let feature = &decoded["points"].features[0];
+
+        assert_eq!(
+            feature.property("$id").and_then(|value| value.as_str()),
+            Some("9007199254740993")
+        );
+        assert_eq!(
+            crate::query::feature_id_for_feature(feature, 0),
+            id.to_string()
+        );
+
+        let layer = crate::layers::VectorLayer::new(
+            "points",
+            FeatureCollection {
+                features: vec![feature.clone()],
+            },
+            crate::layers::VectorStyle::default(),
+        )
+        .with_query_metadata(Some("points".to_owned()), Some("source".to_owned()))
+        .with_source_layer(Some("points".to_owned()));
+        let mut map = crate::MapState::new();
+        map.push_layer(Box::new(layer));
+        map.set_feature_state_property(
+            "source",
+            id.to_string(),
+            "selected",
+            PropertyValue::Bool(true),
+        );
+        let queried = map.query_source_features("source", Some("points"));
+        assert_eq!(queried[0].feature_id, id.to_string());
+        assert_eq!(
+            queried[0].state.get("selected"),
+            Some(&PropertyValue::Bool(true))
+        );
+    }
+
+    #[test]
+    fn decode_point_uses_inverse_mercator_for_tile_y() {
+        let geom = encode_geometry_commands(&[(CMD_MOVE_TO, &[(2048, 2048)])]);
+        let feature = build_mvt_feature(None, GEOM_POINT, &[], &geom);
+        let layer = build_mvt_layer("points", &[feature], &[], &[], 4096);
+        let tile = build_mvt_tile(&[layer]);
+
+        for (tile_id, expected_lat) in [
+            (TileId::new(1, 0, 0), 66.513260443),
+            (TileId::new(6, 0, 20), 54.162433968),
+        ] {
+            let result = decode_mvt(&tile, &tile_id, &MvtDecodeOptions::default()).unwrap();
+            let Geometry::Point(point) = &result["points"].features[0].geometry else {
+                panic!("expected Point");
+            };
+            assert!(
+                (point.coord.lat - expected_lat).abs() < 1e-8,
+                "tile {tile_id:?}: decoded latitude {} instead of {expected_lat}",
+                point.coord.lat
+            );
+        }
     }
 
     #[test]

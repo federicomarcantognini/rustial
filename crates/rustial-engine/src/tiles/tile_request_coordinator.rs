@@ -269,14 +269,17 @@ impl TileRequestCoordinator {
         ]);
 
         // Phase 1: compute raw proportional budgets.
-        let total_weight: u32 = weights.iter().sum();
+        // Use a wider type for both the sum and products. `weights` and the
+        // request budget are host-configurable public values; summing three
+        // `u32`s or multiplying a `usize` budget by one can otherwise wrap.
+        let total_weight: u128 = weights.iter().map(|&weight| u128::from(weight)).sum();
         let budget = self.config.global_request_budget;
         let mut budgets = [0usize; 3];
         let mut remainder = budget;
 
         if total_weight > 0 {
             for (i, &w) in weights.iter().enumerate() {
-                budgets[i] = budget * w as usize / total_weight as usize;
+                budgets[i] = ((budget as u128 * u128::from(w)) / total_weight) as usize;
                 remainder -= budgets[i];
             }
             // Distribute rounding remainder to the highest-priority
@@ -286,6 +289,24 @@ impl TileRequestCoordinator {
                     break;
                 }
                 if self.slots[i].demand > 0 {
+                    budgets[i] += 1;
+                    remainder -= 1;
+                }
+            }
+        } else {
+            // A positive global budget with all-zero weights still needs to
+            // make progress. Treat the active demand classes equally.
+            let needy: Vec<usize> = (0..3).filter(|&i| self.slots[i].demand > 0).collect();
+            if !needy.is_empty() {
+                let share = budget / needy.len();
+                for &i in &needy {
+                    budgets[i] = share;
+                    remainder -= share;
+                }
+                for &i in &needy {
+                    if remainder == 0 {
+                        break;
+                    }
                     budgets[i] += 1;
                     remainder -= 1;
                 }
@@ -303,11 +324,11 @@ impl TileRequestCoordinator {
         }
         if excess > 0 {
             let needy: Vec<usize> = (0..3).filter(|&i| self.slots[i].demand > 0).collect();
-            let needy_weight: u32 = needy.iter().map(|&i| weights[i]).sum();
+            let needy_weight: u128 = needy.iter().map(|&i| u128::from(weights[i])).sum();
             if needy_weight > 0 {
                 let mut leftover = excess;
                 for &i in &needy {
-                    let share = excess * weights[i] as usize / needy_weight as usize;
+                    let share = ((excess as u128 * u128::from(weights[i])) / needy_weight) as usize;
                     budgets[i] += share;
                     leftover -= share;
                 }
@@ -316,6 +337,22 @@ impl TileRequestCoordinator {
                     if let Some(&first) = needy.first() {
                         budgets[first] += leftover;
                     }
+                }
+            } else if !needy.is_empty() {
+                // Every source with demand has weight zero. Preserve forward
+                // progress by distributing the freed budget evenly.
+                let share = excess / needy.len();
+                let mut leftover = excess;
+                for &i in &needy {
+                    budgets[i] += share;
+                    leftover -= share;
+                }
+                for &i in &needy {
+                    if leftover == 0 {
+                        break;
+                    }
+                    budgets[i] += 1;
+                    leftover -= 1;
                 }
             }
         }
