@@ -32,6 +32,7 @@
 use crate::camera::Camera;
 use crate::camera_projection::CameraProjection;
 use crate::geo_wrap::{shortest_lon_target, wrap_lon_180};
+use crate::robustness::{require_finite, require_positive, RobustnessError};
 use rustial_math::{GeoCoord, WorldCoord};
 
 // ---------------------------------------------------------------------------
@@ -129,9 +130,80 @@ fn distance_to_zoom(distance: f64, fov_y: f64, viewport_height: u32, is_perspect
     if mpp <= 0.0 || !mpp.is_finite() {
         return 22.0;
     }
-    (WGS84_CIRCUMFERENCE / (mpp * TILE_PX))
-        .log2()
-        .clamp(0.0, 22.0)
+    (WGS84_CIRCUMFERENCE / (mpp * TILE_PX)).log2()
+}
+
+fn set_zoom(camera: &mut Camera, zoom: f64) {
+    camera.set_distance(zoom_to_distance(
+        zoom,
+        camera.fov_y(),
+        camera.viewport_height(),
+        camera.mode() == crate::camera::CameraMode::Perspective,
+    ));
+}
+
+pub(crate) fn normalize_target(target: GeoCoord) -> Result<GeoCoord, RobustnessError> {
+    if !target.lat.is_finite() || !target.lon.is_finite() || !target.alt.is_finite() {
+        return Err(RobustnessError::NonFinite {
+            parameter: "target",
+        });
+    }
+    if target.lat.abs() > 90.0 {
+        return Err(RobustnessError::InvalidBounds {
+            reason: "camera target latitude must be within -90 to 90 degrees",
+        });
+    }
+    Ok(GeoCoord {
+        lon: wrap_lon_180(target.lon),
+        ..target
+    })
+}
+
+fn validate_pose(
+    camera: &Camera,
+    center: &mut Option<GeoCoord>,
+    zoom: Option<f64>,
+    bearing: Option<f64>,
+    pitch: Option<f64>,
+) -> Result<(), RobustnessError> {
+    *center = center.map(normalize_target).transpose()?;
+    if let Some(zoom) = zoom {
+        require_finite("zoom", zoom)?;
+        require_positive(
+            "zoom-derived distance",
+            zoom_to_distance(
+                zoom,
+                camera.fov_y(),
+                camera.viewport_height(),
+                camera.mode() == crate::camera::CameraMode::Perspective,
+            ),
+        )?;
+    }
+    if let Some(bearing) = bearing {
+        require_finite("bearing", bearing)?;
+    }
+    if let Some(pitch) = pitch {
+        require_finite("pitch", pitch)?;
+    }
+    Ok(())
+}
+
+fn interpolate_center(start: GeoCoord, end: GeoCoord, k: f64) -> GeoCoord {
+    GeoCoord {
+        lat: start.lat + (end.lat - start.lat) * k,
+        lon: wrap_lon_180(start.lon + (shortest_lon_target(start.lon, end.lon) - start.lon) * k),
+        alt: start.alt * (1.0 - k) + end.alt * k,
+    }
+}
+
+fn eased_progress(easing: fn(f64) -> f64, t: f64) -> f64 {
+    let progress = easing(t);
+    if progress.is_finite() {
+        progress.clamp(0.0, 1.0)
+    } else {
+        log::warn!("Camera easing returned a non-finite value; using linear progress");
+        t
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -146,7 +218,8 @@ fn distance_to_zoom(distance: f64, fov_y: f64, viewport_height: u32, is_perspect
 /// camera's current value for that property.
 #[derive(Debug, Clone)]
 pub struct FlyToOptions {
-    /// Target geographic center.  If `None`, the center does not change.
+    /// Target geographic center, including absolute altitude in metres.
+    /// If `None`, the center does not change.
     pub center: Option<GeoCoord>,
     /// Target zoom level.  If `None`, the zoom does not change.
     pub zoom: Option<f64>,
@@ -238,7 +311,8 @@ impl Default for FlyToOptions {
 /// duration, matching MapLibre's `easeTo`.
 #[derive(Debug, Clone)]
 pub struct EaseToOptions {
-    /// Target geographic center.
+    /// Target geographic center, including absolute altitude in metres.
+    /// If `None`, the center does not change.
     pub center: Option<GeoCoord>,
     /// Target zoom level.
     pub zoom: Option<f64>,
@@ -284,8 +358,10 @@ struct FlyToState {
     end_zoom: f64,
     end_bearing: f64,
     end_pitch: f64,
+    zoom_requested: bool,
 
     // -- Start state (needed for per-frame interpolation) --
+    start_center: GeoCoord,
     start_zoom: f64,
     start_bearing: f64,
     start_pitch: f64,
@@ -319,9 +395,6 @@ struct FlyToState {
 
     // -- Projection used for world-space interpolation --
     projection: CameraProjection,
-    is_perspective: bool,
-    fov_y: f64,
-    viewport_height: u32,
 }
 
 impl FlyToState {
@@ -346,9 +419,20 @@ impl FlyToState {
         };
         let end_pitch = opts.pitch.unwrap_or(start_pitch);
 
-        // Project start and end centers to world coordinates.
-        let from_world = projection.project(&start_center);
-        let to_world = projection.project(&end_center);
+        // Use projected XY only for planar, world-wrapping projections. Globe
+        // ECEF XY is not invertible without Z; use a geographic center path.
+        let path_projection = if projection.is_tile_compatible() {
+            projection
+        } else {
+            CameraProjection::Equirectangular
+        };
+        let from_world = path_projection.project(&start_center);
+        let to_world = path_projection.project(&GeoCoord {
+            lon: start_center.lon
+                + (shortest_lon_target(start_center.lon, end_center.lon)
+                    - wrap_lon_180(start_center.lon)),
+            ..end_center
+        });
 
         // World-size at the *initial* zoom level, used to convert between
         // "world pixels" (MapLibre's coordinate space) and meters.
@@ -430,8 +514,10 @@ impl FlyToState {
             if (w0 - w1).abs() < 0.000001 {
                 // No zoom change and no center change -- nothing to animate
                 // unless bearing or pitch changed.
-                if (end_bearing - start_bearing).abs() < ANGLE_EPS
-                    && (end_pitch - start_pitch).abs() < ANGLE_EPS
+                if end_center == start_center
+                    && end_zoom == start_zoom
+                    && end_bearing == start_bearing
+                    && end_pitch == start_pitch
                 {
                     return None;
                 }
@@ -462,6 +548,8 @@ impl FlyToState {
         // We store duration in seconds.
         let duration = if let Some(d) = opts.duration {
             d
+        } else if path_length == 0.0 {
+            EaseToOptions::default().duration
         } else {
             let v = if let Some(ss) = opts.screen_speed {
                 ss / rho
@@ -487,6 +575,7 @@ impl FlyToState {
         let easing = opts.easing.unwrap_or(default_easing);
 
         Some(FlyToState {
+            start_center,
             start_zoom,
             start_bearing,
             start_pitch,
@@ -494,6 +583,7 @@ impl FlyToState {
             end_zoom,
             end_bearing,
             end_pitch,
+            zoom_requested: opts.zoom.is_some(),
             from_x: from_px_x,
             from_y: from_px_y,
             delta_x,
@@ -509,9 +599,6 @@ impl FlyToState {
             elapsed: 0.0,
             easing,
             projection,
-            is_perspective,
-            fov_y,
-            viewport_height,
         })
     }
 
@@ -539,24 +626,22 @@ impl FlyToState {
     fn tick(&mut self, camera: &mut Camera, dt: f64) -> bool {
         self.elapsed += dt;
         let t = (self.elapsed / self.duration.max(1e-9)).clamp(0.0, 1.0);
-        let k = (self.easing)(t);
-
         let done = t >= 1.0;
 
         if done {
             // Snap to final state.
-            camera.set_target(self.end_center);
-            camera.set_distance(zoom_to_distance(
-                self.end_zoom,
-                self.fov_y,
-                self.viewport_height,
-                self.is_perspective,
-            ));
+            if self.start_center != self.end_center {
+                camera.set_target(self.end_center);
+            }
+            if self.zoom_requested || !self.zoom_only {
+                set_zoom(camera, self.end_zoom);
+            }
             camera.set_yaw(self.end_bearing);
             camera.set_pitch(self.end_pitch);
             return true;
         }
 
+        let k = eased_progress(self.easing, t);
         // Path distance in ?-screenfulls.
         let s = k * self.path_length;
 
@@ -564,16 +649,17 @@ impl FlyToState {
         let scale = 1.0 / self.w(s);
 
         // Center interpolation factor.
-        let center_factor = self.u(s);
+        let center_factor = if self.zoom_only {
+            k
+        } else {
+            self.u(s).clamp(0.0, 1.0)
+        };
 
         // Interpolate zoom via scale.
         let zoom = self.start_zoom + scale.log2();
-        camera.set_distance(zoom_to_distance(
-            zoom,
-            self.fov_y,
-            self.viewport_height,
-            self.is_perspective,
-        ));
+        if self.zoom_requested || !self.zoom_only {
+            set_zoom(camera, zoom);
+        }
 
         // Interpolate center in projected pixel space, then unproject.
         let pixels_per_meter = 2.0_f64.powf(self.start_zoom) * TILE_PX / WGS84_CIRCUMFERENCE;
@@ -592,8 +678,15 @@ impl FlyToState {
         // unproject from meter-space.
         let cx_m = cx_px / pixels_per_meter;
         let cy_m = cy_px / pixels_per_meter;
-        let new_center = self.projection.unproject(&WorldCoord::new(cx_m, cy_m, 0.0));
-        camera.set_target(new_center);
+        if self.start_center != self.end_center {
+            let mut center = interpolate_center(self.start_center, self.end_center, center_factor);
+            if !self.zoom_only && self.projection.is_tile_compatible() {
+                let horizontal = self.projection.unproject(&WorldCoord::new(cx_m, cy_m, 0.0));
+                center.lat = horizontal.lat;
+                center.lon = horizontal.lon;
+            }
+            camera.set_target(center);
+        }
 
         // Interpolate bearing (shortest path).
         let bearing = self.start_bearing + (self.end_bearing - self.start_bearing) * k;
@@ -619,17 +712,13 @@ struct EaseToState {
     start_pitch: f64,
 
     end_center: GeoCoord,
-    end_zoom: f64,
+    end_zoom: Option<f64>,
     end_bearing: f64,
     end_pitch: f64,
 
     duration: f64,
     elapsed: f64,
     easing: fn(f64) -> f64,
-
-    is_perspective: bool,
-    fov_y: f64,
-    viewport_height: u32,
 }
 
 impl EaseToState {
@@ -644,18 +733,13 @@ impl EaseToState {
         let start_bearing = camera.yaw();
 
         let end_center = opts.center.unwrap_or(*camera.target());
-        let wrapped_end_center = GeoCoord::from_lat_lon(
-            end_center.lat,
-            shortest_lon_target(camera.target().lon, end_center.lon),
-        );
-
         Self {
             start_center: *camera.target(),
             start_zoom,
             start_bearing,
             start_pitch: camera.pitch(),
-            end_center: wrapped_end_center,
-            end_zoom: opts.zoom.unwrap_or(start_zoom),
+            end_center,
+            end_zoom: opts.zoom,
             end_bearing: match opts.bearing {
                 Some(b) => shortest_bearing_target(start_bearing, b),
                 None => start_bearing,
@@ -664,44 +748,34 @@ impl EaseToState {
             duration: opts.duration,
             elapsed: 0.0,
             easing: opts.easing.unwrap_or(default_easing),
-            is_perspective,
-            fov_y: camera.fov_y(),
-            viewport_height: camera.viewport_height(),
         }
     }
 
     fn tick(&mut self, camera: &mut Camera, dt: f64) -> bool {
         self.elapsed += dt;
         let t = (self.elapsed / self.duration.max(1e-9)).clamp(0.0, 1.0);
-        let k = (self.easing)(t);
         let done = t >= 1.0;
 
         if done {
-            camera.set_target(self.end_center);
-            camera.set_distance(zoom_to_distance(
-                self.end_zoom,
-                self.fov_y,
-                self.viewport_height,
-                self.is_perspective,
-            ));
+            if self.start_center != self.end_center {
+                camera.set_target(self.end_center);
+            }
+            if let Some(zoom) = self.end_zoom {
+                set_zoom(camera, zoom);
+            }
             camera.set_yaw(self.end_bearing);
             camera.set_pitch(self.end_pitch);
             return true;
         }
 
-        // Center: lerp in geographic space.
-        let lat = self.start_center.lat + (self.end_center.lat - self.start_center.lat) * k;
-        let lon = self.start_center.lon + (self.end_center.lon - self.start_center.lon) * k;
-        camera.set_target(GeoCoord::from_lat_lon(lat, wrap_lon_180(lon)));
+        let k = eased_progress(self.easing, t);
+        if self.start_center != self.end_center {
+            camera.set_target(interpolate_center(self.start_center, self.end_center, k));
+        }
 
-        // Zoom.
-        let zoom = self.start_zoom + (self.end_zoom - self.start_zoom) * k;
-        camera.set_distance(zoom_to_distance(
-            zoom,
-            self.fov_y,
-            self.viewport_height,
-            self.is_perspective,
-        ));
+        if let Some(zoom) = self.end_zoom {
+            set_zoom(camera, self.start_zoom + (zoom - self.start_zoom) * k);
+        }
 
         // Bearing (shortest path, already normalized).
         camera.set_yaw(self.start_bearing + (self.end_bearing - self.start_bearing) * k);
@@ -783,9 +857,42 @@ impl CameraAnimator {
     /// If the requested transition is degenerate (no change or exceeds
     /// `max_duration`), a `jump_to` is performed instead.
     pub fn start_fly_to(&mut self, camera: &mut Camera, options: &FlyToOptions) {
+        if let Err(error) = self.try_start_fly_to(camera, options) {
+            log::warn!("Could not start camera flight: {error}");
+        }
+    }
+
+    /// Start a flight, leaving the camera and current animation unchanged on invalid input.
+    pub fn try_start_fly_to(
+        &mut self,
+        camera: &mut Camera,
+        options: &FlyToOptions,
+    ) -> Result<(), RobustnessError> {
+        let mut options = options.clone();
+        validate_pose(
+            camera,
+            &mut options.center,
+            options.zoom,
+            options.bearing,
+            options.pitch,
+        )?;
+        require_positive("curve", options.curve)?;
+        if let Some(duration) = options.duration {
+            require_finite("duration", duration)?;
+        } else if let Some(speed) = options.screen_speed {
+            require_positive("screen_speed", speed)?;
+        } else {
+            require_positive("speed", options.speed)?;
+        }
+        if let Some(duration) = options.max_duration {
+            require_finite("max_duration", duration)?;
+        }
+        if let Some(zoom) = options.min_zoom {
+            require_finite("min_zoom", zoom)?;
+        }
         self.cancel();
 
-        match FlyToState::new(camera, options) {
+        match FlyToState::new(camera, &options).filter(|state| state.duration > 0.0) {
             Some(state) => {
                 self.fly_to = Some(state);
             }
@@ -800,6 +907,7 @@ impl CameraAnimator {
                 );
             }
         }
+        Ok(())
     }
 
     /// Start a simple ease-to animation.
@@ -809,8 +917,27 @@ impl CameraAnimator {
     ///
     /// Cancels any active fly-to, ease-to, simple targets, and momentum.
     pub fn start_ease_to(&mut self, camera: &mut Camera, options: &EaseToOptions) {
-        self.cancel();
+        if let Err(error) = self.try_start_ease_to(camera, options) {
+            log::warn!("Could not start camera ease: {error}");
+        }
+    }
 
+    /// Start an ease, leaving the camera and current animation unchanged on invalid input.
+    pub fn try_start_ease_to(
+        &mut self,
+        camera: &mut Camera,
+        options: &EaseToOptions,
+    ) -> Result<(), RobustnessError> {
+        let mut options = options.clone();
+        validate_pose(
+            camera,
+            &mut options.center,
+            options.zoom,
+            options.bearing,
+            options.pitch,
+        )?;
+        require_finite("duration", options.duration)?;
+        self.cancel();
         if options.duration <= 0.0 {
             Self::apply_jump(
                 camera,
@@ -819,10 +946,10 @@ impl CameraAnimator {
                 options.bearing,
                 options.pitch,
             );
-            return;
+        } else {
+            self.ease_to = Some(EaseToState::new(camera, &options));
         }
-
-        self.ease_to = Some(EaseToState::new(camera, options));
+        Ok(())
     }
 
     /// Apply final state immediately (jump_to helper).
@@ -872,7 +999,7 @@ impl CameraAnimator {
             self.target_yaw = Some(target_yaw);
         }
         if target_pitch.is_finite() {
-            self.target_pitch = Some(target_pitch);
+            self.target_pitch = Some(target_pitch.clamp(0.0, crate::camera::MAX_PITCH));
         }
     }
 
@@ -906,7 +1033,7 @@ impl CameraAnimator {
             || self.momentum.1.abs() > MOMENTUM_EPS
     }
 
-    /// Whether a coordinated fly-to or ease-to animation is active.
+    /// Whether a coordinated fly-to animation is active.
     pub fn is_flying(&self) -> bool {
         self.fly_to.is_some()
     }
@@ -942,7 +1069,11 @@ impl CameraAnimator {
 
         // Simple independent targets.
         let smoothing = self.smoothing.max(0.0);
-        let t = 1.0 - (-smoothing * dt).exp();
+        let t = if smoothing == 0.0 {
+            1.0
+        } else {
+            -(-smoothing * dt).exp_m1()
+        };
 
         if let Some(target) = self.target_distance {
             let d = camera.distance() + (target - camera.distance()) * t;
@@ -956,7 +1087,7 @@ impl CameraAnimator {
         if let Some(target) = self.target_yaw {
             let delta = shortest_angle_delta(camera.yaw(), target);
             camera.set_yaw(camera.yaw() + delta * t);
-            if delta.abs() < ANGLE_EPS {
+            if shortest_angle_delta(camera.yaw(), target).abs() < ANGLE_EPS {
                 camera.set_yaw(target);
                 self.target_yaw = None;
             }

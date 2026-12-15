@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.2] - 2026-12-15
+
+### Added
+- Public `MapState::animate_rotate`, `stop_camera_animation`, and fallible
+  `try_ease_to` / `try_fly_to` APIs for rotation-only smoothing, interruption,
+  and explicit camera-animation validation.
+
+### Fixed
+- `ease_to` and `fly_to` preserve orbit-target altitude, including at the
+  animation endpoint and on globe projections. Omitted center and zoom
+  properties no longer rewrite the current camera pose.
+- Camera input cancels an active transition, and zero-delta camera refreshes
+  no longer advance animations or alter motion tracking.
+
 ## [0.3.1] - 2026-12-14
 
 ### Added
