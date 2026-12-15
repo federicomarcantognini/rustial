@@ -33,6 +33,116 @@ mod tests {
         assert!((a - b).abs() <= 1e-6, "expected {a} ~= {b}");
     }
 
+    #[test]
+    fn camera_ease_preserves_omitted_center_and_interpolates_altitude() {
+        let mut map = MapState::new();
+        let start = GeoCoord::new(51.0, 179.0, 20.0);
+        map.set_camera_target(start);
+        let distance = map.camera().distance();
+        map.try_ease_to(crate::EaseToOptions {
+            bearing: Some(1.0),
+            duration: 1.0,
+            ..Default::default()
+        })
+        .unwrap();
+        map.update_with_dt(0.5);
+        assert_eq!(*map.camera().target(), start);
+        assert_eq!(map.camera().distance(), distance);
+        assert!(map.camera().yaw() > 0.0);
+
+        let end = GeoCoord::new(51.0, -179.0, 60.0);
+        map.try_ease_to(crate::EaseToOptions {
+            center: Some(end),
+            duration: 1.0,
+            easing: Some(|t| t),
+            ..Default::default()
+        })
+        .unwrap();
+        map.update_with_dt(0.5);
+        assert_eq!(*map.camera().target(), GeoCoord::new(51.0, -180.0, 40.0));
+        map.update_with_dt(0.5);
+        assert_eq!(*map.camera().target(), end);
+        assert_eq!(map.camera().distance(), distance);
+        assert!(!map.is_animating());
+    }
+
+    #[test]
+    fn camera_flight_preserves_altitude_and_uses_short_dateline_path() {
+        for projection in [CameraProjection::WebMercator, CameraProjection::Globe] {
+            let mut map = MapState::new();
+            map.set_camera_projection(projection);
+            map.set_camera_target(GeoCoord::new(51.0, 179.0, 20.0));
+            let end = GeoCoord::new(51.0, -179.0, 60.0);
+            map.try_fly_to(crate::FlyToOptions {
+                center: Some(end),
+                duration: Some(1.0),
+                easing: Some(|t| t),
+                ..Default::default()
+            })
+            .unwrap();
+            map.update_camera(0.5);
+            approx_eq(map.camera().target().lon.abs(), 180.0);
+            approx_eq(map.camera().target().lat, 51.0);
+            approx_eq(map.camera().target().alt, 40.0);
+            map.update_camera(0.5);
+            assert_eq!(*map.camera().target(), end);
+        }
+    }
+
+    #[test]
+    fn rotation_animation_preserves_orbit_and_input_cancels_camera_transition() {
+        let mut map = MapState::new();
+        let target = GeoCoord::new(51.0, 17.0, 70.0);
+        map.set_camera_target(target);
+        map.set_camera_yaw(std::f64::consts::PI - 0.05);
+        map.try_fly_to(crate::FlyToOptions {
+            center: Some(GeoCoord::new(50.0, 18.0, 100.0)),
+            duration: Some(10.0),
+            ..Default::default()
+        })
+        .unwrap();
+        map.update_camera(0.25);
+        let displayed_target = *map.camera().target();
+        let displayed_distance = map.camera().distance();
+        map.animate_rotate(-std::f64::consts::PI + 0.1, 0.5)
+            .unwrap();
+        map.update_with_dt(0.01);
+        assert!(map.camera().yaw() > std::f64::consts::PI - 0.05);
+        assert_eq!(*map.camera().target(), displayed_target);
+        assert_eq!(map.camera().distance(), displayed_distance);
+
+        map.try_ease_to(crate::EaseToOptions {
+            bearing: Some(2.0),
+            duration: 1.0,
+            ..Default::default()
+        })
+        .unwrap();
+        map.handle_input(InputEvent::pan(10.0, 0.0));
+        assert!(!map.is_animating());
+    }
+
+    #[test]
+    fn zero_delta_camera_refresh_does_not_advance_animation_or_motion_history() {
+        let mut map = MapState::new();
+        map.set_camera_target(GeoCoord::new(0.0, 0.0, 30.0));
+        map.update_camera(0.1);
+        map.try_ease_to(crate::EaseToOptions {
+            bearing: Some(1.0),
+            duration: 1.0,
+            ..Default::default()
+        })
+        .unwrap();
+        map.update_camera(0.25);
+        let yaw = map.camera().yaw();
+        let delta = map.camera_zoom_delta;
+        let samples = map.camera_motion_samples.len();
+        map.update_camera(0.0);
+        assert_eq!(map.camera().yaw(), yaw);
+        assert_eq!(map.camera_zoom_delta, delta);
+        assert_eq!(map.camera_motion_samples.len(), samples);
+        assert!(map.is_animating());
+    }
+
     struct StaticVectorTileSource {
         queued: Mutex<Vec<rustial_math::TileId>>,
         response: TileResponse,

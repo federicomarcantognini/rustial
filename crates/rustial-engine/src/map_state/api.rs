@@ -662,18 +662,8 @@ impl MapState {
     /// from drifting into a different world copy, which would cause
     /// tile selection to diverge and tiles to stop rendering.
     pub fn try_set_camera_target(&mut self, target: GeoCoord) -> Result<(), RobustnessError> {
-        if !target.lat.is_finite() || !target.lon.is_finite() || !target.alt.is_finite() {
-            return Err(RobustnessError::NonFinite {
-                parameter: "target",
-            });
-        }
-        if target.lat.abs() > 90.0 {
-            return Err(RobustnessError::InvalidBounds {
-                reason: "camera target latitude must be within -90 to 90 degrees",
-            });
-        }
-        let wrapped = GeoCoord::new(target.lat, wrap_lon_180(target.lon), target.alt);
-        self.camera.set_target(wrapped);
+        self.camera
+            .set_target(crate::camera_animator::normalize_target(target)?);
         Ok(())
     }
 

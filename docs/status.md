@@ -1,6 +1,6 @@
 # Rustial — Live Status
 
-_Last updated: 2026-12-14_
+_Last updated: 2026-12-15_
 
 This is the concise, current snapshot. [roadmap.md](./roadmap.md) is the
 canonical plan; [style-spec-compatibility.md](./style-spec-compatibility.md)
@@ -10,7 +10,7 @@ records style parsing and resolution coverage.
 
 | Area | State | Notes |
 |---|---|---|
-| Workspace | Rustial 0.3.1 | Rust 1.97.1, Bevy 0.20.1, WGPU 30.0.2. |
+| Workspace | Rustial 0.3.2 | Rust 1.97.1, Bevy 0.20.1, WGPU 30.0.2. |
 | Engine boundary | Stable | `rustial-engine` owns geospatial state and frame output; it has no Bevy/WGPU dependency. |
 | Renderers | Separate | Bevy and WGPU consume engine output; Scena is a separate optional backend. |
 | Engine source layout | Grouped | `camera/`, `formats/`, `geometry/`, `interaction/`, `tiles/`, and `contracts/` group related modules; `layers/`, `map_state/`, `math/`, `models/`, `style/`, `symbols/`, `terrain/`, and `visualization/` remain dedicated domains. |

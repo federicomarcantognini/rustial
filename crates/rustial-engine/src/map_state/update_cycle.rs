@@ -23,6 +23,7 @@ impl MapState {
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         target.lat.to_bits().hash(&mut hasher);
         target.lon.to_bits().hash(&mut hasher);
+        target.alt.to_bits().hash(&mut hasher);
         self.camera.distance().to_bits().hash(&mut hasher);
         self.camera.pitch().to_bits().hash(&mut hasher);
         self.camera.yaw().to_bits().hash(&mut hasher);
