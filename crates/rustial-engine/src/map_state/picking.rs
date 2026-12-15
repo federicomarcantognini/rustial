@@ -192,7 +192,9 @@ impl MapState {
         let mut seen = HashSet::new();
 
         for layer in self.layers.iter() {
-            if !layer.visible() || layer.kind() != LayerKind::Vector {
+            // Source queries describe loaded source data. Layer visibility
+            // affects rendered queries, but must not hide source features.
+            if layer.kind() != LayerKind::Vector {
                 continue;
             }
 
@@ -619,10 +621,13 @@ impl MapState {
             }
 
             // Local features on the runtime layer.
-            let candidate_bounds = rustial_math::GeoBounds::new(
-                rustial_math::GeoCoord::from_lat_lon(a.lat.min(b.lat), a.lon),
-                rustial_math::GeoCoord::from_lat_lon(a.lat.max(b.lat), b.lon),
-            );
+            let (west, east) = if bbox.crosses_antimeridian {
+                (bbox.max_lon, bbox.min_lon)
+            } else {
+                (bbox.min_lon, bbox.max_lon)
+            };
+            let candidate_bounds =
+                rustial_math::GeoBounds::from_coords(west, bbox.min_lat, east, bbox.max_lat);
             for idx in vector_layer.feature_candidates(candidate_bounds) {
                 let feature = &vector_layer.features.features[idx];
                 if geometry_intersects_bbox(&feature.geometry, &bbox) {

@@ -1,6 +1,6 @@
 //! Bevy `Image` construction and parent-texture cropping.
 
-use super::cache::{UploadedTextureKey, UploadedTileTextures};
+use super::cache::{UploadedRasterTexture, UploadedTextureKey, UploadedTileTextures};
 use super::RGBA_CHANNELS;
 use bevy::asset::RenderAssetUsages;
 use bevy::prelude::*;
@@ -16,8 +16,10 @@ pub(crate) fn get_or_create_uploaded_image(
     target_tile: TileId,
     actual_tile: TileId,
 ) -> Option<Handle<Image>> {
-    if let Some(handle) = texture_cache.handles.get(&texture_key) {
-        return Some(handle.clone());
+    if let Some(texture) = texture_cache.handles.get(&texture_key) {
+        if texture.matches(img) {
+            return Some(texture.handle.clone());
+        }
     }
 
     let expected_len = (img.width as usize)
@@ -70,7 +72,9 @@ pub(crate) fn get_or_create_uploaded_image(
             },
         };
         let handle = images.add(image);
-        texture_cache.handles.insert(texture_key, handle.clone());
+        texture_cache
+            .handles
+            .insert(texture_key, UploadedRasterTexture::new(handle.clone(), img));
         return Some(handle);
     };
 
@@ -80,7 +84,9 @@ pub(crate) fn get_or_create_uploaded_image(
     let image = build_single_level_bevy_image(final_width, final_height, final_data);
 
     let handle = images.add(image);
-    texture_cache.handles.insert(texture_key, handle.clone());
+    texture_cache
+        .handles
+        .insert(texture_key, UploadedRasterTexture::new(handle.clone(), img));
     Some(handle)
 }
 

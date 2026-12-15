@@ -61,7 +61,7 @@ documentation synchronized before any future release is declared complete.
 
 In short:
 
-1. Rustial is at workspace version `0.3.2`. Public publication/tag state must be
+1. Rustial is at workspace version `0.4.0`. Public publication/tag state must be
   checked separately during release preparation.
 2. All dedicated vector-layer GPU pipelines (line, fill, circle, heatmap,
    fill-extrusion, symbol) are complete in WGPU, including line-pattern and
@@ -476,7 +476,7 @@ The release execution has been completed:
 
 ### Current publication status
 
-The checked-in workspace declares `0.3.2`. Treat crates.io publication as
+The checked-in workspace declares `0.4.0`. Treat crates.io publication as
 unverified for roadmap purposes until a release validation log, git tag,
 workspace manifest version, changelog entry, and crates.io state all match.
 
@@ -819,17 +819,17 @@ can deliver.
 | Shadow rendering | No shadow maps — Mapbox has cascaded shadow maps (CSM) for buildings and terrain | Realism for 3D scenes |
 | Lighting model | Hardcoded directional sun in fill-extrusion/model shaders — no configurable ambient/directional/flat lights, no PBR materials | Style-driven scene lighting |
 | Style transitions | No timed interpolation of paint/layout property changes — camera animations exist but style properties snap | Smooth visual updates |
-| Weather effects | GPU precipitation particle system (rain + snow) with vignette | Atmospheric realism ✅ |
-| Raster particle / flow | No wind/flow/current visualization on raster data | Scientific / weather use cases |
-| Indoor mapping | No floor detection, floor picker, or indoor feature parsing | Building interiors |
-| Custom GPU layer API | `LayerKind::Custom` exists at engine level but no API to inject user shaders into the render loop | Extensibility |
+| Weather effects | WGPU has precipitation particles; Bevy has no matching runtime or style integration | Atmospheric realism |
+| Raster particle / flow | WGPU pipeline and engine flow data exist; Bevy has no raster-array upload or particle advection | Scientific / weather use cases |
+| Indoor mapping | Core footprint/level selection and a Bevy floor-picker UI exist; automatic vector-tile parsing and style wiring remain open | Building interiors |
+| Custom GPU layer API | Bevy offers `PainterSet::CustomScene` for host-managed ECS geometry/materials; no raw render-pass callback exists | Extensibility |
 | Free camera | ~~Pitch/bearing orbit model only~~ — quaternion-based `FreeCamera` now ships alongside the orbit `Camera` with `from_orbit()` interop for seamless mode switches. | Cinematic camera paths (resolved) |
 | Additional projections | 9 projections (Mercator, Globe, VerticalPerspective, Equirectangular, AlbersEqualAreaConic, LambertConformalConic, EqualEarth, NaturalEarth, WinkelTripel) vs Mapbox's 10 | Cartographic flexibility |
 | Layer draping on terrain | No render-to-texture draping of vector/raster layers onto 3D terrain | Fill/line on terrain |
 | Collision spatial index | ~~Label collision is O(n²) brute-force~~ — `symbols::grid_index::GridIndex<T>` (public `Aabb2`/`GridIndex`) now backs `SymbolPlacementEngine::place_candidates` with O(n) amortised queries. 12 unit tests. | Performance with dense labels (resolved) |
-| SVG icon rasterization | No SVG-to-SDF or SVG-to-texture pipeline for symbol icons | Icon support |
+| SVG icon rasterization | Bevy `SymbolIconProvider::register_svg` supports color RGBA and SDF textures; automatic atlas packing remains open | Icon support |
 | Draco/meshopt mesh compression | No compressed 3D model loading | Large 3D model efficiency |
-| Cooperative gestures | No Ctrl+scroll or two-finger-to-pan enforcement | Embedded map UX |
+| Cooperative gestures | Bevy supports Ctrl+scroll and two-finger touch gating with an overlay prompt | Embedded map UX (implemented) |
 | Slot-based layer ordering | ~~Layer order is stack-based~~ — `LayerSlot::{Bottom, Middle, Top}` now ships in `rustial_engine::style`; `StyleDocument::add_layer` places slotted layers in rank order (`Bottom` → `Middle` → `Top` → un-slotted) while preserving insertion order within each slot. Style-JSON `"slot"` field parsed. 9 unit tests. | Style composability (resolved) |
 | Debug / devtools | Env-var traces only — no wireframe overlay, tile borders, GPU profiling | Developer experience |
 
@@ -858,33 +858,33 @@ The highest-impact visual gaps. These are what users notice first.
 
 ---
 
-### Phase 8 — Advanced features — `LATER`
+### Phase 8 — Advanced features — `IN PROGRESS`
 
 Features that bring Rustial to full Mapbox v3 parity and beyond.
 
 | Item | Description | Priority |
 |------|-------------|----------|
-| Weather / precipitation | GPU particle system for rain and snow. Density, intensity, direction, droplet/flake size. Screen-space vignette effect. Style-spec integration. | Tier 1 — `DONE` |
+| Weather / precipitation | Engine config + style-spec integration and a WGPU particle pipeline exist. No Bevy precipitation runtime, screen-space vignette or style-to-Bevy effect wiring. | Tier 1 — `PARTIAL` |
 | Spatial predicates & geometry algorithms | `point_in_polygon`, `point_in_ring`, `geometry_contains_point`, `segments_intersect`, `segment_intersection`, `polygon_intersects_polygon`, `line_intersects_polygon`, `point_in_multi_polygon`. Distance ops: `point_to_segment_distance`, `point_to_line_distance`, `nearest_point_on_line`, `geometry_distance`. Computational geometry: `convex_hull` (Andrew's monotone chain), `polylabel` (pole of inaccessibility for label placement), `clip_line_to_bbox` (Cohen–Sutherland), `clip_polygon_to_bbox` (Sutherland–Hodgman), `classify_rings` (MVT ring classification). `Geometry::contains_point()` / `Geometry::distance_to()` trait extensions. `BoolExpression::Within(Geometry)` and `NumericExpression::Distance(Geometry)` spatial filter expressions. 53 unit tests. | Tier 1 — `DONE` |
-| Raster particle / flow | GPU-accelerated particle advection on raster wind/current data. Raster-array source type for multi-band data. `FlowField` velocity grid, `RasterParticleConfig` / `ComputedRasterParticle` types, `RasterArraySource` + `RasterParticleStyleLayer` in the style system, WGSL compute-shader advection with ping-pong trail textures, 4-pass pipeline (fade → draw → advect → composite), Bevy integration. 11 unit tests (6 engine + 5 pipeline). | Tier 1 — `DONE` |
+| Raster particle / flow | Engine flow/config/style types and WGPU pipeline exist. Bevy does not currently upload raster arrays or run particle advection. | Tier 1 — `PARTIAL` |
 | Free camera API | Quaternion-based `FreeCamera` alongside the existing orbit camera. Arbitrary position, orientation, up vector. `setFreeCameraOptions()` / `getFreeCameraOptions()`. Shipped as `rustial_engine::FreeCamera` (re-exported from facade) with `new()`, `from_orbit()`, `look_at()`, per-axis getters (`forward`/`up`/`right`), camera-relative and absolute view matrices, perspective/ortho switching, and 11 unit tests. | Tier 2 — `DONE` |
-| Custom GPU layer API | `LayerKind::Custom` callback receives `&wgpu::RenderPass`, depth texture, camera uniforms. Users can inject arbitrary shaders (three.js equivalent for Rust). | Tier 2 |
-| Indoor mapping | Building footprint detection via viewport intersection. Floor data model, active-floor strategy, floor-picker UI component. Vector tile indoor feature parsing. | Tier 2 |
+| Custom GPU layer API | Bevy exposes `PainterSet::CustomScene`, ordered after core scene sync and before overlays. Hosts can schedule custom ECS geometry/material updates there and register Bevy `Material` implementations. There is no raw render-pass callback contract. | Tier 2 — `PARTIAL` |
+| Indoor mapping | Core provides building footprints, viewport intersection, active-level state and a level-tag filter. Bevy provides an `IndoorFloorPicker` UI node. Automatic indoor vector-tile parsing and wiring the picker to style reevaluation remain open. | Tier 2 — `PARTIAL` |
 | Collision spatial index | Replace O(n²) brute-force collision with grid-based spatial index (matching Mapbox `grid_index.ts`). O(n log n) symbol placement. `GridIndex<T>` + `Aabb2` in `rustial_engine::symbols::grid_index`; cell size tied to `meters_per_pixel` (~64 px of world extent). 12 unit tests incl. brute-force equivalence on 500-box random workload. | Tier 2 — `DONE` |
-| SVG icon pipeline | `resvg` or `usvg` integration for SVG → RGBA rasterization. SDF distance-transform option for scalable icons. Atlas packing. | Tier 3 |
-| Additional projections | Albers, Lambert Conformal Conic, Equal Earth, Natural Earth, Winkel Tripel. Tile-transform and resample utilities per projection. **Projections complete** — all 5 shipped: `AlbersEqualAreaConic` (equal-area conic), `LambertConformalConic` (conformal conic), `EqualEarth` (equal-area pseudocylindrical, Šavrič–Patterson–Jenny 2018), `NaturalEarth` (compromise pseudocylindrical, Patterson 2007 / Šavrič et al. 2011 polynomial), and `WinkelTripel` (compromise modified azimuthal, Winkel 1921, with 2-D Newton inverse). Each with full round-trip, symmetry, and scale-factor tests (10 + 10 + 8 + 9 + 10 = 47 tests). Remaining: per-projection tile-transform utilities. | Tier 3 |
-| Draco / meshopt decompression | `draco-rs` and `meshoptimizer` for compressed glTF mesh data. Transparent decompression in model loader. | Tier 3 |
+| SVG icon pipeline | Bevy's `SymbolIconProvider::register_svg()` rasterizes SVG to color RGBA or linear R8 SDF textures, then registers them with the same symbol path as raster sprites. Existing sprite-sheet registration supplies atlas crops; automatic atlas packing is still open. | Tier 3 — `PARTIAL` |
+| Additional projections | All five named projections are implemented. Core now exposes a segmented, UV-mapped tile projection mesh generator; renderer integration and projection-specific adaptive resampling/validation remain open. | Tier 3 — `PARTIAL` |
+| Draco / meshopt decompression | glTF import rejects unsupported compression extensions; no Draco or meshopt decompressor is wired into the loader. | Tier 3 — `OPEN` |
 | Slot-based layer ordering | Named insertion slots (`bottom`, `middle`, `top`) for Standard-style composability. `addLayer(layer, { slot: 'middle' })`. Shipped as `rustial_engine::LayerSlot` (`Bottom`/`Middle`/`Top` with `rank()`, `as_str()`, `from_str_ci()`), `StyleLayerMeta::slot: Option<LayerSlot>`, `StyleDocument::add_layer_in_slot()`, `layer_slot()`, `layer_ids_in_slot()`. Slotted layers sort by rank; un-slotted layers are appended on top (preserves legacy behaviour). Style-JSON `"slot"` field parsed case-insensitively with invalid-value error. 9 unit tests. | Tier 3 — `DONE` |
-| Cooperative gestures | Configurable Ctrl+scroll requirement and two-finger-to-pan enforcement. Overlay prompt. | Tier 3 |
+| Cooperative gestures | Bevy supports configurable Ctrl+scroll and two-finger touch gating, with a built-in prompt and public status resource. | Tier 3 — `DONE` |
 
 ### Acceptance criteria
 
-- rain/snow particles render at 60 FPS with configurable density ✅
+- Bevy rain/snow particles render at 60 FPS with configurable density — open
 - spatial predicates (point-in-polygon, intersection, containment, distance) with 53 passing tests ✅
-- wind flow visualization animates on raster weather data
+- Bevy wind flow visualization animates on raster weather data — open
 - free camera can orbit, fly through, and look in any direction
-- custom layers can draw arbitrary geometry in the map's coordinate space
-- indoor floor picker selects and displays correct floor
+- a Bevy custom shader callback draws arbitrary geometry in map coordinates — open
+- indoor vector-tile parsing and floor picker select and display the correct floor — open
 - symbol placement with 10K+ labels stays under 2ms per frame
 
 ---

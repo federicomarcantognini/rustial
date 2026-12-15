@@ -179,7 +179,9 @@ impl MapState {
         };
         self.camera.try_set_distance(distance)?;
         self.camera.try_set_pitch(pitch)?;
-        self.camera.try_set_yaw(yaw)
+        self.camera.try_set_yaw(yaw)?;
+        self.stop_camera_animation();
+        Ok(())
     }
 
     /// Infallible [`Self::try_set_camera_orbit`]; invalid input is logged and
@@ -311,6 +313,66 @@ mod tests {
             .try_set_camera_target(GeoCoord::new(51.0, 17.0, f64::NAN))
             .is_err());
         assert_eq!(map.camera.target().alt, 35.0);
+    }
+
+    #[test]
+    fn terrain_ray_is_invariant_to_direction_magnitude() {
+        use std::sync::Mutex;
+
+        #[derive(Default)]
+        struct ConstantElevationSource(Mutex<Vec<rustial_math::TileId>>);
+
+        impl crate::terrain::ElevationSource for ConstantElevationSource {
+            fn request(&self, id: rustial_math::TileId) {
+                self.0.lock().unwrap().push(id);
+            }
+
+            fn poll(
+                &self,
+            ) -> Vec<(
+                rustial_math::TileId,
+                Result<rustial_math::ElevationGrid, crate::terrain::TerrainError>,
+            )> {
+                self.0
+                    .lock()
+                    .unwrap()
+                    .drain(..)
+                    .map(|tile| {
+                        (
+                            tile,
+                            Ok(
+                                rustial_math::ElevationGrid::from_data(tile, 4, 4, vec![100.0; 16])
+                                    .unwrap(),
+                            ),
+                        )
+                    })
+                    .collect()
+            }
+        }
+
+        let tile = rustial_math::TileId::new(0, 0, 0);
+        let mut terrain = crate::terrain::TerrainManager::new(
+            crate::terrain::TerrainConfig {
+                enabled: true,
+                source: Box::new(ConstantElevationSource::default()),
+                mesh_resolution: 4,
+                ..Default::default()
+            },
+            16,
+        );
+        terrain.update_with_tiles(&[tile], 0, CameraProjection::WebMercator);
+        terrain.update_with_tiles(&[tile], 0, CameraProjection::WebMercator);
+
+        let mut map = MapState::new();
+        map.set_camera_target(GeoCoord::from_lat_lon(0.0, 0.0));
+        map.set_camera_distance(1_000.0);
+        map.set_terrain(terrain);
+
+        let origin = DVec3::new(0.0, 0.0, 1_000.0);
+        let unit = map.ray_to_geo_on_terrain(origin, -DVec3::Z).unwrap();
+        let scaled = map.ray_to_geo_on_terrain(origin, -DVec3::Z * 0.1).unwrap();
+        assert!((unit.alt - 100.0).abs() < 1e-6);
+        assert!((scaled.alt - unit.alt).abs() < 1e-6);
     }
 
     #[test]

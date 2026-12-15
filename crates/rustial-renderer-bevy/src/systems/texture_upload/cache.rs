@@ -1,8 +1,9 @@
 //! Uploaded tile / hillshade texture handle caches.
 
 use bevy::prelude::*;
-use rustial_engine::TileId;
+use rustial_engine::{DecodedImage, TileId};
 use std::collections::HashMap;
+use std::sync::{Arc, Weak};
 
 /// Cache key for Bevy `Image` assets derived from decoded tile imagery.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -24,8 +25,33 @@ pub(crate) enum UploadedTextureKey {
 /// many child quads without allocating per-child cropped images.
 #[derive(Resource, Default)]
 pub struct UploadedTileTextures {
-    pub(crate) handles: HashMap<UploadedTextureKey, Handle<Image>>,
+    pub(crate) handles: HashMap<UploadedTextureKey, UploadedRasterTexture>,
     pub(crate) fallback_unused_frames: HashMap<UploadedTextureKey, u32>,
+}
+
+pub(crate) struct UploadedRasterTexture {
+    pub(crate) handle: Handle<Image>,
+    pub(crate) opaque: bool,
+    data: Weak<Vec<u8>>,
+    width: u32,
+    height: u32,
+}
+
+impl UploadedRasterTexture {
+    pub(crate) fn new(handle: Handle<Image>, image: &DecodedImage) -> Self {
+        Self {
+            handle,
+            opaque: image.is_opaque(),
+            data: Arc::downgrade(&image.data),
+            width: image.width,
+            height: image.height,
+        }
+    }
+
+    pub(crate) fn matches(&self, image: &DecodedImage) -> bool {
+        self.data.as_ptr() == Arc::as_ptr(&image.data)
+            && (self.width, self.height) == (image.width, image.height)
+    }
 }
 
 impl UploadedTileTextures {

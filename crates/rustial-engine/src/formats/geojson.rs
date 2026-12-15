@@ -43,7 +43,7 @@ pub fn parse_geojson_in_crs(input: &str, crs: &CrsInfo) -> Result<FeatureCollect
 pub(crate) struct ParsedGeoJson {
     pub(crate) features: FeatureCollection,
     pub(crate) crs: CrsInfo,
-    pub(crate) source_bounds: Option<[f64; 4]>,
+    pub(crate) feature_source_bounds: Vec<Option<[f64; 4]>>,
 }
 
 pub(crate) fn parse_geojson_document(
@@ -61,10 +61,15 @@ pub(crate) fn parse_geojson_document(
         declared_source: override_crs.is_none().then(|| crs.clone()),
     };
     let kind = type_name(&value)?;
+    let mut feature_source_bounds = Vec::new();
     let features = match kind {
         "FeatureCollection" => array_member(&value, "features")?
             .iter()
-            .map(|feature| parse_feature(feature, &mut parser))
+            .map(|value| {
+                let feature = parse_feature(value, &mut parser)?;
+                feature_source_bounds.push(parser.bounds.take());
+                Ok::<_, GeoJsonError>(feature)
+            })
             .collect::<Result<Vec<_>, _>>()?,
         "Feature" => vec![parse_feature(&value, &mut parser)?],
         _ => vec![Feature {
@@ -72,10 +77,13 @@ pub(crate) fn parse_geojson_document(
             properties: Default::default(),
         }],
     };
+    if kind != "FeatureCollection" {
+        feature_source_bounds.push(parser.bounds);
+    }
     Ok(ParsedGeoJson {
         features: FeatureCollection { features },
         crs,
-        source_bounds: parser.bounds,
+        feature_source_bounds,
     })
 }
 
@@ -373,7 +381,7 @@ mod tests {
         let parsed = parse_geojson_document(input, None).unwrap();
         assert_eq!(parsed.crs.epsg_code(), Some(3035));
         assert_eq!(
-            parsed.source_bounds,
+            parsed.feature_source_bounds[0],
             Some([4321000.0, 3210000.0, 4321000.0, 3210000.0])
         );
         let Geometry::Point(point) = &parsed.features.features[0].geometry else {

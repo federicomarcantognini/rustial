@@ -108,6 +108,7 @@ impl TileSyncState {
 ///
 /// Tiles are authored in a sticky origin frame. The camera chases
 /// `scene_world_origin - sticky`, so tile nodes stay put during fly_to.
+/// Returns false when structural changes have been deferred to a later frame.
 pub(crate) fn sync_tiles(
     scene: &mut Scene,
     assets: &Assets,
@@ -115,7 +116,7 @@ pub(crate) fn sync_tiles(
     unit_quad: scena::GeometryHandle,
     tiles: &mut TileSyncState,
     sticky: DVec3,
-) -> Result<(), LookupError> {
+) -> Result<bool, LookupError> {
     let projection = state.camera().projection();
 
     let desired: HashMap<TileRenderKey, &VisibleTile> = state
@@ -135,6 +136,7 @@ pub(crate) fn sync_tiles(
         MAX_STRUCTURAL_CHANGES
     };
     let mut structural_changes = 0usize;
+    let mut complete = true;
 
     let stale: Vec<TileRenderKey> = tiles
         .nodes
@@ -144,6 +146,7 @@ pub(crate) fn sync_tiles(
         .collect();
     for key in stale {
         if structural_changes >= structural_budget {
+            complete = false;
             break;
         }
         if let Some(entry) = tiles.nodes.remove(&key) {
@@ -163,13 +166,15 @@ pub(crate) fn sync_tiles(
                 scene.set_transform(entry.node, transform)?;
                 entry.transform = transform;
             }
-            // Colour updates are deferred: recreating the mesh node forces a
-            // full GPU prepare. Placeholder → imagery colour can lag.
-            let _ = (entry.color_key, color_key, material);
+            if entry.color_key != color_key {
+                scene.set_mesh_material(entry.node, material)?;
+                entry.color_key = color_key;
+            }
             continue;
         }
 
         if structural_changes >= structural_budget {
+            complete = false;
             continue;
         }
 
@@ -185,7 +190,7 @@ pub(crate) fn sync_tiles(
         );
     }
 
-    Ok(())
+    Ok(complete)
 }
 
 fn tile_transform(tile_id: TileId, projection: CameraProjection, origin: DVec3) -> Transform {

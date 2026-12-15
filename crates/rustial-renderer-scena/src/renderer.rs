@@ -45,10 +45,8 @@ pub struct ScenaMapRenderer {
     unit_quad: GeometryHandle,
     tiles: TileSyncState,
     last_plan: PainterPlan,
-    /// Fingerprint of the last synced visible-tile geometry set.
-    last_tile_set_fingerprint: u64,
-    /// Previous frame's animation flag (detect fly_to completion).
-    was_animating: bool,
+    /// Fingerprint of the last fully synced visible tiles.
+    last_tile_set_fingerprint: Option<u64>,
     /// Last `prepare_with_assets` duration (milliseconds).
     last_prepare_ms: f64,
     /// Last `render_active` duration (milliseconds).
@@ -100,8 +98,7 @@ impl ScenaMapRenderer {
             unit_quad,
             tiles: TileSyncState::new(),
             last_plan: PainterPlan::default(),
-            last_tile_set_fingerprint: 0,
-            was_animating: false,
+            last_tile_set_fingerprint: None,
             last_prepare_ms: 0.0,
             last_render_ms: 0.0,
         })
@@ -113,16 +110,14 @@ impl ScenaMapRenderer {
         self.camera = sync_camera(&mut self.scene, self.camera, state, sticky)?;
 
         // Mesh add/remove forces a full scena GPU prepare. Bootstrap once,
-        // freeze during fly_to, then refresh once when the camera settles so
-        // the destination tiles appear without mid-flight thrash.
+        // freeze during fly_to, then refresh when the camera settles or new
+        // imagery arrives while idle.
         let fingerprint = visible_tile_fingerprint(state);
-        let became_idle = self.was_animating && !state.is_animating();
-        self.was_animating = state.is_animating();
         let should_sync = self.tiles.is_empty()
             || rebased
-            || (became_idle && fingerprint != self.last_tile_set_fingerprint);
+            || (!state.is_animating() && Some(fingerprint) != self.last_tile_set_fingerprint);
         if should_sync {
-            sync_tiles(
+            let complete = sync_tiles(
                 &mut self.scene,
                 &self.assets,
                 state,
@@ -130,7 +125,7 @@ impl ScenaMapRenderer {
                 &mut self.tiles,
                 sticky,
             )?;
-            self.last_tile_set_fingerprint = fingerprint;
+            self.last_tile_set_fingerprint = complete.then_some(fingerprint);
         }
 
         let has_hillshade = !state.hillshade_rasters().is_empty();
@@ -203,23 +198,18 @@ impl ScenaMapRenderer {
 
 fn visible_tile_fingerprint(state: &MapState) -> u64 {
     let mut hasher = DefaultHasher::new();
-    let mut ids: Vec<_> = state
-        .visible_tiles()
-        .iter()
-        .map(|tile| {
-            if tile.actual.zoom > tile.target.zoom {
-                tile.actual
-            } else {
-                tile.target
-            }
-        })
-        .collect();
-    ids.sort_by_key(|id| (id.zoom, id.x, id.y));
-    ids.len().hash(&mut hasher);
-    for id in ids {
-        id.zoom.hash(&mut hasher);
-        id.x.hash(&mut hasher);
-        id.y.hash(&mut hasher);
+    let tiles = state.visible_tiles();
+    tiles.len().hash(&mut hasher);
+    for tile in tiles {
+        tile.target.hash(&mut hasher);
+        tile.actual.hash(&mut hasher);
+        if let Some(image) = tile
+            .data
+            .as_ref()
+            .and_then(rustial_engine::TileData::as_raster)
+        {
+            std::sync::Arc::as_ptr(&image.data).hash(&mut hasher);
+        }
     }
     hasher.finish()
 }

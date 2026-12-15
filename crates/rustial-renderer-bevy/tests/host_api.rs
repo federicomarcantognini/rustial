@@ -321,6 +321,54 @@ fn map_state_resource_deref_is_the_host_handle() {
 }
 
 #[test]
+fn bevy_ticks_host_camera_animation_before_syncing_the_camera() {
+    use bevy::time::TimeUpdateStrategy;
+    use std::time::Duration;
+
+    let mut app = headless_app();
+    app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
+        250,
+    )));
+    app.add_plugins(RustialBevyPlugin);
+    app.update();
+
+    let start = GeoCoord::new(51.0, 17.0, 40.0);
+    let end = GeoCoord { alt: 80.0, ..start };
+    let distance = 300.0;
+    {
+        let mut map = app.world_mut().resource_mut::<MapStateResource>();
+        map.jump_to(start, distance, Some(0.3), Some(0.0));
+        map.try_ease_to(rustial_engine::EaseToOptions {
+            center: Some(end),
+            duration: 1.0,
+            easing: Some(|t| t),
+            ..Default::default()
+        })
+        .unwrap();
+    }
+    app.update();
+    {
+        let mut map = app.world_mut().resource_mut::<MapStateResource>();
+        let target = *map.camera().target();
+        assert_eq!(target.alt, 50.0);
+        map.animate_rotate(0.75, 0.6).unwrap();
+    }
+    app.update();
+
+    let world = app.world_mut();
+    let map = world.resource::<MapStateResource>();
+    assert_eq!(map.scene_world_origin().z, 50.0);
+    assert_eq!(map.camera().distance(), distance);
+    assert!(map.camera().yaw() > 0.0 && map.camera().yaw() < 0.75);
+    let eye = map.camera().eye_offset().as_vec3();
+    let rendered = world
+        .query_filtered::<&GlobalTransform, With<MapCamera>>()
+        .single(world)
+        .unwrap();
+    assert!((rendered.translation() - eye).length() < 1e-4);
+}
+
+#[test]
 fn headless_engine_tessellates_vector_layer_without_host_set() {
     let mut app = headless_app();
     app.insert_resource(RustialBevyConfig {

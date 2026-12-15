@@ -3,7 +3,7 @@ use crate::geometry::{Feature, FeatureCollection, Geometry, PropertyValue};
 use crate::layer::LayerId;
 use crate::layers::FeatureProvenance;
 use crate::query::{
-    bbox_overlaps, feature_id_for_feature, geometry_bbox, merge_bboxes_conservative, GeoBBox,
+    bbox_overlaps, geometry_bbox, merge_bboxes_conservative, streamed_feature_content_id, GeoBBox,
 };
 use crate::style::{feature_matches_filter, StyleEvalContext};
 use crate::symbols::{PlacedSymbol, SymbolAssetDependencies};
@@ -366,10 +366,11 @@ pub(crate) fn build_streamed_vector_layer_payload(
 
 /// Derive the feature id for a streamed vector feature.
 ///
-/// Use the same stable id contract as general query paths so streamed tiles
-/// deduplicate identical features consistently across tile boundaries.
-fn streamed_feature_id(feature: &Feature, local_index: usize) -> String {
-    feature_id_for_feature(feature, local_index)
+/// Use content identity when the source has no id so duplicate copies in
+/// adjacent tiles deduplicate consistently. The local index remains the query
+/// result's tile-local feature index, not part of this cross-tile identity.
+fn streamed_feature_id(feature: &Feature, _local_index: usize) -> String {
+    streamed_feature_content_id(feature)
 }
 
 pub(crate) fn fingerprint_tile_query_features(features: &[TileQueryFeature]) -> u64 {

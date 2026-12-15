@@ -20,6 +20,29 @@ pub enum ProjectionSupport {
     Experimental,
 }
 
+/// Projection-specific vertices for a slippy-map tile.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TileProjectionMesh {
+    /// Projected positions in row-major order, from the north-west corner.
+    pub positions: Vec<[f64; 3]>,
+    /// Normalized tile coordinates corresponding to `positions`.
+    pub uvs: Vec<[f32; 2]>,
+    /// Triangle indices for the sampled grid.
+    pub indices: Vec<u32>,
+    /// Horizontal subdivision count.
+    pub segments_x: u16,
+    /// Vertical subdivision count.
+    pub segments_y: u16,
+}
+
+/// Error returned when a projected tile grid cannot be represented safely.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum TileProjectionMeshError {
+    /// Tile-grid segment counts must be between 1 and 256.
+    #[error("tile projection grid segments must be in 1..=256")]
+    InvalidSegments,
+}
+
 /// Camera-facing map projection selection.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub enum CameraProjection {
@@ -225,6 +248,51 @@ impl CameraProjection {
         let mid_lat = (bounds.north() + bounds.south()) * 0.5;
         let mid_lon = (bounds.east() + bounds.west()) * 0.5;
         self.project_position(&GeoCoord::from_lat_lon(mid_lat, mid_lon))
+    }
+
+    /// Project a slippy-map tile into a subdivided mesh for this projection.
+    ///
+    /// Subdivision is required for curved projections and for planar
+    /// projections whose tile edges are not straight in projected space.
+    /// Segment counts are capped to keep accidental allocations bounded.
+    pub fn project_tile_grid(
+        &self,
+        tile: &TileId,
+        segments_x: u16,
+        segments_y: u16,
+    ) -> Result<TileProjectionMesh, TileProjectionMeshError> {
+        if !(1..=256).contains(&segments_x) || !(1..=256).contains(&segments_y) {
+            return Err(TileProjectionMeshError::InvalidSegments);
+        }
+        let columns = usize::from(segments_x) + 1;
+        let rows = usize::from(segments_y) + 1;
+        let mut positions = Vec::with_capacity(columns * rows);
+        let mut uvs = Vec::with_capacity(columns * rows);
+        for y in 0..rows {
+            let v = y as f64 / f64::from(segments_y);
+            for x in 0..columns {
+                let u = x as f64 / f64::from(segments_x);
+                positions.push(self.project_tile_corner(tile, u, v));
+                uvs.push([u as f32, v as f32]);
+            }
+        }
+        let mut indices = Vec::with_capacity(usize::from(segments_x) * usize::from(segments_y) * 6);
+        for y in 0..usize::from(segments_y) {
+            for x in 0..usize::from(segments_x) {
+                let a = (y * columns + x) as u32;
+                let b = a + 1;
+                let c = a + columns as u32;
+                let d = c + 1;
+                indices.extend_from_slice(&[a, c, b, b, c, d]);
+            }
+        }
+        Ok(TileProjectionMesh {
+            positions,
+            uvs,
+            indices,
+            segments_x,
+            segments_y,
+        })
     }
 }
 

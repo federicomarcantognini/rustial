@@ -83,7 +83,7 @@ pub(crate) fn find_best_texture_for_render_key<'a>(
 pub(crate) fn find_cached_tile_fallback(
     tile_id: TileId,
     texture_cache: &UploadedTileTextures,
-) -> Option<(Handle<Image>, Vec4)> {
+) -> Option<(Handle<Image>, Vec4, bool)> {
     let mut current = tile_id;
     let mut depth = 0u8;
     while depth < MAX_FALLBACK_DEPTH {
@@ -91,18 +91,26 @@ pub(crate) fn find_cached_tile_fallback(
             break;
         };
 
-        if let Some(handle) = texture_cache.handles.get(&UploadedTextureKey::Fallback {
+        if let Some(texture) = texture_cache.handles.get(&UploadedTextureKey::Fallback {
             target: tile_id,
             actual: parent,
         }) {
-            return Some((handle.clone(), Vec4::new(0.0, 0.0, 1.0, 1.0)));
+            return Some((
+                texture.handle.clone(),
+                Vec4::new(0.0, 0.0, 1.0, 1.0),
+                texture.opaque,
+            ));
         }
 
-        if let Some(handle) = texture_cache
+        if let Some(texture) = texture_cache
             .handles
             .get(&UploadedTextureKey::Exact(parent))
         {
-            return Some((handle.clone(), texture_region_uniform(tile_id, parent)));
+            return Some((
+                texture.handle.clone(),
+                texture_region_uniform(tile_id, parent),
+                texture.opaque,
+            ));
         }
 
         current = parent;
@@ -123,7 +131,7 @@ pub(crate) fn assign_cached_tile_fallback(
     texture_cache: &UploadedTileTextures,
     fade_by_render_key: &HashMap<FlatTileRenderKey, f32>,
 ) -> bool {
-    let Some((fallback_handle, fallback_region)) =
+    let Some((fallback_handle, fallback_region, opaque)) =
         find_cached_tile_fallback(tile_id, texture_cache)
     else {
         return false;
@@ -138,6 +146,7 @@ pub(crate) fn assign_cached_tile_fallback(
         fallback_handle,
         fade_by_render_key.get(&render_key).copied().unwrap_or(1.0),
         fallback_region,
+        opaque,
     );
     *visibility = Visibility::Inherited;
     tile.has_exact_texture = false;
@@ -149,9 +158,11 @@ pub(crate) fn assign_tile_material(
     image_handle: Handle<Image>,
     fade_opacity: f32,
     texture_region: Vec4,
+    opaque: bool,
 ) {
     material.tile_texture = Some(image_handle);
     material.flags.has_texture = 1.0;
     material.flags.fade_opacity = fade_opacity;
     material.flags.texture_region = texture_region;
+    material.imagery_has_alpha = !opaque;
 }

@@ -11,7 +11,8 @@ use std::collections::HashMap;
 /// Mutable per-feature state payload.
 pub type FeatureState = HashMap<String, PropertyValue>;
 
-/// Stable feature-state identifier.
+/// Feature-state lookup key. Source-provided feature ids are required for
+/// identifiers that must survive data reordering or reloads.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct FeatureStateId {
     /// Style source id owning the feature.
@@ -66,7 +67,8 @@ pub struct QueriedFeature {
     pub source_layer: Option<String>,
     /// Tile that supplied the feature, when known.
     pub source_tile: Option<TileId>,
-    /// Stable feature id.
+    /// Feature id. Generated ids for features without an intrinsic id are
+    /// local to their current collection order.
     pub feature_id: String,
     /// Source-local feature index.
     pub feature_index: usize,
@@ -82,8 +84,26 @@ pub struct QueriedFeature {
     pub from_symbol: bool,
 }
 
-/// Derive a stable feature id from intrinsic properties or feature content.
-pub fn feature_id_for_feature(feature: &Feature, _feature_index: usize) -> String {
+/// Derive a feature id from an intrinsic id or from its collection position
+/// and content.
+///
+/// Intrinsic `id` / `feature_id` properties are stable across reordering. The
+/// fallback is unique for repeated identical records in one collection, but
+/// changes when records are reordered. Applications that persist feature
+/// state should provide intrinsic ids.
+pub fn feature_id_for_feature(feature: &Feature, feature_index: usize) -> String {
+    intrinsic_feature_id(feature).unwrap_or_else(|| {
+        format!(
+            "feature:v2:{feature_index:016x}:{:016x}",
+            stable_feature_fingerprint(feature)
+        )
+    })
+}
+
+/// Content-only id used by streamed tiles to deduplicate a feature copied into
+/// adjacent tile payloads. Local datasets use the collection-index form above
+/// so identical but distinct records retain separate identities.
+pub(crate) fn streamed_feature_content_id(feature: &Feature) -> String {
     intrinsic_feature_id(feature)
         .unwrap_or_else(|| format!("feature:v1:{:016x}", stable_feature_fingerprint(feature)))
 }
@@ -96,6 +116,9 @@ pub fn feature_id_for_feature(feature: &Feature, _feature_index: usize) -> Strin
 /// collide across tiles) use this to detect the no-intrinsic-id case and
 /// supply their own unambiguous fallback.
 pub(crate) fn intrinsic_feature_id(feature: &Feature) -> Option<String> {
+    if let Some(value) = feature.property("$id") {
+        return property_value_as_feature_id(value);
+    }
     if let Some(value) = feature.property("id") {
         return property_value_as_feature_id(value);
     }
@@ -918,7 +941,24 @@ mod tests {
     }
 
     #[test]
-    fn feature_id_fallback_is_content_stable_across_reorder() {
+    fn feature_id_prefers_exact_vector_tile_id() {
+        let feature = Feature {
+            geometry: Geometry::Point(Point {
+                coord: GeoCoord::from_lat_lon(0.0, 0.0),
+            }),
+            properties: HashMap::from([
+                (
+                    "$id".into(),
+                    PropertyValue::String("9007199254740993".into()),
+                ),
+                ("id".into(), PropertyValue::String("other".into())),
+            ]),
+        };
+        assert_eq!(feature_id_for_feature(&feature, 3), "9007199254740993");
+    }
+
+    #[test]
+    fn feature_id_fallback_distinguishes_collection_positions() {
         let feature = Feature {
             geometry: Geometry::Point(Point {
                 coord: GeoCoord::from_lat_lon(1.0, 2.0),
@@ -930,9 +970,9 @@ mod tests {
         };
 
         let first = feature_id_for_feature(&feature, 0);
-        let reordered = feature_id_for_feature(&feature, 99);
-        assert!(first.starts_with("feature:v1:"));
-        assert_eq!(first, reordered);
+        let other_position = feature_id_for_feature(&feature, 99);
+        assert!(first.starts_with("feature:v2:"));
+        assert_ne!(first, other_position);
     }
 
     #[test]
@@ -944,11 +984,9 @@ mod tests {
             properties: HashMap::new(),
         };
 
-        // Pin the public fallback format and expected v1 hash so accidental
-        // hash-algorithm or byte-layout changes are caught.
+        // Pin the public fallback version so identity changes are deliberate.
         let id = feature_id_for_feature(&feature, 0);
-        assert!(id.starts_with("feature:v1:"));
-        assert_eq!(id.len(), "feature:v1:".len() + 16);
+        assert!(id.starts_with("feature:v2:"));
     }
 
     #[test]

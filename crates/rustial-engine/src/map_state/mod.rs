@@ -115,6 +115,7 @@ mod fit_bounds;
 mod heavy_layers;
 pub(crate) mod local_frame;
 mod picking;
+mod raster;
 #[cfg(test)]
 mod tests;
 mod tile_selection;
@@ -405,9 +406,7 @@ pub struct FrameOutput {
     /// `None` only before the first call to `update()`.
     pub frustum: Option<Frustum>,
 
-    /// Visible tiles (loaded imagery or parent-tile fallbacks).
-    ///
-    /// Wrapped in `Arc` for zero-copy sharing with render threads.
+    /// Visible raster imagery, composited in layer-stack order.
     pub tiles: Arc<Vec<VisibleTile>>,
 
     /// Terrain meshes to render (one per visible tile with elevation data).
@@ -1001,8 +1000,10 @@ pub struct MapState {
     /// Prepared hillshade rasters for the last `update()`.
     hillshade_rasters: Arc<Vec<PreparedHillshadeRaster>>,
 
-    /// Visible tiles produced by the tile layer (or set externally).
+    /// Visible raster imagery, composited in layer-stack order.
     visible_tiles: Arc<Vec<VisibleTile>>,
+
+    raster_composer: raster::RasterComposer,
 
     /// Cached result of [`desired_terrain_tiles`](Self::desired_terrain_tiles)
     /// keyed by a fingerprint of (camera pose, viewport, visible tiles Arc
@@ -1302,6 +1303,7 @@ impl Default for MapState {
             pending_terrain_meshes: None,
             hillshade_rasters: Arc::new(Vec::new()),
             visible_tiles: Arc::new(Vec::new()),
+            raster_composer: raster::RasterComposer::default(),
             desired_terrain_cache: None,
             covering_tiles_cache: None,
             covering_tiles_task: None,
@@ -1527,6 +1529,7 @@ impl MapState {
             || async_pending
             || tiles_in_flight
             || tile_retries_due
+            || self.raster_tiles_are_fading()
             || !self.dirty_streamed_symbol_layers.is_empty()
             || !self.dirty_streamed_symbol_tiles.is_empty();
 
@@ -1909,6 +1912,7 @@ impl MapState {
         self.animator.tick(&mut self.camera, dt);
         if was_transitioning && !self.animator.is_flying() && !self.animator.is_easing() {
             self.clear_animation_prefetch();
+            // Force a full selection on arrival, bypassing the transition throttle.
             self.tile_reselection_requested = true;
         }
 
@@ -2025,7 +2029,7 @@ impl MapState {
                 duration: options.duration,
                 ..Default::default()
             };
-            self.fly_to(fly);
+            self.try_fly_to(fly)?;
         } else {
             self.try_jump_to(
                 *fitted.target(),
@@ -2116,12 +2120,26 @@ impl MapState {
     /// Cast a ray and intersect with the terrain surface.
     ///
     /// Falls back to flat ground intersection if terrain is disabled or
-    /// no intersection is found.
+    /// no intersection is found. The direction is normalized internally, so
+    /// its magnitude does not change the ray or its search distance.
     pub fn ray_to_geo_on_terrain(
         &self,
         origin: glam::DVec3,
         direction: glam::DVec3,
     ) -> Option<GeoCoord> {
+        if !origin.is_finite() || !direction.is_finite() {
+            return None;
+        }
+        let direction_scale = direction.abs().max_element();
+        if direction_scale == 0.0 || !direction_scale.is_finite() {
+            return None;
+        }
+        let scaled_direction = direction / direction_scale;
+        let direction_length = scaled_direction.length();
+        if direction_length == 0.0 || !direction_length.is_finite() {
+            return None;
+        }
+        let direction = scaled_direction / direction_length;
         if !self.terrain.enabled() {
             return self.ray_to_geo(origin, direction);
         }

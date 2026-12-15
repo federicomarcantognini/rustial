@@ -7,6 +7,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-15
+
+### Added
+- Indoor building footprints and floor-level filters, with a Bevy floor picker.
+- Bevy cooperative gestures, SVG and sprite-sheet icon registration,
+  a custom-scene scheduling set, and performance trace snapshots.
+- Projection-aware tile grid meshes for renderer and host integrations.
+
+### Changed
+- **BREAKING:** MVT `$id` values are exact decimal strings rather than floating-point
+  numbers. In queries and feature state, the intrinsic MVT ID takes precedence
+  over attributes named `id` or `feature_id`.
+- **BREAKING:** `RustialBevyConfig` is no longer `Clone`: the previous clone silently
+  dropped its terrain configuration. Construct a config for each plugin instance.
+- **BREAKING:** obtain `LayerInfo` from `Dataset::layers()` instead of constructing
+  it with a struct literal. It now stores the imported WGS84 bounds internally.
+- **BREAKING:** update exhaustive matches on `BoolExpression` (indoor level),
+  `PainterPass` and `PainterSet` (custom scene), and `SymbolIconTextureError`
+  (SVG errors).
+
+### Fixed
+- MVT vertices now inverse-project fractional Web Mercator tile coordinates,
+  fixing latitude drift away from tile edges.
+- GeoJSON and Shapefile bounds filters retain the original coordinate space,
+  including projections whose geographic extrema occur inside the query.
+- Stacked raster sources composite in layer order using pixel alpha and layer
+  opacity. Renderers refresh imagery when pixels change at the same XYZ tile.
+- Box selection is independent of drag direction, and terrain ray intersections
+  no longer depend on direction-vector magnitude.
+- Tile request budgets avoid integer overflow and continue serving sources when
+  scheduling weights are zero.
+
 ## [0.3.2] - 2026-12-15
 
 ### Added

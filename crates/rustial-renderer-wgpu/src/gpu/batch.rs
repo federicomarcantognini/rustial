@@ -149,6 +149,7 @@ fn tile_opacity_for(vt: &VisibleTile) -> f32 {
 
 fn tile_requires_blended_pass(vt: &VisibleTile) -> bool {
     tile_opacity_for(vt) < 0.999_999
+        || matches!(&vt.data, Some(rustial_engine::TileData::Raster(image)) if !image.is_opaque())
 }
 
 fn build_tile_batch(

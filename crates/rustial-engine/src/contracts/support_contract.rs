@@ -14,10 +14,15 @@ mod tests {
     use crate::camera::CameraMode;
     use crate::camera_projection::CameraProjection;
     use crate::geometry::{Feature, FeatureCollection, Geometry, LineString, Point, PropertyValue};
+    #[cfg(feature = "gltf")]
+    use crate::models::load_gltf_asset;
+    #[cfg(feature = "obj")]
+    use crate::models::load_obj_asset;
+    #[cfg(any(feature = "gltf", feature = "obj"))]
+    use crate::models::ModelResources;
     use crate::models::{
-        load_gltf_asset, load_obj_asset, ModelAsset, ModelGeometry, ModelGeometryId,
-        ModelMaterialId, ModelNode, ModelNodeId, ModelPlacement, ModelPrimitive, ModelResources,
-        ModelScene, ModelSceneId, PbrMaterial,
+        ModelAsset, ModelGeometry, ModelGeometryId, ModelMaterialId, ModelNode, ModelNodeId,
+        ModelPlacement, ModelPrimitive, ModelScene, ModelSceneId, PbrMaterial,
     };
     use crate::style::{
         BackgroundStyleLayer, CircleStyleLayer, FillExtrusionStyleLayer, FillStyleLayer,

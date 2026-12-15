@@ -39,10 +39,9 @@
 //!
 //! ## Tile size mismatch
 //!
-//! If a decoded tile image is smaller than [`TILE_SIZE`], it is copied into
-//! the top-left corner of the slot and any extra texels are undefined (not
-//! visible because UVs only span the copied region).  Images larger than
-//! [`TILE_SIZE`] are clamped to [`TILE_SIZE`] in the `write_texture` call.
+//! Every upload fills the slot, including when replacement imagery has a
+//! different resolution. Larger images use their downsampled mips when
+//! available; other dimensions are resampled to [`TILE_SIZE`].
 //!
 //! ## Thread safety
 //!
@@ -55,6 +54,7 @@ use rustial_engine::DecodedImage;
 use rustial_engine::RasterMipChain;
 use rustial_engine::TileId;
 use std::collections::HashMap;
+use std::sync::{Arc, Weak};
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -83,7 +83,7 @@ const HALF_TEXEL: f32 = 0.5 / ATLAS_PAGE_SIZE as f32;
 /// Number of mip levels allocated for each atlas page.
 #[inline]
 fn atlas_page_mip_count() -> u32 {
-    ATLAS_PAGE_SIZE.ilog2() + 1
+    TILE_SIZE.ilog2() + 1
 }
 
 // ---------------------------------------------------------------------------
@@ -151,6 +151,44 @@ struct PendingUpload {
     row: u32,
     /// Pre-computed mip chain data ready for GPU upload.
     mip_chain: RasterMipChain,
+    first_level: usize,
+}
+
+fn build_slot_mips(image: &DecodedImage) -> (RasterMipChain, usize) {
+    let mips = image
+        .build_mip_chain_rgba8()
+        .expect("TileAtlas::insert requires valid RGBA8 tile imagery");
+    if let Some(first_level) = mips
+        .levels()
+        .iter()
+        .position(|level| level.width == TILE_SIZE && level.height == TILE_SIZE)
+    {
+        return (mips, first_level);
+    }
+
+    let levels = mips.levels();
+    let source = levels
+        .iter()
+        .rfind(|level| level.width >= TILE_SIZE && level.height >= TILE_SIZE)
+        .unwrap_or(&levels[0]);
+    let source_coord = |pixel: u32, length: u32| {
+        (u64::from(2 * pixel + 1) * u64::from(length) / u64::from(2 * TILE_SIZE)) as usize
+    };
+    let mut pixels = Vec::with_capacity((TILE_SIZE * TILE_SIZE * 4) as usize);
+    for y in 0..TILE_SIZE {
+        let row = source_coord(y, source.height) * source.width as usize;
+        for x in 0..TILE_SIZE {
+            let i = (row + source_coord(x, source.width)) * 4;
+            pixels.extend_from_slice(&source.data[i..i + 4]);
+        }
+    }
+    let resized = DecodedImage::new(TILE_SIZE, TILE_SIZE, Arc::new(pixels));
+    (
+        resized
+            .build_mip_chain_rgba8()
+            .expect("resampled tile fills the atlas slot"),
+        0,
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -304,6 +342,7 @@ pub struct TileAtlas {
     pub(crate) pages: Vec<AtlasPage>,
     /// Maps a `TileId` to its storage location inside the atlas.
     regions: HashMap<TileId, AtlasRegion>,
+    images: HashMap<TileId, (Weak<Vec<u8>>, u32, u32)>,
     /// Deferred upload queue -- filled by [`insert`], drained by
     /// [`flush_uploads`].
     pending_uploads: Vec<PendingUpload>,
@@ -325,6 +364,7 @@ impl TileAtlas {
         Self {
             pages: Vec::new(),
             regions: HashMap::new(),
+            images: HashMap::new(),
             pending_uploads: Vec::new(),
             bytes_uploaded_this_frame: 0,
         }
@@ -343,6 +383,13 @@ impl TileAtlas {
     #[inline]
     pub fn contains(&self, id: &TileId) -> bool {
         self.regions.contains_key(id)
+    }
+
+    pub(crate) fn contains_image(&self, id: TileId, image: &DecodedImage) -> bool {
+        self.images.get(&id).is_some_and(|(data, width, height)| {
+            data.as_ptr() == Arc::as_ptr(&image.data)
+                && (*width, *height) == (image.width, image.height)
+        })
     }
 
     /// Total number of tiles currently stored across all pages.
@@ -367,11 +414,10 @@ impl TileAtlas {
 
     /// Enqueue a decoded tile image for deferred GPU upload.
     ///
-    /// If the tile is already present this is a no-op and returns the
-    /// existing region.  Otherwise a free slot is allocated (creating a new
-    /// atlas page when necessary), the mip chain is pre-computed on the CPU,
-    /// and a [`PendingUpload`] is enqueued.  The actual GPU write happens
-    /// later when [`flush_uploads`](Self::flush_uploads) is called.
+    /// Unchanged imagery reuses the region without an upload. Changed
+    /// imagery replaces the slot contents, and a new tile allocates a slot.
+    /// The mip chain is prepared on the CPU and written on
+    /// [`flush_uploads`](Self::flush_uploads).
     ///
     /// # Arguments
     ///
@@ -389,33 +435,30 @@ impl TileAtlas {
         id: TileId,
         image: &DecodedImage,
     ) -> AtlasRegion {
-        // Early-out if the tile is already uploaded or enqueued.
-        if let Some(region) = self.regions.get(&id) {
-            return *region;
-        }
-
-        // Allocate an atlas slot (may create a new page).
-        let (page_idx, col, row) = self.alloc_slot(device);
+        let region = match self.regions.get(&id).copied() {
+            Some(region) if self.contains_image(id, image) => return region,
+            Some(region) => region,
+            None => {
+                let (page, col, row) = self.alloc_slot(device);
+                AtlasRegion { page, col, row }
+            }
+        };
 
         // Build the full mip chain on the CPU (no GPU interaction yet).
-        let mip_chain = image
-            .build_mip_chain_rgba8()
-            .expect("TileAtlas::insert requires valid RGBA8 tile imagery");
+        let (mip_chain, first_level) = build_slot_mips(image);
 
         // Enqueue the upload -- the actual write happens in flush_uploads.
         self.pending_uploads.push(PendingUpload {
-            page_idx,
-            col,
-            row,
+            page_idx: region.page,
+            col: region.col,
+            row: region.row,
             mip_chain,
+            first_level,
         });
 
-        let region = AtlasRegion {
-            page: page_idx,
-            col,
-            row,
-        };
         self.regions.insert(id, region);
+        self.images
+            .insert(id, (Arc::downgrade(&image.data), image.width, image.height));
         region
     }
 
@@ -437,12 +480,11 @@ impl TileAtlas {
         for upload in self.pending_uploads.drain(..) {
             let page_texture = &self.pages[upload.page_idx].texture;
 
-            for (level, mip) in upload.mip_chain.levels().iter().enumerate() {
+            for (level, mip) in upload.mip_chain.levels()[upload.first_level..]
+                .iter()
+                .enumerate()
+            {
                 let mip_level = level as u32;
-                // Slot pixel size at this mip level.
-                let slot_size = (TILE_SIZE >> mip_level).max(1);
-                let copy_w = mip.width.min(slot_size);
-                let copy_h = mip.height.min(slot_size);
 
                 // Write only the slot's sub-rectangle within the atlas page.
                 queue.write_texture(
@@ -450,8 +492,8 @@ impl TileAtlas {
                         texture: page_texture,
                         mip_level,
                         origin: wgpu::Origin3d {
-                            x: upload.col * slot_size,
-                            y: upload.row * slot_size,
+                            x: upload.col * mip.width,
+                            y: upload.row * mip.height,
                             z: 0,
                         },
                         aspect: wgpu::TextureAspect::All,
@@ -463,14 +505,14 @@ impl TileAtlas {
                         rows_per_image: Some(mip.height),
                     },
                     wgpu::Extent3d {
-                        width: copy_w,
-                        height: copy_h,
+                        width: mip.width,
+                        height: mip.height,
                         depth_or_array_layers: 1,
                     },
                 );
 
                 // Track bytes uploaded for diagnostics.
-                self.bytes_uploaded_this_frame += (copy_w as u64) * (copy_h as u64) * 4;
+                self.bytes_uploaded_this_frame += mip.data.len() as u64;
             }
         }
 
@@ -510,6 +552,7 @@ impl TileAtlas {
             let idx = (region.row * SLOTS_PER_SIDE + region.col) as usize;
             page.occupied[idx]
         });
+        self.images.retain(|id, _| self.regions.contains_key(id));
 
         // Compact when fragmentation is above the threshold.
         if self.fragmentation_ratio() > 0.30 {
@@ -519,6 +562,7 @@ impl TileAtlas {
 
     /// Remove a specific tile from the atlas, freeing its slot immediately.
     pub fn remove(&mut self, id: &TileId) {
+        self.images.remove(id);
         if let Some(region) = self.regions.remove(id) {
             if region.page < self.pages.len() {
                 self.pages[region.page].free_slot(region.col, region.row);

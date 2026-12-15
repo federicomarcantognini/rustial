@@ -133,6 +133,8 @@ mod geopackage;
 pub mod gesture;
 pub mod gpu_vertex;
 pub mod image_compare;
+/// Indoor building level metadata and floor selection.
+pub mod indoor;
 #[path = "interaction/input.rs"]
 mod input;
 pub mod interaction;
@@ -249,8 +251,11 @@ pub use winkel_tripel::WinkelTripel;
 
 pub use camera::{Camera, CameraConstraints, CameraController, CameraMode};
 pub use camera_animator::{CameraAnimator, EaseToOptions, FlyToOptions};
-pub use camera_projection::CameraProjection;
+pub use camera_projection::{
+    CameraProjection, ProjectionSupport, TileProjectionMesh, TileProjectionMeshError,
+};
 pub use free_camera::FreeCamera;
+pub use indoor::{IndoorBuilding, IndoorLevel, IndoorLevelError};
 pub use input::{InputEvent, TouchContact, TouchPhase};
 pub use interaction::{
     InteractionButton, InteractionEvent, InteractionEventKind, InteractionModifiers,

@@ -28,22 +28,24 @@ fn test_app() -> App {
     app
 }
 
-fn spawn_base_terrain_visibility(app: &mut App, tile_id: TileId, visibility: Visibility) {
-    app.world_mut().spawn((
-        TerrainEntity {
-            tile_id,
-            spawn_origin: DVec3::ZERO,
-            projection: rustial_engine::CameraProjection::default(),
-            gpu_displaced: true,
-            elevation_source_tile: tile_id,
-            elevation_region: TileTextureRegion::FULL,
-            grid_resolution: 4,
-            vertical_exaggeration: 1.0,
-            mesh_generation: 1,
-            has_exact_texture: true,
-        },
-        visibility,
-    ));
+fn spawn_base_terrain_visibility(app: &mut App, tile_id: TileId, visibility: Visibility) -> Entity {
+    app.world_mut()
+        .spawn((
+            TerrainEntity {
+                tile_id,
+                spawn_origin: DVec3::ZERO,
+                projection: rustial_engine::CameraProjection::default(),
+                gpu_displaced: true,
+                elevation_source_tile: tile_id,
+                elevation_region: TileTextureRegion::FULL,
+                grid_resolution: 4,
+                vertical_exaggeration: 1.0,
+                mesh_generation: 1,
+                has_exact_texture: true,
+            },
+            visibility,
+        ))
+        .id()
 }
 
 fn spawn_flat_tile_entity(
@@ -67,6 +69,54 @@ fn spawn_flat_tile_entity(
         Visibility::Hidden,
     ));
     material
+}
+
+#[test]
+fn replaces_loaded_texture_when_pixels_change_at_the_same_xyz() {
+    let mut app = test_app();
+    let tile_id = TileId::new(3, 4, 2);
+    let flat = spawn_flat_tile_entity(&mut app, tile_id, tile_id);
+    let terrain = {
+        let mut material = TileFogMaterial::default();
+        material.terrain.options.x = 1.0;
+        app.world_mut()
+            .resource_mut::<Assets<TileFogMaterial>>()
+            .add(material)
+    };
+    let entity = spawn_base_terrain_visibility(&mut app, tile_id, Visibility::Hidden);
+    app.world_mut()
+        .entity_mut(entity)
+        .insert(MeshMaterial3d(terrain.clone()));
+    for rgba in [[255, 0, 0, 255], [224, 0, 137, 255], [0, 0, 255, 128]] {
+        app.world_mut()
+            .resource_mut::<MapStateResource>()
+            .0
+            .set_visible_tiles(vec![VisibleTile {
+                target: tile_id,
+                actual: tile_id,
+                data: Some(TileData::Raster(rustial_engine::DecodedImage::new(
+                    1,
+                    1,
+                    rgba.to_vec().into(),
+                ))),
+                fade_opacity: 1.0,
+            }]);
+        app.update();
+
+        let materials = app.world().resource::<Assets<TileFogMaterial>>();
+        let images = app.world().resource::<Assets<Image>>();
+        for handle in [&flat, &terrain] {
+            let material = materials.get(handle).unwrap();
+            let image = images.get(material.tile_texture.as_ref().unwrap()).unwrap();
+            assert_eq!(image.data.as_deref(), Some(rgba.as_slice()));
+            let expected = if rgba[3] == 255 {
+                AlphaMode::Opaque
+            } else {
+                AlphaMode::Blend
+            };
+            assert_eq!(bevy::pbr::Material::alpha_mode(material), expected);
+        }
+    }
 }
 
 #[test]
@@ -474,6 +524,7 @@ fn flat_parent_fallback_quads_share_ancestor_texture_with_regions() {
     let mut app = test_app();
     let parent = TileId::new(3, 4, 2);
     let children = parent.children();
+    let parent_image = rustial_engine::DecodedImage::new(4, 4, vec![255; 64].into());
 
     {
         let mut state = app.world_mut().resource_mut::<MapStateResource>();
@@ -484,11 +535,7 @@ fn flat_parent_fallback_quads_share_ancestor_texture_with_regions() {
                 .map(|child| VisibleTile {
                     target: child,
                     actual: parent,
-                    data: Some(TileData::Raster(rustial_engine::DecodedImage::new(
-                        4,
-                        4,
-                        vec![255; 64].into(),
-                    ))),
+                    data: Some(TileData::Raster(parent_image.clone())),
                     fade_opacity: 1.0,
                 })
                 .collect(),
@@ -641,16 +688,13 @@ fn crossfade_parent_stays_visible_when_exact_upload_is_budget_delayed() {
 
     // Prime the parent texture into the upload cache so the crossfade
     // parent quad can bind it without consuming a mip-upload slot.
+    let parent_image = rustial_engine::DecodedImage::new(2, 2, vec![64; 16].into());
     {
         let mut state = app.world_mut().resource_mut::<MapStateResource>();
         state.0.set_visible_tiles(vec![VisibleTile {
             target: parent,
             actual: parent,
-            data: Some(TileData::Raster(rustial_engine::DecodedImage::new(
-                2,
-                2,
-                vec![64; 16].into(),
-            ))),
+            data: Some(TileData::Raster(parent_image.clone())),
             fade_opacity: 1.0,
         }]);
     }
@@ -675,11 +719,7 @@ fn crossfade_parent_stays_visible_when_exact_upload_is_budget_delayed() {
     visible_tiles.push(VisibleTile {
         target: child,
         actual: parent,
-        data: Some(TileData::Raster(rustial_engine::DecodedImage::new(
-            2,
-            2,
-            vec![64; 16].into(),
-        ))),
+        data: Some(TileData::Raster(parent_image)),
         fade_opacity: 0.6,
     });
     visible_tiles.push(VisibleTile {

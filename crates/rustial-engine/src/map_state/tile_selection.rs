@@ -1015,6 +1015,10 @@ impl MapState {
             raster_budget
         };
 
+        let mut raster_desired = HashSet::new();
+        let mut raster_requested = 0usize;
+        let mut raster_pending_demand = 0usize;
+
         for layer in self.layers.iter_mut() {
             if !layer.visible() {
                 continue;
@@ -1061,14 +1065,15 @@ impl MapState {
 
                     // Report raster results to the coordinator.
                     let stats = tile_layer.last_selection_stats();
-                    let desired: HashSet<TileId> = tile_layer
-                        .visible_tiles()
-                        .tiles
-                        .iter()
-                        .map(|t| t.target)
-                        .collect();
+                    raster_desired.extend(
+                        tile_layer
+                            .visible_tiles()
+                            .tiles
+                            .iter()
+                            .map(|tile| tile.target),
+                    );
                     let mut total_raster_requested = stats.requested_tiles;
-                    let raster_pending_demand =
+                    let layer_pending_demand =
                         stats.fallback_visible_tiles + stats.missing_visible_tiles;
                     let mut remaining_speculative_budget =
                         speculative_prefetch_budget(raster_budget, stats.requested_tiles);
@@ -1114,17 +1119,19 @@ impl MapState {
                         }
                     }
 
-                    self.request_coordinator.report(
-                        SourcePriority::Raster,
-                        desired,
-                        total_raster_requested,
-                        raster_pending_demand,
-                    );
-
-                    self.visible_tiles = Arc::new(tile_layer.visible_tiles().tiles.clone());
+                    raster_requested = raster_requested.saturating_add(total_raster_requested);
+                    raster_pending_demand =
+                        raster_pending_demand.saturating_add(layer_pending_demand);
                 }
             }
         }
+        self.prepare_raster_tiles();
+        self.request_coordinator.report(
+            SourcePriority::Raster,
+            raster_desired,
+            raster_requested,
+            raster_pending_demand,
+        );
 
         // -- Streamed vector source layers --------------------------------
 

@@ -241,7 +241,45 @@ pub struct PerformanceTraceState {
     last_post_update_ms: f64,
 }
 
+/// Read-only snapshot of the current Bevy frame-timing window.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct PerformanceTraceSnapshot {
+    /// Whether frame timing collection is enabled.
+    pub enabled: bool,
+    /// Number of frames in the current reporting window.
+    pub sampled_frames: u32,
+    /// Most recent engine update time in milliseconds.
+    pub engine_update_ms: f64,
+    /// Most recent Bevy `Update` stage time in milliseconds.
+    pub update_stage_ms: f64,
+    /// Most recent Bevy `PostUpdate` stage time in milliseconds.
+    pub post_update_stage_ms: f64,
+    /// Peak engine update time in the current window.
+    pub peak_engine_update_ms: f64,
+    /// Peak Bevy `Update` stage time in the current window.
+    pub peak_update_stage_ms: f64,
+    /// Peak Bevy `PostUpdate` stage time in the current window.
+    pub peak_post_update_stage_ms: f64,
+    /// Frames that exceeded the configured frame-time threshold.
+    pub spike_frames: u32,
+}
+
 impl PerformanceTraceState {
+    /// Copy the current measurements for host telemetry or an application UI.
+    pub fn snapshot(&self) -> PerformanceTraceSnapshot {
+        PerformanceTraceSnapshot {
+            enabled: self.enabled,
+            sampled_frames: self.frame_count,
+            engine_update_ms: self.last_engine_update_ms,
+            update_stage_ms: self.last_update_stage_ms,
+            post_update_stage_ms: self.last_post_update_ms,
+            peak_engine_update_ms: self.peak_engine_update_ms,
+            peak_update_stage_ms: self.peak_update_stage_ms,
+            peak_post_update_stage_ms: self.peak_post_update_ms,
+            spike_frames: self.spike_frames,
+        }
+    }
+
     /// Enable or disable performance tracing.
     pub fn set_enabled(&mut self, enabled: bool) {
         self.enabled = enabled;

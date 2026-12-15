@@ -4,8 +4,11 @@ use crate::components::{DeferredAssetDrop, SymbolIconEntity};
 use crate::materials::VectorSymbolIconMaterial;
 use crate::plugin::MapStateResource;
 use bevy::asset::AssetId;
+use bevy::asset::RenderAssetUsages;
+use bevy::image::ImageSampler;
 use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
+use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use rustial_engine::{PlacedSymbol, SYMBOL_ICON_EM_PX};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::{Hash, Hasher};
@@ -95,6 +98,15 @@ pub enum SymbolIconTextureError {
     /// The sprite rectangle is outside its source texture.
     #[error("symbol sprite rectangle lies outside its source texture")]
     SpriteOutsideTexture,
+    /// The SVG source could not be parsed or rasterized.
+    #[error("SVG icon could not be rasterized: {0}")]
+    Svg(String),
+    /// SVG icon output dimensions were invalid or exceeded the supported cap.
+    #[error("SVG icon size must be between 1 and 2048 pixels")]
+    InvalidSvgSize,
+    /// SVG view box has no finite positive dimensions.
+    #[error("SVG icon must have finite, positive dimensions")]
+    InvalidSvgDimensions,
 }
 
 /// Host-provided images used to resolve placed-symbol `icon-image` ids.
@@ -112,6 +124,99 @@ impl SymbolIconProvider {
         self.icons.insert(id.into(), icon);
     }
 
+    /// Register every crop in an engine sprite sheet against one loaded Bevy
+    /// texture. Validation is completed before the provider is changed, so an
+    /// invalid crop cannot leave a partially registered sheet.
+    pub fn register_sprite_sheet(
+        &mut self,
+        texture: Handle<Image>,
+        texture_size: UVec2,
+        sheet: &rustial_engine::SpriteSheet,
+        sdf: bool,
+    ) -> Result<(), SymbolIconTextureError> {
+        let entries = sheet
+            .iter()
+            .map(|sprite| {
+                SymbolIconTexture::from_sprite(texture.clone(), texture_size, sprite, sdf)
+                    .map(|icon| (sprite.id.clone(), icon))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        self.icons.extend(entries);
+        Ok(())
+    }
+
+    /// Rasterize and register an SVG icon.
+    ///
+    /// `max_dimension` is the output's longest edge in pixels. When `sdf` is
+    /// true, the SVG is rasterized to alpha and converted to a linear R8
+    /// signed-distance texture; otherwise it is stored as linear RGBA8.
+    /// Existing sprite-sheet registration can be used to bind several vector
+    /// icons to a shared texture atlas.
+    pub fn register_svg(
+        &mut self,
+        images: &mut Assets<Image>,
+        id: impl Into<String>,
+        svg: &[u8],
+        max_dimension: u32,
+        sdf: bool,
+    ) -> Result<(), SymbolIconTextureError> {
+        if !(1..=2048).contains(&max_dimension) {
+            return Err(SymbolIconTextureError::InvalidSvgSize);
+        }
+        let tree = resvg::usvg::Tree::from_data(svg, &resvg::usvg::Options::default())
+            .map_err(|error| SymbolIconTextureError::Svg(error.to_string()))?;
+        let size = tree.size();
+        let (source_width, source_height) = (size.width(), size.height());
+        if !source_width.is_finite()
+            || !source_height.is_finite()
+            || source_width <= 0.0
+            || source_height <= 0.0
+        {
+            return Err(SymbolIconTextureError::InvalidSvgDimensions);
+        }
+        let scale = max_dimension as f32 / source_width.max(source_height);
+        let width = (source_width * scale).round().max(1.0) as u32;
+        let height = (source_height * scale).round().max(1.0) as u32;
+        let mut pixmap = resvg::tiny_skia::Pixmap::new(width, height)
+            .ok_or(SymbolIconTextureError::InvalidSvgSize)?;
+        resvg::render(
+            &tree,
+            resvg::tiny_skia::Transform::from_scale(
+                width as f32 / source_width,
+                height as f32 / source_height,
+            ),
+            &mut pixmap.as_mut(),
+        );
+
+        let (format, pixels) = if sdf {
+            (
+                TextureFormat::R8Unorm,
+                alpha_to_sdf(pixmap.data(), width, height),
+            )
+        } else {
+            (
+                TextureFormat::Rgba8UnormSrgb,
+                unpremultiply_rgba(pixmap.data()),
+            )
+        };
+        let mut image = Image::new(
+            Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            TextureDimension::D2,
+            pixels,
+            format,
+            RenderAssetUsages::default(),
+        );
+        image.sampler = ImageSampler::linear();
+        let texture = images.add(image);
+        let icon = SymbolIconTexture::standalone(texture, UVec2::new(width, height), sdf)?;
+        self.register(id, icon);
+        Ok(())
+    }
+
     /// Remove an icon image registration.
     pub fn remove(&mut self, id: &str) -> Option<SymbolIconTexture> {
         self.icons.remove(id)
@@ -121,6 +226,80 @@ impl SymbolIconProvider {
     pub fn get(&self, id: &str) -> Option<&SymbolIconTexture> {
         self.icons.get(id)
     }
+}
+
+fn unpremultiply_rgba(pixels: &[u8]) -> Vec<u8> {
+    let mut output = pixels.to_vec();
+    for pixel in output.chunks_exact_mut(4) {
+        let alpha = u16::from(pixel[3]);
+        if alpha == 0 {
+            pixel[..3].fill(0);
+        } else {
+            for channel in &mut pixel[..3] {
+                *channel = ((u16::from(*channel) * 255 + alpha / 2) / alpha).min(255) as u8;
+            }
+        }
+    }
+    output
+}
+
+fn alpha_to_sdf(rgba: &[u8], width: u32, height: u32) -> Vec<u8> {
+    let mask: Vec<bool> = rgba.chunks_exact(4).map(|pixel| pixel[3] >= 128).collect();
+    let inside = chamfer_distance(&mask, width as usize, height as usize, false);
+    let outside = chamfer_distance(&mask, width as usize, height as usize, true);
+    inside
+        .iter()
+        .zip(outside.iter())
+        .map(|(to_inside, to_outside)| {
+            let signed_distance = (to_inside - to_outside).clamp(-8.0, 8.0);
+            ((0.5 + signed_distance / 16.0) * 255.0).round() as u8
+        })
+        .collect()
+}
+
+fn chamfer_distance(mask: &[bool], width: usize, height: usize, target: bool) -> Vec<f32> {
+    const FAR: f32 = 1.0e6;
+    const DIAGONAL: f32 = std::f32::consts::SQRT_2;
+    let mut distance: Vec<f32> = mask
+        .iter()
+        .map(|&pixel| if pixel == target { 0.0 } else { FAR })
+        .collect();
+
+    for y in 0..height {
+        for x in 0..width {
+            let i = y * width + x;
+            if x > 0 {
+                distance[i] = distance[i].min(distance[i - 1] + 1.0);
+            }
+            if y > 0 {
+                distance[i] = distance[i].min(distance[i - width] + 1.0);
+                if x > 0 {
+                    distance[i] = distance[i].min(distance[i - width - 1] + DIAGONAL);
+                }
+                if x + 1 < width {
+                    distance[i] = distance[i].min(distance[i - width + 1] + DIAGONAL);
+                }
+            }
+        }
+    }
+    for y in (0..height).rev() {
+        for x in (0..width).rev() {
+            let i = y * width + x;
+            if x + 1 < width {
+                distance[i] = distance[i].min(distance[i + 1] + 1.0);
+            }
+            if y + 1 < height {
+                distance[i] = distance[i].min(distance[i + width] + 1.0);
+                if x > 0 {
+                    distance[i] = distance[i].min(distance[i + width - 1] + DIAGONAL);
+                }
+                if x + 1 < width {
+                    distance[i] = distance[i].min(distance[i + width + 1] + DIAGONAL);
+                }
+            }
+        }
+    }
+    distance
 }
 
 /// Cached icon entities and the last icon input fingerprint.

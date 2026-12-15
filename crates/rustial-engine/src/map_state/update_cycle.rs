@@ -16,6 +16,7 @@ impl MapState {
     pub(super) fn touch_layers(&mut self) {
         self.layers_revision = self.layers_revision.wrapping_add(1);
         self.style = None;
+        self.tile_reselection_requested = true;
     }
 
     pub(super) fn compute_view_fingerprint(&self) -> u64 {

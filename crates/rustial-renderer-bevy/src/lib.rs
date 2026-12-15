@@ -42,6 +42,8 @@
 pub mod attribution;
 /// ECS marker components and host geo-placement types.
 pub mod components;
+/// Indoor-level picker UI for host applications.
+pub mod indoor;
 /// Debug / regression helpers (examples and CI only).
 /// GPU-instanced overlay helpers (bars, etc.).
 pub mod overlays;
@@ -68,12 +70,15 @@ pub use components::{
     GeoAltitudeMode, GeoFrame, GeoFrameAxes, GeoTransform, HillshadeEntity, MapCamera, MapEntity,
     PlaceholderEntity, SymbolIconEntity, SymbolTextEntity, TerrainEntity, TileEntity,
 };
+pub use indoor::IndoorFloorPicker;
 pub use painter::{PainterSet, TerrainInteractionBuffersResource};
 pub use plugin::{DebugConfig, MapStateResource, RustialBevyConfig, RustialBevyPlugin};
 pub use rustial_engine::AltitudeMode;
 pub use schedule::RustialSet;
-pub use systems::map_input::MapInputEnabled;
-pub use systems::performance::PerformanceTraceState;
+pub use systems::map_input::{
+    CooperativeGestureStatus, CooperativeGestures, CooperativePromptKind, MapInputEnabled,
+};
+pub use systems::performance::{PerformanceTraceSnapshot, PerformanceTraceState};
 pub use systems::symbol_icon_sync::{
     SymbolIconProvider, SymbolIconTexture, SymbolIconTextureError,
 };
@@ -86,10 +91,12 @@ pub use systems::tile_fetch::{SharedHttpClientResource, TileFetchConfig};
 pub mod prelude {
     pub use crate::{
         default_plugins, geo_to_vec3, AltitudeMode, AttributionOverlay, AttributionPlugin,
-        AttributionSources, DebugConfig, GeoAltitudeMode, GeoFrame, GeoFrameAxes, GeoTransform,
-        HillshadeEntity, MapCamera, MapEntity, MapInputEnabled, MapStateResource, PainterSet,
-        PlaceholderEntity, RustialBevyConfig, RustialBevyPlugin, RustialSet, SymbolIconProvider,
-        SymbolIconTexture, SymbolIconTextureError, TerrainEntity, TileEntity,
+        AttributionSources, CooperativeGestureStatus, CooperativeGestures, CooperativePromptKind,
+        DebugConfig, GeoAltitudeMode, GeoFrame, GeoFrameAxes, GeoTransform, HillshadeEntity,
+        IndoorFloorPicker, MapCamera, MapEntity, MapInputEnabled, MapStateResource, PainterSet,
+        PerformanceTraceSnapshot, PerformanceTraceState, PlaceholderEntity, RustialBevyConfig,
+        RustialBevyPlugin, RustialSet, SymbolIconProvider, SymbolIconTexture,
+        SymbolIconTextureError, TerrainEntity, TileEntity,
     };
 
     #[cfg(feature = "http-tiles")]

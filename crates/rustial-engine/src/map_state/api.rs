@@ -160,7 +160,7 @@ impl MapState {
         &self.hillshade_rasters
     }
 
-    /// Visible tiles from the last [`update`](Self::update).
+    /// Visible raster tiles from the last update, composited in layer-stack order.
     #[inline]
     pub fn visible_tiles(&self) -> &[VisibleTile] {
         &self.visible_tiles
@@ -607,6 +607,7 @@ impl MapState {
 
     /// Override the visible tile set for this frame.
     pub fn set_visible_tiles(&mut self, tiles: Vec<VisibleTile>) {
+        self.raster_composer = raster::RasterComposer::default();
         self.visible_tiles = Arc::new(tiles);
     }
 
