@@ -137,6 +137,15 @@ mod tests {
         approx_eq(map.camera().pitch(), crate::camera::MAX_PITCH);
         assert_eq!(*map.camera().target(), target);
         assert_eq!(map.camera().distance(), distance);
+
+        map.try_ease_to(crate::EaseToOptions {
+            bearing: Some(2.0),
+            duration: 1.0,
+            ..Default::default()
+        })
+        .unwrap();
+        map.handle_input(InputEvent::pan(10.0, 0.0));
+        assert!(!map.is_animating());
     }
 
     #[test]
@@ -147,6 +156,7 @@ mod tests {
         map.set_prefetch_route(route.clone());
         map.update_camera(0.1);
         map.try_ease_to(crate::EaseToOptions {
+            bearing: Some(1.0),
             center: Some(route[1]),
             zoom: Some(8.0),
             duration: 1.0,
@@ -155,6 +165,7 @@ mod tests {
         .unwrap();
         map.update_camera(0.25);
         let target = *map.camera().target();
+        let yaw = map.camera().yaw();
         let delta = map.camera_zoom_delta;
         let samples = map.camera_motion_samples.len();
         assert_ne!(delta, 0.0);
@@ -162,6 +173,8 @@ mod tests {
         assert_eq!(map.camera_zoom_delta, delta);
         assert_eq!(map.camera_motion_samples.len(), samples);
         assert_eq!(*map.camera().target(), target);
+        assert_eq!(map.camera().yaw(), yaw);
+        assert!(map.is_animating());
         map.stop_camera_animation();
         map.update_camera(1.0);
         assert_eq!(*map.camera().target(), target);

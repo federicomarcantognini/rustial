@@ -110,7 +110,7 @@ current one, and input that moves the camera interrupts it.
 Standalone hosts call `update_with_dt(seconds)` once per frame. The Bevy
 plugin already does this for `MapStateResource`; send it commands before
 `RustialSet::Engine` (for example, in `RustialSet::Host`) to apply them that
-frame. Don't call `update_camera(0.0)` after the engine tick: it only refreshes
+frame. Do not call `update_camera(0.0)` after the engine tick: it only refreshes
 camera geometry and does not run the rest of the map pipeline.
 
 `try_set_camera_target(GeoCoord::new(lat, lon, alt))` preserves absolute

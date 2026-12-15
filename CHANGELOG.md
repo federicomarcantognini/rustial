@@ -7,6 +7,51 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-15
+
+### Added
+- Indoor building footprints and floor-level filters, with a Bevy floor picker.
+- Bevy cooperative gestures, SVG and sprite-sheet icon registration,
+  a custom-scene scheduling set, and performance trace snapshots.
+- Projection-aware tile grid meshes for renderer and host integrations.
+
+### Changed
+- **BREAKING:** MVT `$id` values are exact decimal strings rather than floating-point
+  numbers. In queries and feature state, the intrinsic MVT ID takes precedence
+  over attributes named `id` or `feature_id`.
+- **BREAKING:** `RustialBevyConfig` is no longer `Clone`: the previous clone silently
+  dropped its terrain configuration. Construct a config for each plugin instance.
+- **BREAKING:** `BoolExpression` includes a new indoor-level predicate; update
+  exhaustive matches on this enum.
+
+### Fixed
+- MVT vertices now inverse-project fractional Web Mercator tile coordinates,
+  fixing latitude drift away from tile edges.
+- GeoJSON and Shapefile bounds filters retain the original coordinate space,
+  including projections whose geographic extrema occur inside the query.
+- Stacked raster sources composite in layer order using pixel alpha and layer
+  opacity. Renderers refresh imagery when pixels change at the same XYZ tile.
+- Box selection is independent of drag direction, and terrain ray intersections
+  no longer depend on direction-vector magnitude.
+- Tile request budgets avoid integer overflow and continue serving sources when
+  scheduling weights are zero.
+
+## [0.3.2] - 2026-12-15
+
+### Added
+- Public `MapState::animate_rotate`, `stop_camera_animation`, and fallible
+  `try_ease_to` / `try_fly_to` APIs for rotation-only smoothing, interruption,
+  and explicit camera-animation validation.
+
+### Fixed
+- `ease_to` and `fly_to` preserve orbit-target altitude, including at the
+  animation endpoint and on globe projections. Omitted center and zoom
+  properties no longer rewrite the current camera pose.
+- Camera input cancels an active transition, and zero-delta camera refreshes
+  no longer advance animations or alter motion tracking.
+
+## [0.3.1] - 2026-12-14
+
 ### Added
 - General pure-Rust EPSG/WKT1/WKT2/PROJ dataset reprojection, including the
   requested European grids; reusable compiled forward/inverse `CrsTransform`.
@@ -41,21 +86,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   shader source.
 
 ### Changed
-- Moved the app-specific planar geometry helpers out of Rustial; they now live
-  in rustapp's `rustapp-geometry` crate rather than being exposed by the map
-  library facade.
 - Reorganized Rustial engine sources into camera, formats, geometry,
   interaction, tiles, and contracts directories without changing module paths.
 - Updated the live status and roadmap to distinguish renderer parity from
   style parsing support.
 
 ### Fixed
-- MVT vertices now inverse-project fractional Web Mercator tile coordinates,
-  fixing latitude drift away from tile edges.
-- GeoJSON and Shapefile bounds filters retain the original coordinate space,
-  including projections whose geographic extrema occur inside the query.
-- Stacked raster sources composite in layer order using pixel alpha and layer
-  opacity. Renderers refresh imagery when pixels change at the same XYZ tile.
 - GeoJSON coordinates are checked in all builds instead of relying on debug
   assertions. Document-level legacy CRS declarations are reprojected.
 - GeoPackage import works on `wasm32-unknown-unknown` and is tested inside a
@@ -82,6 +118,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `ATTRIBUTE_LINE_DATA` vertex attribute (normal, distance, cap/join flag).
 
 ### Removed
+- **BREAKING:** removed `rustial-geo` and the `rustial::geo` re-export.
+  Rustapp's local planar geometry helpers now live in `rustapp-geometry`;
+  other consumers can use `geo` directly. Rustial's geographic geometry
+  API (`rustial::geometry`) is unchanged.
 - **BREAKING:** the tile-pipeline debug regression harness: the engine
   `regression` module and its `TilePipeline{Regression,Certification}*`
   re-exports, `rustial_renderer_bevy::debug_regression` (and its

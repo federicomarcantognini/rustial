@@ -119,6 +119,9 @@ The reproducible scripted path is:
 - create and push the release tag `v<version>`
 - run `pwsh ./scripts/release.ps1 -Stage Publish -Version v<version>`
 
+For a GitHub-only release, create the release from the merged, validated tag
+without running the crates.io publish stage.
+
 During publish, the script waits for each just-published crate version to appear
 on crates.io before continuing to the dependent crate.
 
@@ -127,7 +130,9 @@ on crates.io before continuing to the dependent crate.
 The repository includes `.github/workflows/release.yml`.
 
 - `workflow_dispatch` supports `validate`, `dry-run`, and `publish` stages.
-- pushing a tag matching `v*` runs the publish stage automatically.
+- pushing a tag matching `v*` runs the publish stage automatically only if the
+  repository Actions variable `PUBLISH_TO_CRATES_IO` is `true`. Publishing also
+  requires the `CARGO_REGISTRY_TOKEN` Actions secret.
 - the workflow installs the stable toolchain, adds `wasm32-unknown-unknown`,
   runs the same validation checklist, and then executes the scripted release
   sequence.

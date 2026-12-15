@@ -27,6 +27,7 @@ env:
 jobs:
   release:
     name: Release (${{ github.event_name == 'push' && 'publish' || github.event.inputs.stage }})
+    if: github.event_name == 'workflow_dispatch' || vars.PUBLISH_TO_CRATES_IO == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
