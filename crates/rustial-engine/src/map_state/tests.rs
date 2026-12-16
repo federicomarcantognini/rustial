@@ -134,7 +134,7 @@ mod tests {
         map.update_with_dt(2.0);
         assert!(!map.is_animating());
         approx_eq(map.camera().yaw(), yaw);
-        approx_eq(map.camera().pitch(), crate::camera::MAX_PITCH);
+        approx_eq(map.camera().pitch(), crate::camera::MAX_GROUND_PITCH);
         assert_eq!(*map.camera().target(), target);
         assert_eq!(map.camera().distance(), distance);
 

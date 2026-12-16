@@ -20,7 +20,7 @@
 //!
 //! Coordinates in MVT are integer tile-local pixel positions in a grid
 //! of `extent` units (typically 4096).  This decoder converts them to
-//! WGS-84 [`GeoCoord`] by inverse-projecting fractional XYZ coordinates.
+//! WGS-84 [`GeoCoord`](crate::GeoCoord) by inverse-projecting fractional XYZ coordinates.
 //!
 //! # Usage
 //!

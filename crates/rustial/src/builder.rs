@@ -121,10 +121,8 @@ impl MapBuilder {
 
     /// Set camera constraints.
     pub fn constraints(mut self, constraints: CameraConstraints) -> Self {
-        if !constraints.max_pitch.is_finite() || constraints.max_pitch <= 0.0 {
-            self.record_error(RobustnessError::NonPositive {
-                parameter: "max_pitch",
-            });
+        if let Err(error) = constraints.validate_max_pitch(constraints.max_pitch) {
+            self.record_error(error);
         }
         if !constraints.min_distance.is_finite() || constraints.min_distance <= 0.0 {
             self.record_error(RobustnessError::NonPositive {

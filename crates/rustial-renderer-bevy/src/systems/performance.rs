@@ -205,14 +205,14 @@ pub struct PerformanceTraceState {
     /// Whether periodic performance logging is enabled.
     pub enabled: bool,
     /// Whether the once-per-second `log::info!("perf_trace: …")` line is
-    /// emitted.  Driven by [`DebugConfig::log_console`].  Independent of
+    /// emitted.  Driven by [`DebugConfig::log_console`](crate::DebugConfig::log_console).  Independent of
     /// `enabled` so the spike detector can run without flooding the
     /// console with periodic summaries.
     pub periodic_trace_log_enabled: bool,
     /// Whether per-frame spike detection logging is enabled.
     ///
     /// When `true`, any single frame in which `engine_update`,
-    /// `update_stage`, or `post_update_stage` exceeds [`SPIKE_THRESHOLD_MS`]
+    /// `update_stage`, or `post_update_stage` exceeds `SPIKE_THRESHOLD_MS`
     /// is logged at `warn` level.  Useful for diagnosing the source of
     /// occasional animation stutters in production builds.
     pub spike_detector_enabled: bool,

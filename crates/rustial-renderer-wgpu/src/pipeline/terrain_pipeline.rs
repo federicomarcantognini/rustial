@@ -8,6 +8,9 @@ use crate::pipeline::uniforms::ViewProjUniform;
 pub struct TerrainPipeline {
     /// Render pipeline configured for terrain mesh drawing.
     pub pipeline: wgpu::RenderPipeline,
+    /// Same as [`Self::pipeline`] without depth writes, used while ground
+    /// translucency is enabled.
+    pub translucent_pipeline: wgpu::RenderPipeline,
     /// Bind group layout for frame-global view-projection uniforms.
     pub uniform_bind_group_layout: wgpu::BindGroupLayout,
     /// Bind group layout for terrain imagery texture + sampler.
@@ -17,6 +20,16 @@ pub struct TerrainPipeline {
 }
 
 impl TerrainPipeline {
+    /// Pipeline for the current ground mode: depth-writing when opaque,
+    /// depth-read-only when ground translucency is enabled.
+    pub fn select(&self, ground_translucent: bool) -> &wgpu::RenderPipeline {
+        if ground_translucent {
+            &self.translucent_pipeline
+        } else {
+            &self.pipeline
+        }
+    }
+
     /// Create the terrain pipeline.
     pub fn new(
         device: &wgpu::Device,
@@ -105,45 +118,57 @@ impl TerrainPipeline {
             immediate_size: 0,
         });
 
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("terrain_pipeline"),
-            layout: Some(&pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_main"),
-                buffers: &[Some(TerrainGridVertex::layout())],
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_main"),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: surface_format,
-                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-            }),
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::TriangleList,
-                front_face: wgpu::FrontFace::Ccw,
-                cull_mode: Some(wgpu::Face::Back),
-                ..Default::default()
-            },
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: DEPTH_FORMAT,
-                depth_write_enabled: Some(true),
-                depth_compare: Some(wgpu::CompareFunction::Less),
-                stencil: wgpu::StencilState::default(),
-                bias: wgpu::DepthBiasState::default(),
-            }),
-            multisample: wgpu::MultisampleState::default(),
-            multiview_mask: None,
-            cache: None,
-        });
+        let build_pipeline = |label: &'static str,
+                              depth_write_enabled: bool,
+                              depth_compare: wgpu::CompareFunction| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(&pipeline_layout),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some("vs_main"),
+                    buffers: &[Some(TerrainGridVertex::layout())],
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some("fs_main"),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: surface_format,
+                        blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                }),
+                primitive: wgpu::PrimitiveState {
+                    topology: wgpu::PrimitiveTopology::TriangleList,
+                    front_face: wgpu::FrontFace::Ccw,
+                    // The ground is visible from below during subsurface orbit.
+                    cull_mode: None,
+                    ..Default::default()
+                },
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: DEPTH_FORMAT,
+                    depth_write_enabled: Some(depth_write_enabled),
+                    depth_compare: Some(depth_compare),
+                    stencil: wgpu::StencilState::default(),
+                    bias: wgpu::DepthBiasState::default(),
+                }),
+                multisample: wgpu::MultisampleState::default(),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let pipeline = build_pipeline("terrain_pipeline", true, wgpu::CompareFunction::Less);
+        let translucent_pipeline = build_pipeline(
+            "terrain_pipeline_translucent",
+            false,
+            wgpu::CompareFunction::LessEqual,
+        );
 
         Self {
             pipeline,
+            translucent_pipeline,
             uniform_bind_group_layout,
             texture_bind_group_layout,
             tile_bind_group_layout,

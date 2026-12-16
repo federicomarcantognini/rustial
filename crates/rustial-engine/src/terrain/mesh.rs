@@ -149,7 +149,7 @@ pub struct TerrainMeshData {
     ///
     /// For the reusable-grid path these positions represent the planar base
     /// surface before elevation displacement. Elevation is supplied separately
-    /// via [`elevation_texture`] for GPU sampling.
+    /// via [`elevation_texture`](Self::elevation_texture) for GPU sampling.
     pub positions: Vec<[f64; 3]>,
     /// Texture coordinates.
     pub uvs: Vec<[f32; 2]>,

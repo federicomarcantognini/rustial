@@ -3,7 +3,7 @@
 //! This module adds a declarative style-document layer closer to MapLibre's
 //! `style/style.ts`: JSON source and layer definitions are parsed into a
 //! lightweight spec and then resolved through a host-provided runtime source
-//! registry into an executable [`StyleDocument`](crate::style::StyleDocument).
+//! registry into an executable [`StyleDocument`].
 
 use crate::style::{
     BackgroundStyleLayer, CircleStyleLayer, FillExtrusionStyleLayer, FillStyleLayer,
@@ -185,7 +185,7 @@ fn default_transition_duration() -> f32 {
 }
 
 impl StyleSpecTransition {
-    /// Convert to the runtime [`TransitionSpec`] (seconds).
+    /// Convert to the runtime [`TransitionSpec`](crate::TransitionSpec) (seconds).
     pub fn to_runtime(&self) -> crate::style::TransitionSpec {
         crate::style::TransitionSpec {
             duration: self.duration / 1000.0,

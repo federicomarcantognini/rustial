@@ -7,7 +7,7 @@
 /// Shadow map configuration parameters.
 ///
 /// Controls cascaded shadow map (CSM) generation when
-/// [`DirectionalLight::cast_shadows`] is `true`.
+/// [`DirectionalLight::cast_shadows`](crate::DirectionalLight::cast_shadows) is `true`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ShadowConfig {
     /// Number of shadow cascades (1–4).  Default: `2`.

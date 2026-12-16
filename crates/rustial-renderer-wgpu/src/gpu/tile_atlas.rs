@@ -97,7 +97,7 @@ fn atlas_page_mip_count() -> u32 {
 /// tile quad's UVs from `[0, 1]` into the correct atlas sub-rectangle.
 #[derive(Debug, Clone, Copy)]
 pub struct AtlasRegion {
-    /// Index of the atlas page (into [`TileAtlas::pages`]).
+    /// Index of the atlas page (into `TileAtlas::pages`).
     pub page: usize,
     /// Column of the slot within the page (0-based, max [`SLOTS_PER_SIDE`]-1).
     pub col: u32,
@@ -309,7 +309,7 @@ impl AtlasPage {
 
 /// Tile texture atlas -- packs individual tile images into shared GPU textures.
 ///
-/// Manages one or more [`AtlasPage`]s and maintains a `TileId -> AtlasRegion`
+/// Manages one or more `AtlasPage`s and maintains a `TileId -> AtlasRegion`
 /// lookup table.  New pages are lazily allocated when all existing pages are
 /// full; pages are never deallocated (their slots are recycled instead).
 ///
@@ -325,7 +325,7 @@ impl AtlasPage {
 /// # Deferred upload
 ///
 /// Tile pixel data is *not* written to the GPU during [`insert`](Self::insert).
-/// Instead, only the atlas slot is allocated and a [`PendingUpload`] is
+/// Instead, only the atlas slot is allocated and a `PendingUpload` is
 /// enqueued.  The actual `queue.write_texture` calls happen during
 /// [`flush_uploads`](Self::flush_uploads), which the renderer calls once
 /// per frame before building batched geometry.  This ensures that only the
@@ -464,7 +464,7 @@ impl TileAtlas {
 
     /// Flush all pending tile uploads to the GPU.
     ///
-    /// Each enqueued [`PendingUpload`] writes only the affected slot's pixel
+    /// Each enqueued `PendingUpload` writes only the affected slot's pixel
     /// rectangle via `queue.write_texture` - the rest of the atlas page is
     /// left untouched.  This is the "partial texture write" path that
     /// replaces the previous full-page re-upload approach.

@@ -85,7 +85,7 @@ pub use resource::MapStateResource;
 
 /// Bevy plugin that integrates the rustial engine.
 ///
-/// See the [module-level documentation](self) for resources and schedule.
+/// See the module-level documentation for resources and schedule.
 pub struct RustialBevyPlugin;
 
 impl bevy::prelude::Plugin for RustialBevyPlugin {

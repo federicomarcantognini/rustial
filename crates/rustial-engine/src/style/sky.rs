@@ -18,13 +18,13 @@ pub enum SkyType {
 
 /// User-facing sky / atmosphere configuration.
 ///
-/// When attached to a [`StyleDocument`] or set directly on [`MapState`],
+/// When attached to a [`StyleDocument`](crate::StyleDocument) or set directly on [`MapState`](crate::MapState),
 /// this enables a procedural sky background rendered behind all scene
 /// geometry.
 ///
 /// Default values produce a physically-plausible Earth-like atmosphere
 /// with the sun matching the directional light position from
-/// [`LightConfig`].
+/// [`LightConfig`](crate::LightConfig).
 #[derive(Debug, Clone, PartialEq)]
 pub struct SkyConfig {
     /// Rendering mode.  Default: [`SkyType::Atmosphere`].
@@ -36,7 +36,7 @@ pub struct SkyConfig {
     /// - `altitude_deg`: elevation above the horizon (0 = horizon, 90 = zenith).
     ///
     /// When `None`, inherits from the directional light direction in
-    /// [`LightConfig`].
+    /// [`LightConfig`](crate::LightConfig).
     pub sun_position: Option<[f32; 2]>,
 
     /// Sun brightness multiplier (0–100).  Default: `10.0`.
@@ -70,7 +70,7 @@ impl Default for SkyConfig {
 /// Pre-computed sky parameters ready for GPU uniform upload.
 ///
 /// Computed once per frame from the [`SkyConfig`] stored on
-/// [`MapState`].  Both WGPU and Bevy renderers consume this struct.
+/// [`MapState`](crate::MapState).  Both WGPU and Bevy renderers consume this struct.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ComputedSky {
     /// Unit direction vector **toward** the sun in world space.

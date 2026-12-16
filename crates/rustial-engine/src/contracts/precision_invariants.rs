@@ -3,7 +3,7 @@
 //! This module documents the precision invariants that Rustial maintains
 //! across the engine and both renderer paths (WGPU and Bevy).  These
 //! invariants are validated by tests in
-//! [`support_contract`](crate::support_contract) and by headless
+//! `support_contract` and by headless
 //! regression tests in the renderer crates.
 //!
 //! ## 1. Internal units are meters
@@ -146,7 +146,7 @@
 //! This module documents the precision invariants that Rustial maintains
 //! across the engine and both renderer paths (WGPU and Bevy).  These
 //! invariants are validated by tests in
-//! [`support_contract`](crate::support_contract) and by headless
+//! `support_contract` and by headless
 //! regression tests in the renderer crates.
 //!
 //! ## 1. Internal units are meters
@@ -289,7 +289,7 @@
 //! This module documents the precision invariants that Rustial maintains
 //! across the engine and both renderer paths (WGPU and Bevy).  These
 //! invariants are validated by tests in
-//! [`support_contract`](crate::support_contract) and by headless
+//! `support_contract` and by headless
 //! regression tests in the renderer crates.
 //!
 //! ## 1. Internal units are meters

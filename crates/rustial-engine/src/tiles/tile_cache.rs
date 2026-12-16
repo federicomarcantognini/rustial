@@ -296,7 +296,7 @@ impl TileCacheEntry {
 
 /// A fixed-capacity LRU in-memory tile cache.
 ///
-/// See the [module-level documentation](self) for eviction policy,
+/// See the module-level documentation for eviction policy,
 /// lifecycle, and complexity details.
 pub struct TileCache {
     /// Primary storage: tile ID -> (entry, LRU link).

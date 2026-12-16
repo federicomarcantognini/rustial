@@ -483,7 +483,7 @@ impl fmt::Debug for ImageSource {
 /// application.
 ///
 /// When a raster style layer references a video source, the style
-/// evaluator produces a [`DynamicImageOverlayLayer`] instead of a
+/// evaluator produces a [`DynamicImageOverlayLayer`](crate::DynamicImageOverlayLayer) instead of a
 /// raster tile layer.
 #[derive(Clone)]
 pub struct VideoSource {

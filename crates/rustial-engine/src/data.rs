@@ -3,15 +3,22 @@
 //! This module is the public entry point for local vector data sources. It
 //! exposes format-neutral dataset, layer, read, and batch types while keeping
 //! individual file format implementations behind feature flags.
+//!
+//! GeoJSON FeatureCollections are parsed one feature at a time; the complete
+//! feature data remains available for attribute-table reads. For map display,
+//! [`LayerReader::read_for_view`] returns spatially indexed, zoom-simplified
+//! copies with source row identities and zoom-dependent point clusters.
 
 use crate::crs::{CrsInfo, CrsTransformError};
-use crate::geometry::FeatureCollection;
-#[cfg(feature = "geojson")]
+#[cfg(any(feature = "geojson", feature = "shapefile"))]
 use crate::geometry::Geometry;
 #[cfg(any(feature = "geojson", feature = "shapefile"))]
-use crate::geometry::{Feature, PropertyValue};
+use crate::geometry::PropertyValue;
+use crate::geometry::{Feature, FeatureCollection};
 #[cfg(any(feature = "geojson", feature = "shapefile"))]
 use crate::geometry_ops::geometry_bbox;
+#[cfg(any(feature = "geojson", feature = "shapefile"))]
+use crate::simplify::simplify_geometry_for_view;
 use crate::GeoBounds;
 #[cfg(feature = "geojson")]
 use std::collections::BTreeMap;
@@ -19,6 +26,12 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use thiserror::Error;
+
+#[cfg(any(feature = "geojson", feature = "shapefile"))]
+#[path = "data/spatial_index.rs"]
+mod spatial_index;
+#[cfg(any(feature = "geojson", feature = "shapefile"))]
+use spatial_index::{PointIndex, PointViewItem, SpatialIndex};
 
 #[cfg(feature = "geojson")]
 use crate::geojson::parse_geojson_document;
@@ -462,7 +475,7 @@ enum DatasetInner {
     #[cfg(feature = "geopackage")]
     GeoPackage(GeoPackageDataset),
     #[cfg(any(feature = "geojson", feature = "shapefile"))]
-    Memory(Vec<MemoryDataset>),
+    Memory(Arc<Vec<MemoryDataset>>),
 }
 
 #[cfg(any(feature = "geojson", feature = "shapefile"))]
@@ -471,6 +484,9 @@ struct MemoryDataset {
     layer: LayerInfo,
     features: FeatureCollection,
     source_bounds: Vec<Option<SourceBounds>>,
+    wgs84_bounds: Vec<Option<SourceBounds>>,
+    spatial_index: SpatialIndex,
+    point_index: PointIndex,
 }
 
 #[cfg(any(feature = "geojson", feature = "shapefile"))]
@@ -481,10 +497,32 @@ impl MemoryDataset {
         source_bounds: Vec<Option<SourceBounds>>,
     ) -> Self {
         debug_assert_eq!(features.len(), source_bounds.len());
+        let wgs84_bounds: Vec<_> = features
+            .iter()
+            .map(|feature| {
+                geometry_bbox(&feature.geometry).map(|bounds| {
+                    let (west, east) = if geometry_crosses_antimeridian(&feature.geometry) {
+                        (-180.0, 180.0)
+                    } else {
+                        (bounds.west(), bounds.east())
+                    };
+                    SourceBounds::new(west, bounds.south(), east, bounds.north())
+                })
+            })
+            .collect();
+        let nonpoint_features: Vec<_> = features
+            .iter()
+            .map(|feature| !matches!(feature.geometry, Geometry::Point(_)))
+            .collect();
+        let spatial_index = SpatialIndex::new_filtered(&wgs84_bounds, &nonpoint_features);
+        let point_index = PointIndex::new(&features);
         Self {
             layer,
             features,
             source_bounds,
+            wgs84_bounds,
+            spatial_index,
+            point_index,
         }
     }
 
@@ -500,12 +538,21 @@ impl MemoryDataset {
         let mut skipped = 0_usize;
         let mut output = Vec::new();
 
-        for (feature, source_bounds) in self.features.iter().zip(&self.source_bounds) {
+        let candidate_indices = if let Some(bounds) = options.wgs84_bounds {
+            self.wgs84_candidates(bounds)
+        } else {
+            (0..self.features.len()).collect()
+        };
+        for index in candidate_indices {
             if output.len() == options.limit.unwrap_or(usize::MAX) {
                 break;
             }
+            let feature = &self.features.features[index];
+            let source_bounds = self.source_bounds[index];
             if let Some(bounds) = options.wgs84_bounds {
-                if !geometry_bbox(&feature.geometry).is_some_and(|bbox| bbox.intersects(&bounds)) {
+                if !self.wgs84_bounds[index]
+                    .is_some_and(|other| geographic_bounds_intersect(other, bounds))
+                {
                     continue;
                 }
             } else if let Some(bounds) = options.source_bounds {
@@ -525,6 +572,174 @@ impl MemoryDataset {
 
         Ok(FeatureCollection { features: output })
     }
+
+    fn wgs84_candidates(&self, bounds: GeoBounds) -> Vec<usize> {
+        let mut candidates = Vec::new();
+        if bounds.west() <= bounds.east() {
+            self.query_wgs84_range(
+                bounds.west(),
+                bounds.south(),
+                bounds.east(),
+                bounds.north(),
+                &mut candidates,
+            );
+        } else {
+            self.query_wgs84_range(
+                bounds.west(),
+                bounds.south(),
+                180.0,
+                bounds.north(),
+                &mut candidates,
+            );
+            self.query_wgs84_range(
+                -180.0,
+                bounds.south(),
+                bounds.east(),
+                bounds.north(),
+                &mut candidates,
+            );
+        }
+        candidates.sort_unstable();
+        candidates.dedup();
+        candidates
+    }
+
+    fn query_wgs84_range(
+        &self,
+        west: f64,
+        south: f64,
+        east: f64,
+        north: f64,
+        output: &mut Vec<usize>,
+    ) {
+        self.spatial_index
+            .query(SourceBounds::new(west, south, east, north), output);
+        self.point_index
+            .query_records(GeoBounds::from_coords(west, south, east, north), output);
+    }
+
+    fn nonpoint_candidates(&self, bounds: GeoBounds) -> Vec<usize> {
+        let mut candidates = Vec::new();
+        if bounds.west() <= bounds.east() {
+            self.spatial_index.query(
+                SourceBounds::new(bounds.west(), bounds.south(), bounds.east(), bounds.north()),
+                &mut candidates,
+            );
+        } else {
+            self.spatial_index.query(
+                SourceBounds::new(bounds.west(), bounds.south(), 180.0, bounds.north()),
+                &mut candidates,
+            );
+            self.spatial_index.query(
+                SourceBounds::new(-180.0, bounds.south(), bounds.east(), bounds.north()),
+                &mut candidates,
+            );
+        }
+        candidates.sort_unstable();
+        candidates.dedup();
+        candidates
+    }
+
+    fn read_for_view(&self, options: ViewReadOptions) -> Result<Vec<ViewportFeature>, DataError> {
+        let mut output = Vec::new();
+        for index in self.nonpoint_candidates(options.bounds) {
+            let Some(feature_bounds) = self.wgs84_bounds[index] else {
+                continue;
+            };
+            if !geographic_bounds_intersect(feature_bounds, options.bounds) {
+                continue;
+            }
+            let mut feature = self.features.features[index].clone();
+            simplify_geometry_for_view(
+                &mut feature.geometry,
+                options.zoom,
+                options.tile_size,
+                options.tolerance_pixels,
+            );
+            output.push(ViewportFeature {
+                source: ViewportFeatureSource::Record {
+                    record_index: index,
+                },
+                feature,
+            });
+        }
+        for item in self.point_index.query_view(
+            options.bounds,
+            options.zoom,
+            options.tile_size,
+            options.point_cluster_radius_pixels,
+        ) {
+            match item {
+                PointViewItem::Record(index) => output.push(ViewportFeature {
+                    source: ViewportFeatureSource::Record {
+                        record_index: index,
+                    },
+                    feature: self.features.features[index].clone(),
+                }),
+                PointViewItem::Cluster(cluster) => {
+                    let mut properties = HashMap::with_capacity(2);
+                    properties.insert("cluster".into(), PropertyValue::Bool(true));
+                    properties.insert(
+                        "point_count".into(),
+                        PropertyValue::Number(cluster.point_count as f64),
+                    );
+                    output.push(ViewportFeature {
+                        source: ViewportFeatureSource::PointCluster {
+                            point_count: cluster.point_count,
+                            bounds: cluster.bounds,
+                        },
+                        feature: Feature {
+                            geometry: Geometry::Point(crate::geometry::Point {
+                                coord: cluster.center,
+                            }),
+                            properties,
+                        },
+                    });
+                }
+            }
+        }
+        Ok(output)
+    }
+}
+
+#[cfg(any(feature = "geojson", feature = "shapefile"))]
+fn geographic_bounds_intersect(feature: SourceBounds, query: GeoBounds) -> bool {
+    let vertical = feature.min_y <= query.north() && feature.max_y >= query.south();
+    let horizontal = if query.west() <= query.east() {
+        feature.min_x <= query.east() && feature.max_x >= query.west()
+    } else {
+        feature.min_x <= 180.0 && feature.max_x >= query.west()
+            || feature.min_x <= query.east() && feature.max_x >= -180.0
+    };
+    horizontal && vertical
+}
+
+#[cfg(any(feature = "geojson", feature = "shapefile"))]
+fn geometry_crosses_antimeridian(geometry: &Geometry) -> bool {
+    fn line_crosses(coords: &[crate::GeoCoord]) -> bool {
+        coords
+            .windows(2)
+            .any(|pair| (pair[1].lon - pair[0].lon).abs() > 180.0)
+    }
+
+    match geometry {
+        Geometry::Point(_) | Geometry::MultiPoint(_) => false,
+        Geometry::LineString(line) => line_crosses(&line.coords),
+        Geometry::Polygon(polygon) => {
+            line_crosses(&polygon.exterior)
+                || polygon.interiors.iter().any(|ring| line_crosses(ring))
+        }
+        Geometry::MultiLineString(lines) => {
+            lines.lines.iter().any(|line| line_crosses(&line.coords))
+        }
+        Geometry::MultiPolygon(polygons) => polygons.polygons.iter().any(|polygon| {
+            line_crosses(&polygon.exterior)
+                || polygon.interiors.iter().any(|ring| line_crosses(ring))
+        }),
+        Geometry::GeometryCollection(geometries) => {
+            geometries.iter().any(geometry_crosses_antimeridian)
+        }
+    }
 }
 
 #[cfg(any(feature = "geojson", feature = "shapefile"))]
@@ -533,7 +748,7 @@ fn memory_dataset(path: &Path, format: DatasetFormat, dataset: MemoryDataset) ->
         path: path.to_path_buf(),
         format,
         layers: vec![dataset.layer.clone()],
-        inner: DatasetInner::Memory(vec![dataset]),
+        inner: DatasetInner::Memory(Arc::new(vec![dataset])),
     }
 }
 
@@ -732,6 +947,155 @@ impl<'a> LayerReader<'a> {
     pub fn read_batches(&self, options: ReadOptions) -> Result<FeatureBatchReader, DataError> {
         FeatureBatchReader::new(self.dataset.clone(), self.info.name.clone(), options)
     }
+
+    /// Read features whose geographic bounds overlap a view, simplify their
+    /// display geometries, and cluster dense points at the requested zoom.
+    ///
+    /// Every feature remains available through [`read`](Self::read) and
+    /// [`read_batches`](Self::read_batches). Display copies preserve exact row
+    /// indices for individual features; clusters include point counts and
+    /// geographic bounds for zooming into represented records.
+    ///
+    /// Currently available for in-memory GeoJSON and Shapefile datasets.
+    /// GeoPackage already supports indexed spatial reads through
+    /// [`read_with_options`](Self::read_with_options).
+    pub fn read_for_view(
+        &self,
+        options: ViewReadOptions,
+    ) -> Result<Vec<ViewportFeature>, DataError> {
+        options.validate()?;
+        #[cfg(any(feature = "geopackage", feature = "geojson", feature = "shapefile"))]
+        {
+            match &self.dataset.inner {
+                #[cfg(any(feature = "geojson", feature = "shapefile"))]
+                DatasetInner::Memory(datasets) => datasets
+                    .iter()
+                    .find(|dataset| {
+                        dataset.layer.name == self.info.name
+                            || dataset.layer.identifier == self.info.identifier
+                    })
+                    .ok_or_else(|| DataError::LayerNotFound(self.info.name.clone()))?
+                    .read_for_view(options),
+                #[cfg(feature = "geopackage")]
+                DatasetInner::GeoPackage(_) => Err(DataError::ViewReadUnsupported {
+                    format: self.info.format,
+                }),
+            }
+        }
+        #[cfg(not(any(feature = "geopackage", feature = "geojson", feature = "shapefile")))]
+        {
+            Err(DataError::ViewReadUnsupported {
+                format: self.info.format,
+            })
+        }
+    }
+}
+
+/// Geographic view and display-detail settings for [`LayerReader::read_for_view`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ViewReadOptions {
+    /// Visible geographic bounds. `west > east` represents an
+    /// antimeridian-crossing view.
+    pub bounds: GeoBounds,
+    /// Web Mercator zoom, including fractional zoom values.
+    pub zoom: f64,
+    /// Logical map tile width in pixels (normally 512).
+    pub tile_size: f64,
+    /// Maximum display deviation, in logical screen pixels.
+    pub tolerance_pixels: f64,
+    /// Radius for aggregating nearby points into a display cluster, in
+    /// logical screen pixels. Set to zero to disable point clustering.
+    pub point_cluster_radius_pixels: f64,
+}
+
+impl ViewReadOptions {
+    /// Create view options with a 512-pixel tile and 0.75-pixel tolerance.
+    pub fn new(bounds: GeoBounds, zoom: f64) -> Self {
+        Self {
+            bounds,
+            zoom,
+            tile_size: 512.0,
+            tolerance_pixels: 0.75,
+            point_cluster_radius_pixels: 40.0,
+        }
+    }
+
+    /// Set the logical tile width and screen-space simplification tolerance.
+    pub fn with_detail(mut self, tile_size: f64, tolerance_pixels: f64) -> Self {
+        self.tile_size = tile_size;
+        self.tolerance_pixels = tolerance_pixels;
+        self
+    }
+
+    /// Set point-cluster radius in logical screen pixels. Zero disables
+    /// clustering while retaining viewport filtering.
+    pub fn with_point_cluster_radius_pixels(mut self, radius: f64) -> Self {
+        self.point_cluster_radius_pixels = radius;
+        self
+    }
+
+    fn validate(self) -> Result<(), DataError> {
+        let bounds = self.bounds;
+        let coordinates = bounds.to_array();
+        if !coordinates.iter().all(|coordinate| coordinate.is_finite())
+            || bounds.south() > bounds.north()
+            || !(-90.0..=90.0).contains(&bounds.south())
+            || !(-90.0..=90.0).contains(&bounds.north())
+            || !(-180.0..=180.0).contains(&bounds.west())
+            || !(-180.0..=180.0).contains(&bounds.east())
+        {
+            return Err(DataError::InvalidViewOptions(
+                "bounds must be finite and within WGS-84 coordinate limits",
+            ));
+        }
+        if !self.zoom.is_finite() || !(0.0..=30.0).contains(&self.zoom) {
+            return Err(DataError::InvalidViewOptions(
+                "zoom must be finite and between 0 and 30",
+            ));
+        }
+        if !self.tile_size.is_finite() || self.tile_size <= 0.0 {
+            return Err(DataError::InvalidViewOptions(
+                "tile size must be finite and greater than zero",
+            ));
+        }
+        if !self.tolerance_pixels.is_finite() || self.tolerance_pixels < 0.0 {
+            return Err(DataError::InvalidViewOptions(
+                "pixel tolerance must be finite and non-negative",
+            ));
+        }
+        if !self.point_cluster_radius_pixels.is_finite() || self.point_cluster_radius_pixels < 0.0 {
+            return Err(DataError::InvalidViewOptions(
+                "point-cluster radius must be finite and non-negative",
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// The source identity for a display-ready feature.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ViewportFeatureSource {
+    /// An exact source row.
+    Record {
+        /// Zero-based row index in the original dataset layer.
+        record_index: usize,
+    },
+    /// A synthetic point representing multiple source point records.
+    PointCluster {
+        /// Number of source points represented.
+        point_count: usize,
+        /// Geographic bounds of the source points represented.
+        bounds: GeoBounds,
+    },
+}
+
+/// One display-ready feature and its source identity.
+#[derive(Debug, Clone)]
+pub struct ViewportFeature {
+    /// Original row identity or aggregate cluster extent.
+    pub source: ViewportFeatureSource,
+    /// A display copy; point clusters are synthetic features.
+    pub feature: Feature,
 }
 
 /// Iterator that reads feature batches on demand.
@@ -788,7 +1152,7 @@ impl Iterator for FeatureBatchReader {
             offset: batch_offset,
             batch_size: self.options.batch_size,
             source_bounds: self.options.source_bounds,
-            wgs84_bounds: None,
+            wgs84_bounds: self.options.wgs84_bounds,
             property_fields: self.options.property_fields.clone(),
         };
 
@@ -1305,7 +1669,7 @@ impl From<&GeoPackageLayerInfo> for LayerInfo {
 /// Metadata for one feature property field.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PropertyField {
-    /// Field name used in [`Feature`](crate::geometry::Feature) property maps.
+    /// Field name used in [`Feature`] property maps.
     pub name: String,
     /// Format-neutral property type inferred from the source declaration.
     pub property_type: PropertyType,
@@ -1528,6 +1892,15 @@ pub enum DataError {
     /// The requested WGS-84 bounds could not be transformed to the source CRS.
     #[error("dataset CRS transform error: {0}")]
     CrsTransform(String),
+    /// The dataset format does not expose a stable row identity for view reads.
+    #[error("view reads are not supported for {format:?} datasets")]
+    ViewReadUnsupported {
+        /// Dataset format.
+        format: DatasetFormat,
+    },
+    /// View parameters are outside the supported numeric range.
+    #[error("invalid dataset view options: {0}")]
+    InvalidViewOptions(&'static str),
     /// A requested property field was not present in the layer schema.
     #[error("dataset layer `{layer}` has no property field `{field}`")]
     PropertyFieldNotFound {
@@ -1997,6 +2370,7 @@ mod shapefile_dataset_tests {
 #[cfg(feature = "geojson")]
 mod memory_filter_tests {
     use super::*;
+    use crate::geometry::Geometry;
 
     #[test]
     fn projected_source_filter_keeps_features_inside_the_source_window() {
@@ -2043,6 +2417,209 @@ mod memory_filter_tests {
                 .len(),
             1
         );
+    }
+
+    #[test]
+    fn view_read_uses_spatial_index_and_simplifies_only_display_copies() {
+        let geojson = br#"{
+            "type":"FeatureCollection",
+            "features":[
+                {"type":"Feature","properties":{"name":"line"},"geometry":{"type":"LineString",
+                    "coordinates":[[0,0],[1,1],[2,0],[3,1],[4,0]]}},
+                {"type":"Feature","properties":{"name":"visible"},"geometry":{"type":"Point",
+                    "coordinates":[2,0]}},
+                {"type":"Feature","properties":{"name":"outside"},"geometry":{"type":"Point",
+                    "coordinates":[20,0]}}
+            ]
+        }"#;
+        let dataset = open_dataset_from_bytes("view.geojson", geojson.as_slice()).unwrap();
+        let reader = dataset.layer("view").unwrap();
+        let full = reader.read().unwrap();
+        let view = reader
+            .read_for_view(
+                ViewReadOptions::new(GeoBounds::from_coords(-5.0, -5.0, 5.0, 5.0), 0.0)
+                    .with_detail(512.0, 4.0),
+            )
+            .unwrap();
+
+        assert_eq!(full.len(), 3);
+        assert_eq!(
+            view.iter()
+                .filter_map(|feature| match feature.source {
+                    ViewportFeatureSource::Record { record_index } => Some(record_index),
+                    ViewportFeatureSource::PointCluster { .. } => None,
+                })
+                .collect::<Vec<_>>(),
+            [0, 1]
+        );
+        let Geometry::LineString(line) = &view[0].feature.geometry else {
+            panic!("expected simplified line")
+        };
+        assert_eq!(line.coords.len(), 2);
+        let Geometry::LineString(original_line) = &full.features[0].geometry else {
+            panic!("expected original line")
+        };
+        assert_eq!(original_line.coords.len(), 5);
+        assert_eq!(
+            view[1]
+                .feature
+                .property("name")
+                .and_then(PropertyValue::as_str),
+            Some("visible")
+        );
+    }
+
+    #[test]
+    fn view_read_handles_antimeridian_and_rejects_invalid_zoom() {
+        let geojson = br#"{
+            "type":"FeatureCollection",
+            "features":[
+                {"type":"Feature","properties":{},"geometry":{"type":"Point","coordinates":[179,0]}},
+                {"type":"Feature","properties":{},"geometry":{"type":"Point","coordinates":[-179,0]}},
+                {"type":"Feature","properties":{},"geometry":{"type":"Point","coordinates":[0,0]}}
+            ]
+        }"#;
+        let dataset = open_dataset_from_bytes("wrapped.geojson", geojson.as_slice()).unwrap();
+        let reader = dataset.layer("wrapped").unwrap();
+        let view = reader
+            .read_for_view(ViewReadOptions::new(
+                GeoBounds::from_coords(170.0, -10.0, -170.0, 10.0),
+                2.0,
+            ))
+            .unwrap();
+        assert_eq!(
+            view.iter()
+                .filter_map(|feature| match feature.source {
+                    ViewportFeatureSource::Record { record_index } => Some(record_index),
+                    ViewportFeatureSource::PointCluster { .. } => None,
+                })
+                .collect::<Vec<_>>(),
+            [0, 1]
+        );
+
+        assert!(matches!(
+            reader.read_for_view(ViewReadOptions::new(
+                GeoBounds::from_coords(-10.0, -10.0, 10.0, 10.0),
+                31.0
+            )),
+            Err(DataError::InvalidViewOptions(_))
+        ));
+    }
+
+    #[test]
+    fn view_index_keeps_geometries_crossing_the_antimeridian() {
+        let geojson = br#"{
+            "type":"FeatureCollection",
+            "features":[
+                {"type":"Feature","properties":{},"geometry":{"type":"LineString",
+                    "coordinates":[[179,0],[-179,0]]}}
+            ]
+        }"#;
+        let dataset = open_dataset_from_bytes("crossing.geojson", geojson.as_slice()).unwrap();
+        let view = dataset
+            .layer("crossing")
+            .unwrap()
+            .read_for_view(ViewReadOptions::new(
+                GeoBounds::from_coords(179.5, -1.0, -179.5, 1.0),
+                5.0,
+            ))
+            .unwrap();
+        assert_eq!(view.len(), 1);
+        assert_eq!(
+            view[0].source,
+            ViewportFeatureSource::Record { record_index: 0 }
+        );
+    }
+
+    #[test]
+    fn view_read_aggregates_dense_points_but_keeps_all_table_rows() {
+        let features = (0..256)
+            .map(|index| {
+                format!(
+                    r#"{{"type":"Feature","properties":{{"row":{index}}},"geometry":{{"type":"Point","coordinates":[{},{}]}}}}"#,
+                    (index % 16) as f64 * 0.0001,
+                    (index / 16) as f64 * 0.0001
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(",");
+        let geojson = format!(r#"{{"type":"FeatureCollection","features":[{features}]}}"#);
+        let dataset = open_dataset_from_bytes("points.geojson", geojson.into_bytes()).unwrap();
+        let reader = dataset.layer("points").unwrap();
+        let view = reader
+            .read_for_view(ViewReadOptions::new(
+                GeoBounds::from_coords(-1.0, -1.0, 1.0, 1.0),
+                0.0,
+            ))
+            .unwrap();
+        assert_eq!(view.len(), 1);
+        assert!(matches!(
+            view[0].source,
+            ViewportFeatureSource::PointCluster {
+                point_count: 256,
+                ..
+            }
+        ));
+        assert_eq!(
+            view[0]
+                .feature
+                .property("point_count")
+                .and_then(PropertyValue::as_f64),
+            Some(256.0)
+        );
+        assert_eq!(reader.read().unwrap().len(), 256);
+    }
+
+    #[test]
+    fn batches_preserve_wgs84_view_filters() {
+        let geojson = br#"{
+            "type":"FeatureCollection",
+            "features":[
+                {"type":"Feature","properties":{"name":"first"},"geometry":{"type":"Point","coordinates":[0,0]}},
+                {"type":"Feature","properties":{"name":"outside"},"geometry":{"type":"Point","coordinates":[30,0]}},
+                {"type":"Feature","properties":{"name":"last"},"geometry":{"type":"Point","coordinates":[1,0]}}
+            ]
+        }"#;
+        let dataset = open_dataset_from_bytes("batches.geojson", geojson.as_slice()).unwrap();
+        let batches: Vec<_> = dataset
+            .layer("batches")
+            .unwrap()
+            .read_batches(
+                ReadOptions::default()
+                    .with_wgs84_bounds(GeoBounds::from_coords(-2.0, -2.0, 2.0, 2.0))
+                    .with_batch_size(1),
+            )
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        let names: Vec<_> = batches
+            .iter()
+            .map(|batch| {
+                batch.features.features[0]
+                    .property("name")
+                    .and_then(PropertyValue::as_str)
+                    .unwrap()
+            })
+            .collect();
+        assert_eq!(names, ["first", "last"]);
+    }
+
+    #[test]
+    fn cloning_dataset_for_batch_readers_shares_the_loaded_memory_store() {
+        let geojson = br#"{
+            "type":"FeatureCollection",
+            "features":[
+                {"type":"Feature","properties":{},"geometry":{"type":"Point","coordinates":[1,2]}}
+            ]
+        }"#;
+        let dataset = open_dataset_from_bytes("shared.geojson", geojson.as_slice()).unwrap();
+        let reader = dataset
+            .layer("shared")
+            .unwrap()
+            .read_batches(ReadOptions::default())
+            .unwrap();
+        assert_eq!(reader.count(), 1);
+        assert_eq!(dataset.read_layer("shared").unwrap().len(), 1);
     }
 }
 

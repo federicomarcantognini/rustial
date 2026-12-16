@@ -7,6 +7,50 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-16
+
+### Added
+- Large vector datasets: GeoJSON FeatureCollections parse incrementally, avoiding
+  a document-wide JSON value tree. `LayerReader::read_for_view` with
+  `ViewReadOptions` returns only the features inside the viewport, from an
+  in-memory spatial index, with stable source-row identities
+  (`ViewportFeatureSource`), screen-tolerance geometry simplification, and
+  zoom-dependent point clustering. Hosts can load every record for listing
+  and render only what is on screen at the right level of detail.
+- Subsurface orbit for inspecting models below the terrain: a `max_pitch` above
+  90° (up to 180°) lets the camera rotate below the target horizon and look up
+  at the ground. `Camera::ground_pitch()` and `MAX_GROUND_PITCH` give the
+  mirrored above-ground pitch used for tile selection, LOD, fog and far planes.
+- `MapState::set_ground_translucency` with `GroundTranslucency` renders the
+  terrain and basemap with separate front- and back-side opacity, so subsurface
+  content stays visible through the surface. The WGPU and Bevy renderers draw
+  the ground double-sided and blend it over opaque 3D content.
+
+### Changed
+- **BREAKING:** the Bevy `FogUniforms` block gains a `ground_translucency`
+  field. Code that builds it with a struct literal must set the field or use
+  `..Default::default()`.
+- With subsurface orbit enabled, the Bevy camera no longer lifts the eye above
+  the terrain, so it can pass through the surface.
+
+### Fixed
+- The Bevy hillshade overlay now reads its fog and hillshade uniforms at the
+  correct offsets. Its shader struct was missing `loading_color`, which shifted
+  every later field by one slot.
+- Cloning a GeoJSON or Shapefile dataset for batched reads now shares the
+  immutable feature store instead of cloning every feature.
+- Batched reads now retain WGS-84 viewport filters between batches.
+- Engine, WGPU and Bevy API documentation builds without rustdoc warnings
+  (broken and private intra-doc links resolved).
+
+### Validation
+The full `scripts/release.ps1 -Stage Validate` gate passed locally on Windows
+with Rust 1.97.1: native and WASM builds, Clippy with `-D warnings`, rustfmt,
+rustdoc, MSRV checks and `cargo audit` (two allowed unmaintained advisories).
+Test results: 1,829 all-feature engine tests, 155 Bevy unit tests, and WGPU and
+Bevy headless GPU render tests, including new subsurface-orbit renders. This
+release is available as a Git tag, not on crates.io.
+
 ## [0.4.0] - 2026-12-15
 
 ### Added

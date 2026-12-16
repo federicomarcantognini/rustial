@@ -312,7 +312,7 @@ fn desired_terrain_fingerprint(state: &MapState) -> u64 {
     // Pitch is bucketed because the selection branches on thresholds 0.3 /
     // 0.4 / 0.5; continuous pitch values within a bucket produce visually
     // equivalent tile sets after partition + dedup.
-    let pitch = state.camera.pitch();
+    let pitch = state.camera.ground_pitch();
     let pitch_bucket: u8 = if pitch < 0.3 {
         0
     } else if pitch < 0.4 {
@@ -355,7 +355,7 @@ impl MapState {
                 cam_world,
                 self.camera.projection(),
                 self.camera.distance(),
-                self.camera.pitch(),
+                self.camera.ground_pitch(),
             );
             self.terrain_meshes = Arc::new(meshes);
             self.hillshade_rasters = Arc::new(self.terrain.visible_hillshade_rasters().to_vec());
@@ -436,7 +436,7 @@ impl MapState {
         let mut n_horizon_levels: u8 = 0;
         let phase_t0 = web_time::Instant::now();
 
-        let use_covering = self.camera.pitch() > 0.3
+        let use_covering = self.camera.ground_pitch() > 0.3
             && self.camera.mode() == crate::camera::CameraMode::Perspective;
 
         // Build a set of all raster tile actuals (with loaded data) so we
@@ -547,7 +547,7 @@ impl MapState {
         // clip tiles at the bottom viewport corners. Ensure tiles around
         // the camera eye's ground projection are always included so the
         // near-field terrain is never missing.
-        if self.camera.pitch() > 0.4 {
+        if self.camera.ground_pitch() > 0.4 {
             let target_world = self.camera.target_world();
             let eye = target_world + self.camera.eye_offset();
             let eye_ground = WorldCoord::new(eye.x, eye.y, 0.0);
@@ -596,7 +596,7 @@ impl MapState {
             seen.extend(terrain_tiles.iter().copied());
 
             let mut fallback_parent_budget =
-                terrain_horizon_tile_budget(max_base_tiles, self.camera.pitch())
+                terrain_horizon_tile_budget(max_base_tiles, self.camera.ground_pitch())
                     .min(max_base_tiles / 2);
             for tile in dropped_tiles {
                 if fallback_parent_budget == 0 {
@@ -617,7 +617,7 @@ impl MapState {
         t_cap_ms = phase_t4.elapsed().as_secs_f32() * 1000.0;
 
         let phase_t5 = web_time::Instant::now();
-        if self.camera.pitch() > 0.5 && self.zoom_level > 2 {
+        if self.camera.ground_pitch() > 0.5 && self.zoom_level > 2 {
             let bridge_zoom = self.zoom_level.saturating_sub(2);
             let width = self.camera.viewport_width() as f64;
             let height = self.camera.viewport_height() as f64;
@@ -673,7 +673,7 @@ impl MapState {
         // reduces zoom by 2, so a single tile covers 4× the area.
         // Only non-overlapping tiles are added (tiles that are NOT
         // ancestors of any existing tile).
-        if self.camera.pitch() > 0.5 && self.zoom_level > 2 {
+        if self.camera.ground_pitch() > 0.5 && self.zoom_level > 2 {
             // Precompute ancestor lookups so per-candidate filtering runs
             // in O(1) instead of O(N) (where N is the number of base
             // tiles, ~100). At steep pitch the horizon loop calls the
@@ -690,7 +690,7 @@ impl MapState {
             // forcing the cache into thrash (see docs/fix.md §2).
             let cache_capacity_cap = self.tile_layer_cache_capacity_cap();
             let mut horizon_budget =
-                terrain_horizon_tile_budget(max_base_tiles, self.camera.pitch());
+                terrain_horizon_tile_budget(max_base_tiles, self.camera.ground_pitch());
             if let Some(cap) = cache_capacity_cap {
                 let remaining = cap.saturating_sub(terrain_tiles.len());
                 horizon_budget = horizon_budget.min(remaining);
@@ -795,7 +795,7 @@ impl MapState {
         // whereas the covering traversal is bounded by `max_tiles` and emits
         // variable-zoom tiles (distant tiles at lower zoom).  The traversal is
         // additionally memoised/throttled by `cached_shared_covering_tiles`.
-        if !(self.camera.pitch() > 0.3
+        if !(self.camera.ground_pitch() > 0.3
             && self.camera.mode() == crate::camera::CameraMode::Perspective)
         {
             return None;

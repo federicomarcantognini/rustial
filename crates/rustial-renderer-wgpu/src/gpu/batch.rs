@@ -673,7 +673,7 @@ pub fn build_fill_extrusion_batch(
 
 /// GPU buffers for a dedicated fill layer.
 pub struct FillBatchEntry {
-    /// Vertex buffer ([`FillVertex`]).
+    /// Vertex buffer ([`FillVertex`](rustial_engine::gpu_vertex::FillVertex)).
     pub vertex_buffer: wgpu::Buffer,
     /// Index buffer (`u32` indices).
     pub index_buffer: wgpu::Buffer,
@@ -752,7 +752,7 @@ pub fn build_fill_batch(
 
 /// GPU buffers for a single patterned fill layer.
 pub struct FillPatternBatchEntry {
-    /// Vertex buffer ([`FillPatternVertex`]).
+    /// Vertex buffer ([`FillPatternVertex`](rustial_engine::gpu_vertex::FillPatternVertex)).
     pub vertex_buffer: wgpu::Buffer,
     /// Index buffer (`u32` indices).
     pub index_buffer: wgpu::Buffer,
@@ -895,7 +895,7 @@ pub fn build_fill_pattern_batch(
 
 /// GPU buffers for a single line layer's tessellated mesh with dash data.
 pub struct LineBatchEntry {
-    /// Vertex buffer ([`LineVertex`]).
+    /// Vertex buffer ([`LineVertex`](rustial_engine::gpu_vertex::LineVertex)).
     pub vertex_buffer: wgpu::Buffer,
     /// Index buffer (`u32` indices).
     pub index_buffer: wgpu::Buffer,
@@ -966,7 +966,7 @@ pub fn build_line_batch(
 
 /// GPU buffers for a single patterned line layer.
 pub struct LinePatternBatchEntry {
-    /// Vertex buffer ([`LinePatternVertex`]).
+    /// Vertex buffer ([`LinePatternVertex`](rustial_engine::gpu_vertex::LinePatternVertex)).
     pub vertex_buffer: wgpu::Buffer,
     /// Index buffer (`u32` indices).
     pub index_buffer: wgpu::Buffer,
@@ -1097,7 +1097,7 @@ pub fn build_line_pattern_batch(
 
 /// GPU buffers for a circle layer rendered via SDF quads.
 pub struct CircleBatchEntry {
-    /// Vertex buffer ([`CircleVertex`]).
+    /// Vertex buffer ([`CircleVertex`](rustial_engine::gpu_vertex::CircleVertex)).
     pub vertex_buffer: wgpu::Buffer,
     /// Index buffer (`u32` indices).
     pub index_buffer: wgpu::Buffer,
@@ -1140,7 +1140,7 @@ pub fn build_circle_batch(
 
 /// GPU buffers for a heatmap layer.
 pub struct HeatmapBatchEntry {
-    /// Vertex buffer ([`HeatmapVertex`]).
+    /// Vertex buffer ([`HeatmapVertex`](rustial_engine::gpu_vertex::HeatmapVertex)).
     pub vertex_buffer: wgpu::Buffer,
     /// Index buffer (`u32` indices).
     pub index_buffer: wgpu::Buffer,
@@ -1266,7 +1266,7 @@ pub fn build_placeholder_batches(
 
 /// Prepared GPU buffers for one symbol batch.
 pub struct SymbolBatchEntry {
-    /// Vertex buffer ([`SymbolVertex`]).
+    /// Vertex buffer ([`SymbolVertex`](rustial_engine::gpu_vertex::SymbolVertex)).
     pub vertex_buffer: wgpu::Buffer,
     /// Index buffer (`u32` indices).
     pub index_buffer: wgpu::Buffer,

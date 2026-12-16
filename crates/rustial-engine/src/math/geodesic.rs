@@ -60,7 +60,7 @@ pub enum GeodesicError {
     /// A latitude, longitude, azimuth, or distance was NaN or infinite.
     ///
     /// Rejected up front so non-finite values never enter the Vincenty loop,
-    /// where they would burn all [`MAX_ITERATIONS`] and masquerade as a
+    /// where they would burn all `MAX_ITERATIONS` and masquerade as a
     /// convergence failure.
     #[error("geodesic input must be finite (got NaN or infinity)")]
     NonFiniteInput,

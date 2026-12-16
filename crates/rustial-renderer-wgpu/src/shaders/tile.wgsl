@@ -1,10 +1,18 @@
 // Tile shader for rustial WGPU renderer.
 
 struct Uniforms {
-    view_proj:   mat4x4<f32>,
-    fog_color:   vec4<f32>,
-    eye_pos:     vec4<f32>,
-    fog_params:  vec4<f32>,   // (start, end, density, theme_darkness)
+    view_proj:            mat4x4<f32>,
+    fog_color:            vec4<f32>,
+    eye_pos:              vec4<f32>,
+    fog_params:           vec4<f32>,   // (start, end, density, theme_darkness)
+    hillshade_highlight:  vec4<f32>,
+    hillshade_shadow:     vec4<f32>,
+    hillshade_accent:     vec4<f32>,
+    hillshade_light:      vec4<f32>,   // (dir_rad, altitude_rad, exaggeration, opacity)
+    ambient_color:        vec4<f32>,   // (r, g, b, lighting_enabled)
+    directional_dir:      vec4<f32>,   // (x, y, z, 0)
+    directional_color:    vec4<f32>,   // (r, g, b, 0)
+    ground_translucency:  vec4<f32>,   // (front_opacity, back_opacity, enabled, 0)
 };
 
 struct VertexInput {
@@ -22,6 +30,17 @@ struct VertexOutput {
 
 @group(0) @binding(0)
 var<uniform> u: Uniforms;
+// Ground translucency for subsurface inspection: the opacity of the side of
+// the surface the eye sees, decided geometrically from the surface normal so
+// it does not depend on triangle winding.
+fn ground_side_opacity(world_pos: vec3<f32>, normal: vec3<f32>) -> f32 {
+    let facing_up = dot(u.eye_pos.xyz - world_pos, normal) >= 0.0;
+    return select(u.ground_translucency.y, u.ground_translucency.x, facing_up);
+}
+
+fn ground_translucency_enabled() -> bool {
+    return u.ground_translucency.z > 0.5;
+}
 
 fn grade_raster(rgb: vec3<f32>, amount: f32) -> vec3<f32> {
     let luma = dot(rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
@@ -86,6 +105,9 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
 
     let fog_mix = fog_t * (1.0 - 0.48 * dark_theme);
     let blended_rgb = mix(styled_rgb, u.fog_color.rgb, fog_mix);
-    let blended_a   = base.a * (1.0 - fog_mix * 0.72) * in.opacity;
+    var blended_a   = base.a * (1.0 - fog_mix * 0.72) * in.opacity;
+    if ground_translucency_enabled() {
+        blended_a *= ground_side_opacity(in.world_pos, vec3<f32>(0.0, 0.0, 1.0));
+    }
     return vec4<f32>(blended_rgb, blended_a);
 }

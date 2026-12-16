@@ -348,7 +348,7 @@ impl GlyphAtlas {
     /// Load all requested glyphs into a packed atlas using a glyph provider.
     ///
     /// Each glyph is rasterized by the provider, then converted to a signed
-    /// distance field (SDF) with [`SDF_BUFFER`] pixels of padding.  The
+    /// distance field (SDF) with `SDF_BUFFER` pixels of padding.  The
     /// resulting atlas can be used directly with an SDF text shader.
     pub fn load_requested(&mut self, provider: &dyn GlyphProvider) {
         self.entries.clear();

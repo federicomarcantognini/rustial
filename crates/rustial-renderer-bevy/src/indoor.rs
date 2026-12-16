@@ -74,7 +74,7 @@ pub(crate) fn build_floor_pickers(
                     .unwrap_or_else(|| level.value.to_string());
                 parent
                     .spawn((
-                        Button::default(),
+                        Button,
                         IndoorFloorOption {
                             picker: entity,
                             level: level.value,

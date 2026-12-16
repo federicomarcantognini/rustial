@@ -3,7 +3,10 @@
 use crate::crs::{CrsInfo, CrsTransform, CrsTransformError};
 use crate::geometry::*;
 use crate::GeoCoord;
+use serde::de::{DeserializeSeed, Error as DeError, IgnoredAny, MapAccess, SeqAccess, Visitor};
+use serde::Deserializer;
 use serde_json::Value;
+use std::fmt;
 use thiserror::Error;
 
 /// Error type for GeoJSON parsing.
@@ -50,6 +53,32 @@ pub(crate) fn parse_geojson_document(
     input: &str,
     override_crs: Option<&CrsInfo>,
 ) -> Result<ParsedGeoJson, GeoJsonError> {
+    let metadata = document_metadata(input)?;
+    if metadata.kind == "FeatureCollection" {
+        let crs = match override_crs {
+            Some(crs) => crs.clone(),
+            None => declared_crs_from_value(metadata.crs.as_ref())?,
+        };
+        let mut parser = CoordinateParser {
+            transform: crs.transform()?,
+            bounds: None,
+            declared_source: override_crs.is_none().then(|| crs.clone()),
+        };
+        let capacity = metadata.feature_count.unwrap_or(0);
+        let mut feature_source_bounds = Vec::with_capacity(capacity);
+        let features = FeatureCollectionSeed {
+            parser: &mut parser,
+            feature_source_bounds: &mut feature_source_bounds,
+            capacity,
+        }
+        .deserialize(&mut serde_json::Deserializer::from_str(input))??;
+        return Ok(ParsedGeoJson {
+            features: FeatureCollection { features },
+            crs,
+            feature_source_bounds,
+        });
+    }
+
     let value: Value = serde_json::from_str(input)?;
     let crs = match override_crs {
         Some(crs) => crs.clone(),
@@ -87,8 +116,218 @@ pub(crate) fn parse_geojson_document(
     })
 }
 
+struct DocumentMetadata {
+    kind: String,
+    crs: Option<Value>,
+    feature_count: Option<usize>,
+}
+
+fn document_metadata(input: &str) -> Result<DocumentMetadata, GeoJsonError> {
+    struct MetadataVisitor;
+
+    impl<'de> Visitor<'de> for MetadataVisitor {
+        type Value = DocumentMetadata;
+
+        fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+            formatter.write_str("a GeoJSON object")
+        }
+
+        fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+        where
+            A: MapAccess<'de>,
+        {
+            let mut kind = None;
+            let mut crs = None;
+            let mut feature_count = None;
+            while let Some(key) = map.next_key::<String>()? {
+                match key.as_str() {
+                    "type" => kind = Some(map.next_value()?),
+                    "crs" => crs = Some(map.next_value()?),
+                    "features" => {
+                        feature_count = Some(map.next_value_seed(FeatureCountSeed)?);
+                    }
+                    _ => {
+                        map.next_value::<IgnoredAny>()?;
+                    }
+                }
+            }
+            let kind = kind.ok_or_else(|| A::Error::custom("object needs a string 'type'"))?;
+            Ok(DocumentMetadata {
+                kind,
+                crs,
+                feature_count,
+            })
+        }
+    }
+
+    let mut deserializer = serde_json::Deserializer::from_str(input);
+    deserializer
+        .deserialize_map(MetadataVisitor)
+        .map_err(GeoJsonError::from)
+}
+
+struct FeatureCountSeed;
+
+impl<'de> DeserializeSeed<'de> for FeatureCountSeed {
+    type Value = usize;
+
+    fn deserialize<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        deserializer.deserialize_seq(FeatureCountVisitor)
+    }
+}
+
+struct FeatureCountVisitor;
+
+impl<'de> Visitor<'de> for FeatureCountVisitor {
+    type Value = usize;
+
+    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("a GeoJSON feature array")
+    }
+
+    fn visit_seq<A>(self, mut sequence: A) -> Result<Self::Value, A::Error>
+    where
+        A: SeqAccess<'de>,
+    {
+        let mut count = 0usize;
+        while sequence.next_element::<IgnoredAny>()?.is_some() {
+            count = count
+                .checked_add(1)
+                .ok_or_else(|| A::Error::custom("feature count exceeds addressable memory"))?;
+        }
+        Ok(count)
+    }
+}
+
+struct FeatureCollectionSeed<'a> {
+    parser: &'a mut CoordinateParser,
+    feature_source_bounds: &'a mut Vec<Option<[f64; 4]>>,
+    capacity: usize,
+}
+
+impl<'de> DeserializeSeed<'de> for FeatureCollectionSeed<'_> {
+    type Value = Result<Vec<Feature>, GeoJsonError>;
+
+    fn deserialize<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        deserializer.deserialize_map(FeatureCollectionVisitor {
+            parser: self.parser,
+            feature_source_bounds: self.feature_source_bounds,
+            capacity: self.capacity,
+        })
+    }
+}
+
+struct FeatureCollectionVisitor<'a> {
+    parser: &'a mut CoordinateParser,
+    feature_source_bounds: &'a mut Vec<Option<[f64; 4]>>,
+    capacity: usize,
+}
+
+impl<'de> Visitor<'de> for FeatureCollectionVisitor<'_> {
+    type Value = Result<Vec<Feature>, GeoJsonError>;
+
+    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("a GeoJSON FeatureCollection")
+    }
+
+    fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+    where
+        A: MapAccess<'de>,
+    {
+        let mut kind = None;
+        let mut features = None;
+        while let Some(key) = map.next_key::<String>()? {
+            match key.as_str() {
+                "type" => kind = Some(map.next_value::<String>()?),
+                "features" => {
+                    self.feature_source_bounds.clear();
+                    features = Some(map.next_value_seed(FeatureListSeed {
+                        parser: &mut *self.parser,
+                        feature_source_bounds: &mut *self.feature_source_bounds,
+                        capacity: self.capacity,
+                    })?);
+                }
+                _ => {
+                    map.next_value::<IgnoredAny>()?;
+                }
+            }
+        }
+        if kind.as_deref() != Some("FeatureCollection") {
+            return Ok(Err(GeoJsonError::Structure(
+                "expected a GeoJSON FeatureCollection".into(),
+            )));
+        }
+        Ok(features
+            .unwrap_or_else(|| Err(GeoJsonError::Structure("missing 'features' array".into()))))
+    }
+}
+
+struct FeatureListSeed<'a> {
+    parser: &'a mut CoordinateParser,
+    feature_source_bounds: &'a mut Vec<Option<[f64; 4]>>,
+    capacity: usize,
+}
+
+impl<'de> DeserializeSeed<'de> for FeatureListSeed<'_> {
+    type Value = Result<Vec<Feature>, GeoJsonError>;
+
+    fn deserialize<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        deserializer.deserialize_seq(FeatureListVisitor {
+            parser: self.parser,
+            feature_source_bounds: self.feature_source_bounds,
+            capacity: self.capacity,
+        })
+    }
+}
+
+struct FeatureListVisitor<'a> {
+    parser: &'a mut CoordinateParser,
+    feature_source_bounds: &'a mut Vec<Option<[f64; 4]>>,
+    capacity: usize,
+}
+
+impl<'de> Visitor<'de> for FeatureListVisitor<'_> {
+    type Value = Result<Vec<Feature>, GeoJsonError>;
+
+    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("an array of GeoJSON Feature objects")
+    }
+
+    fn visit_seq<A>(self, mut sequence: A) -> Result<Self::Value, A::Error>
+    where
+        A: SeqAccess<'de>,
+    {
+        let mut features = Vec::with_capacity(self.capacity);
+        while let Some(value) = sequence.next_element::<Value>()? {
+            let feature = match parse_feature(&value, self.parser) {
+                Ok(feature) => feature,
+                Err(error) => {
+                    while sequence.next_element::<IgnoredAny>()?.is_some() {}
+                    return Ok(Err(error));
+                }
+            };
+            self.feature_source_bounds.push(self.parser.bounds.take());
+            features.push(feature);
+        }
+        Ok(Ok(features))
+    }
+}
+
 fn declared_crs(value: &Value) -> Result<CrsInfo, GeoJsonError> {
-    let Some(crs) = value.get("crs").filter(|value| !value.is_null()) else {
+    declared_crs_from_value(value.get("crs"))
+}
+
+fn declared_crs_from_value(crs: Option<&Value>) -> Result<CrsInfo, GeoJsonError> {
+    let Some(crs) = crs.filter(|value| !value.is_null()) else {
         return Ok(CrsInfo::from_epsg(4326)?);
     };
     let kind = type_name(crs)?;
@@ -347,6 +586,25 @@ mod tests {
     }
 
     #[test]
+    fn streams_feature_collections_and_accepts_crs_after_features() {
+        let input = r#"{
+            "type":"FeatureCollection",
+            "features":[
+                {"type":"Feature","geometry":{"type":"Point","coordinates":[500000,6600000]}},
+                {"type":"Feature","geometry":{"type":"Point","coordinates":[500001,6600001]}}
+            ],
+            "crs":{"type":"name","properties":{"name":"EPSG:32631"}}
+        }"#;
+        let parsed = parse_geojson_document(input, None).unwrap();
+        assert_eq!(parsed.features.len(), 2);
+        assert_eq!(parsed.crs.epsg_code(), Some(32631));
+        assert_eq!(
+            parsed.feature_source_bounds[0],
+            Some([500000.0, 6600000.0, 500000.0, 6600000.0])
+        );
+    }
+
+    #[test]
     fn parse_polygon_and_linestring() {
         let collection = parse_geojson(
             r#"{"type":"Polygon","coordinates":[[[0,0],[10,0],[10,10],[0,10],[0,0]]]}"#,
@@ -398,10 +656,8 @@ mod tests {
     #[test]
     fn differing_nested_crs_is_not_silently_ignored() {
         let input = r#"{"type":"FeatureCollection","features":[{"type":"Feature","crs":{"type":"name","properties":{"name":"EPSG:3857"}},"geometry":{"type":"Point","coordinates":[1,1]}}]}"#;
-        assert!(matches!(
-            parse_geojson(input),
-            Err(GeoJsonError::Structure(_))
-        ));
+        let error = parse_geojson(input).unwrap_err();
+        assert!(matches!(error, GeoJsonError::Structure(_)), "{error:?}");
         let collection = parse_geojson_in_crs(input, &CrsInfo::from_epsg(3857).unwrap()).unwrap();
         let Geometry::Point(point) = &collection.features[0].geometry else {
             panic!("Point expected")

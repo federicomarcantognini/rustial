@@ -17,7 +17,7 @@ pub enum PrecipitationType {
 /// User-facing precipitation configuration.
 ///
 /// Follows the Mapbox GL JS v3 style-spec for `"rain"` and `"snow"`.
-/// When attached to a [`StyleDocument`] or set directly on [`MapState`],
+/// When attached to a [`StyleDocument`](crate::StyleDocument) or set directly on [`MapState`](crate::MapState),
 /// these values drive the GPU particle precipitation effect.
 ///
 /// Multiple precipitation layers can coexist (e.g. rain + snow).

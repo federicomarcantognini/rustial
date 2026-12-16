@@ -202,7 +202,7 @@ impl FlatTileView {
     /// The camera basis (pitch/yaw trig, world-space camera position, view
     /// direction, and the perspective scale factor) does not change between
     /// tiles within a single selection pass.  Building a
-    /// [`FlatTileScreenMetrics`] once and reusing it amortises that trig over
+    /// `FlatTileScreenMetrics` once and reusing it amortises that trig over
     /// every tile, instead of recomputing it on each call — which is the
     /// dominant cost when the value is evaluated inside an `O(n log n)` sort
     /// comparator over a large pitched-view candidate set.

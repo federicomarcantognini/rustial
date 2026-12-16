@@ -13,10 +13,12 @@ struct FogUniforms {
     fog_color:            vec4<f32>,
     eye_pos:              vec4<f32>,
     fog_params:           vec4<f32>,
+    loading_color:        vec4<f32>,
     hillshade_highlight:  vec4<f32>,
     hillshade_shadow:     vec4<f32>,
     hillshade_accent:     vec4<f32>,
     hillshade_light:      vec4<f32>,
+    ground_translucency:  vec4<f32>, // (front_opacity, back_opacity, enabled, 0)
 };
 
 struct TerrainUniforms {
@@ -198,5 +200,13 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let atmospheric_fog = clamp(1.0 - exp2(-1.7 * fog_t * fog_t), 0.0, 1.0);
     let fog_rgb = clamp(fog.fog_color.rgb * 1.02 + vec3<f32>(0.015, 0.02, 0.03), vec3<f32>(0.0), vec3<f32>(1.0));
     let faded_overlay = mix(overlay, fog_rgb, atmospheric_fog * 0.68);
-    return vec4<f32>(faded_overlay, opacity * (1.0 - atmospheric_fog * 0.92));
+    // Translucent ground: the overlay follows the surface it shades. The
+    // terrain normal points up (n.z >= 0), so the eye is on the front side
+    // when it lies above the surface plane.
+    var ground_opacity = 1.0;
+    if fog.ground_translucency.z > 0.5 {
+        let front = dot(fog.eye_pos.xyz - in.world_position.xyz, n) >= 0.0;
+        ground_opacity = select(fog.ground_translucency.y, fog.ground_translucency.x, front);
+    }
+    return vec4<f32>(faded_overlay, opacity * (1.0 - atmospheric_fog * 0.92) * ground_opacity);
 }

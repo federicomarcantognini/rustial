@@ -29,6 +29,7 @@ pub(super) fn camera_for_bounds(
     camera: &Camera,
     bounds: &GeoBounds,
     options: &FitBoundsOptions,
+    pitch_ceiling: f64,
 ) -> Result<Camera, RobustnessError> {
     validate_fit_bounds_inputs(bounds, options)?;
     require_viewport(camera.viewport_width(), camera.viewport_height())?;
@@ -80,7 +81,7 @@ pub(super) fn camera_for_bounds(
     let mut fitted = camera.clone();
     fitted.set_target(GeoCoord::from_lat_lon(0.0, 0.0));
     fitted.try_set_distance(1.0)?;
-    fitted.try_set_pitch(options.pitch.unwrap_or(camera.pitch()))?;
+    fitted.try_set_pitch(options.pitch.unwrap_or(camera.pitch()).min(pitch_ceiling))?;
     fitted.try_set_yaw(options.bearing.unwrap_or(camera.yaw()))?;
     let vp = fitted.projection_matrix() * fitted.view_matrix(DVec3::ZERO);
     let inverse = vp.inverse();

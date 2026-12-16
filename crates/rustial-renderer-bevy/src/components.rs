@@ -181,7 +181,7 @@ impl DeferredAssetDrop {
 /// repositioned cheaply as the camera moves and rebuilt when the active
 /// planar projection changes.
 ///
-/// The [`upload_textures`](crate::systems::texture_upload::upload_textures)
+/// The `upload_textures`
 /// system later assigns raster imagery as `base_color_texture` on
 /// the tile's [`StandardMaterial`].
 #[derive(Component)]
@@ -209,7 +209,7 @@ pub struct TileEntity {
 ///
 /// Tracks both the tile identity and the camera origin at which the
 /// mesh vertex positions were baked.  The
-/// [`sync_terrain`](crate::systems::terrain_sync::sync_terrain)
+/// `sync_terrain`
 /// system uses `spawn_origin` to compute a `Transform` offset each
 /// frame so that vertices remain correctly camera-relative as the
 /// user pans, without needing to rebuild the mesh.
@@ -291,7 +291,7 @@ pub struct HillshadeEntity {
 ///
 /// Tracks the layer name and the camera origin at which the mesh
 /// vertex positions were baked.  The
-/// [`sync_vectors`](crate::systems::vector_sync::sync_vectors)
+/// `sync_vectors`
 /// system uses `spawn_origin` to compute a `Transform` offset each
 /// frame -- the same repositioning formula as [`TerrainEntity`].
 ///
@@ -324,7 +324,7 @@ pub struct VectorEntity {
 
 /// Marker component for the placed-symbol text label entity.
 ///
-/// [`sync_symbol_text`](crate::systems::symbol_sync::sync_symbol_text)
+/// `sync_symbol_text`
 /// draws every placed text label in one batched glyph mesh and uses
 /// `spawn_origin` for camera-relative repositioning (same formula as
 /// [`VectorEntity`]).
@@ -420,7 +420,7 @@ pub struct MapMarkerEntity {
 
 /// Marker component for 3D model entities.
 ///
-/// Used by [`sync_models`](crate::systems::model_sync::sync_models)
+/// Used by `sync_models`
 /// to preserve the engine asset and primitive IDs for each
 /// [`PreparedModelDraw`](rustial_engine::PreparedModelDraw).
 #[derive(Component, Debug)]
@@ -460,7 +460,7 @@ pub struct ModelEntity {
 /// | Component | Purpose |
 /// |-----------|---------|
 /// | [`GeoTransform`] | Geographic position + altitude mode |
-/// | [`Transform`] | Written by [`sync_geo_entities`](crate::systems::geo_entity_sync::sync_geo_entities) |
+/// | [`Transform`] | Written by `sync_geo_entities` |
 /// | [`Visibility`] | Standard Bevy visibility |
 ///
 /// ## Example
@@ -485,7 +485,7 @@ pub struct MapEntity;
 /// Geographic position and altitude mode for a user entity on the map.
 ///
 /// Pair with [`MapEntity`] on a Bevy entity.  Each frame the
-/// [`sync_geo_entities`](crate::systems::geo_entity_sync::sync_geo_entities)
+/// `sync_geo_entities`
 /// system projects this coordinate to camera-relative Bevy
 /// `Transform.translation`, keeping the entity aligned with the tile
 /// layer regardless of panning, zooming, or rotation.
@@ -555,7 +555,7 @@ pub struct GeoFrame {
 
 /// How a [`GeoTransform`] entity's altitude is resolved.
 ///
-/// Used by [`sync_geo_entities`](crate::systems::geo_entity_sync::sync_geo_entities)
+/// Used by `sync_geo_entities`
 /// to compute the Z component of `Transform.translation`.
 ///
 /// When terrain is disabled or the elevation tile for the entity's
@@ -615,7 +615,7 @@ impl GeoTransform {
 ///
 /// Placeholder entities are flat coloured quads displayed at tile
 /// world bounds while tile data is still loading.  They are managed
-/// by [`sync_placeholders`](crate::systems::placeholder_sync::sync_placeholders)
+/// by `sync_placeholders`
 /// which despawns and respawns them every frame based on the engine's
 /// [`LoadingPlaceholder`](rustial_engine::LoadingPlaceholder) list.
 #[derive(Component)]

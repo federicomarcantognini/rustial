@@ -11,7 +11,7 @@
 //!   circle, heatmap, symbol, fill-extrusion);
 //! - the POD uniform structs that accompany those vertices
 //!   (`FillParamsUniform`);
-//! - the pure CPU builders that turn engine [`VectorMeshData`] into
+//! - the pure CPU builders that turn engine [`VectorMeshData`](crate::VectorMeshData) into
 //!   per-kind vertex / index streams in camera-relative `f32` space.
 //!
 //! Each renderer wraps the resulting `Vec<XxxVertex>` and `Vec<u32>`

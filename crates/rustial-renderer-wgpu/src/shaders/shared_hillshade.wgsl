@@ -8,11 +8,15 @@ struct Uniforms {
     view_proj:            mat4x4<f32>,
     fog_color:            vec4<f32>,
     eye_pos:              vec4<f32>,
-    fog_params:           vec4<f32>,
+    fog_params:           vec4<f32>,   // (start, end, density, theme_darkness)
     hillshade_highlight:  vec4<f32>,
     hillshade_shadow:     vec4<f32>,
     hillshade_accent:     vec4<f32>,
-    hillshade_light:      vec4<f32>,
+    hillshade_light:      vec4<f32>,   // (dir_rad, altitude_rad, exaggeration, opacity)
+    ambient_color:        vec4<f32>,   // (r, g, b, lighting_enabled)
+    directional_dir:      vec4<f32>,   // (x, y, z, 0)
+    directional_color:    vec4<f32>,   // (r, g, b, 0)
+    ground_translucency:  vec4<f32>,   // (front_opacity, back_opacity, enabled, 0)
 };
 
 struct TileUniforms {
@@ -38,10 +42,22 @@ struct TerrainVertexOutput {
     @builtin(position) clip_position: vec4<f32>,
     @location(0) tex_coord: vec2<f32>,
     @location(1) world_pos: vec3<f32>,
+    @location(2) skirt: f32,
 };
 
 @group(0) @binding(0)
 var<uniform> u: Uniforms;
+// Ground translucency for subsurface inspection: the opacity of the side of
+// the surface the eye sees, decided geometrically from the surface normal so
+// it does not depend on triangle winding.
+fn ground_side_opacity(world_pos: vec3<f32>, normal: vec3<f32>) -> f32 {
+    let facing_up = dot(u.eye_pos.xyz - world_pos, normal) >= 0.0;
+    return select(u.ground_translucency.y, u.ground_translucency.x, facing_up);
+}
+
+fn ground_translucency_enabled() -> bool {
+    return u.ground_translucency.z > 0.5;
+}
 @group(1) @binding(0)
 var hillshade_texture: texture_2d<f32>;
 @group(1) @binding(1)
@@ -105,6 +121,7 @@ fn vs_main(in: TerrainVertexInput) -> TerrainVertexOutput {
     out.clip_position = u.view_proj * vec4<f32>(relative, 1.0);
     out.tex_coord = in.uv;
     out.world_pos = relative;
+    out.skirt = in.skirt;
     return out;
 }
 
@@ -127,6 +144,9 @@ fn hillshade_light_dir(params: vec4<f32>) -> vec3<f32> {
 
 @fragment
 fn fs_main(in: TerrainVertexOutput) -> @location(0) vec4<f32> {
+    if ground_translucency_enabled() && in.skirt > 0.0 {
+        discard;
+    }
     // `tex_coord` is tile-local; remap it into this tile's hillshade atlas slot.
     let atlas_uv = mix(tile.atlas_uv_rect.xy, tile.atlas_uv_rect.zw, in.tex_coord);
     let encoded = textureSample(hillshade_texture, hillshade_sampler, atlas_uv);
@@ -163,5 +183,9 @@ fn fs_main(in: TerrainVertexOutput) -> @location(0) vec4<f32> {
     let atmospheric_fog = clamp(1.0 - exp2(-1.7 * fog_t * fog_t), 0.0, 1.0);
     let fog_rgb = clamp(u.fog_color.rgb * 1.02 + vec3<f32>(0.015, 0.02, 0.03), vec3<f32>(0.0), vec3<f32>(1.0));
     let faded_overlay = mix(overlay, fog_rgb, atmospheric_fog * 0.68);
-    return vec4<f32>(faded_overlay, opacity * (1.0 - atmospheric_fog * 0.92));
+    var alpha = opacity * (1.0 - atmospheric_fog * 0.92);
+    if ground_translucency_enabled() {
+        alpha *= ground_side_opacity(in.world_pos, n);
+    }
+    return vec4<f32>(faded_overlay, alpha);
 }

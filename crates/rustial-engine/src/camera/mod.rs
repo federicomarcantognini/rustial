@@ -23,7 +23,7 @@
 //!
 //! | Parameter | Range | Meaning |
 //! |-----------|-------|---------|
-//! | `pitch`   | `0` to `PI/2` | `0` = top-down (eye on +Z), `PI/2` = horizon |
+//! | `pitch`   | `0` to `PI` | `0` = top-down (eye on +Z), `PI/2` = horizon, `PI` = bottom-up (eye on -Z) |
 //! | `yaw`     | any | Clockwise bearing from north (+Y) when viewed from above |
 //! | `distance`| > 0 | Radius of the orbit sphere (meters) |
 //!
@@ -73,7 +73,7 @@ pub enum CameraMode {
 ///
 /// | Field | Guarantee |
 /// |-------|-----------|
-/// | `pitch` | Clamped to `[0, PI/2 - ?]` on every write |
+/// | `pitch` | Clamped to `[0, PI]` on every write |
 /// | `yaw` | Normalized to `[-?, ?]` on every write |
 /// | `distance` | Always positive and finite |
 /// | `fov_y` | Always positive and finite |
@@ -91,7 +91,7 @@ pub struct Camera {
     projection: CameraProjection,
     /// Distance from the target point, in meters.
     distance: f64,
-    /// Pitch angle in radians (0 = top-down, PI/2 = horizon).
+    /// Pitch angle in radians (0 = top-down, PI/2 = horizon, PI = bottom-up).
     pitch: f64,
     /// Yaw / bearing angle in radians (0 = north-up, clockwise positive).
     /// Always normalized to [-?, ?].
@@ -106,8 +106,19 @@ pub struct Camera {
     viewport_height: u32,
 }
 
-/// Hard upper limit for pitch -- just below the singularity at ?/2.
-pub(crate) const MAX_PITCH: f64 = std::f64::consts::FRAC_PI_2 - 0.001;
+/// Hard upper limit for pitch: the eye directly below the target, looking up.
+///
+/// The view matrix has no singularity at the horizon because its up vector is
+/// derived from the horizontal yaw tangent, so the orbit is continuous over
+/// `[0, PI]`.
+pub(crate) const MAX_PITCH: f64 = std::f64::consts::PI;
+
+/// Largest pitch used by ground-footprint calculations and the largest pitch
+/// reachable without opting into subsurface orbit
+/// (see [`CameraConstraints::allows_subsurface_orbit`]).
+///
+/// Ground-plane intersections become singular at exactly `PI/2`.
+pub const MAX_GROUND_PITCH: f64 = std::f64::consts::FRAC_PI_2 - 0.001;
 
 /// Normalize an angle to `[-?, ?]`.
 #[inline]
@@ -232,10 +243,36 @@ impl Camera {
         self.projection
     }
 
-    /// Pitch angle in radians (0 = top-down, ??/2 = horizon).
+    /// Pitch angle in radians (0 = top-down, PI/2 = horizon, PI = looking
+    /// straight up from below the target).
     #[inline]
     pub fn pitch(&self) -> f64 {
         self.pitch
+    }
+
+    /// Pitch of the line of sight against the ground plane, in
+    /// `[0, MAX_GROUND_PITCH]`.
+    ///
+    /// A camera below the target's horizon (`pitch > PI/2`) sees the same
+    /// ground footprint as the camera mirrored above it at `PI - pitch`: the
+    /// mirror maps the view frustum onto itself. Footprint, tile-selection,
+    /// level-of-detail, and fog calculations use this value; view matrices use
+    /// [`pitch`](Self::pitch).
+    #[inline]
+    pub fn ground_pitch(&self) -> f64 {
+        let mirrored = if self.pitch > std::f64::consts::FRAC_PI_2 {
+            std::f64::consts::PI - self.pitch
+        } else {
+            self.pitch
+        };
+        mirrored.min(MAX_GROUND_PITCH)
+    }
+
+    /// Whether the eye is below the target's horizontal plane
+    /// (`pitch > PI/2`).
+    #[inline]
+    pub fn is_below_target_horizon(&self) -> bool {
+        self.pitch > std::f64::consts::FRAC_PI_2
     }
 
     /// Yaw / bearing angle in radians, normalized to `[-?, ?]`.
@@ -297,7 +334,7 @@ impl Camera {
         let _ = self.try_set_distance(d);
     }
 
-    /// Fallibly set pitch in radians. Values are clamped to `[0, MAX_PITCH]`.
+    /// Fallibly set pitch in radians. Values are clamped to `[0, PI]`.
     pub fn try_set_pitch(&mut self, p: f64) -> Result<(), RobustnessError> {
         crate::robustness::require_finite("pitch", p)?;
         self.pitch = p.clamp(0.0, MAX_PITCH);
@@ -305,7 +342,7 @@ impl Camera {
     }
 
     /// Set pitch in radians.  Invalid values are ignored and finite values are
-    /// clamped to `[0, MAX_PITCH]`.
+    /// clamped to `[0, PI]`.
     pub fn set_pitch(&mut self, p: f64) {
         let _ = self.try_set_pitch(p);
     }
@@ -376,7 +413,7 @@ impl Camera {
     /// Eye position relative to the target (camera-relative origin).
     ///
     /// Computed from spherical coordinates with the conventions documented
-    /// in the [module-level docs](self).
+    /// in the module-level docs.
     ///
     /// ```text
     /// eye.x = d * sin(pitch) * sin(yaw)   -- east component
@@ -450,8 +487,9 @@ impl Camera {
     pub fn perspective_matrix(&self) -> DMat4 {
         let aspect = self.viewport_width as f64 / self.viewport_height.max(1) as f64;
         let near = self.distance * 0.001;
-        let pitch_far_scale = if self.pitch > 0.01 {
-            (1.0 / self.pitch.cos().abs().max(0.05)).min(100.0)
+        let ground_pitch = self.ground_pitch();
+        let pitch_far_scale = if ground_pitch > 0.01 {
+            (1.0 / ground_pitch.cos().abs().max(0.05)).min(100.0)
         } else {
             1.0
         };
@@ -539,7 +577,7 @@ impl Camera {
             camera_to_center_z: cam_to_center_z.abs(),
             center_x,
             center_y,
-            pitch_rad: self.pitch,
+            pitch_rad: self.ground_pitch(),
             fov_deg: self.fov_y.to_degrees(),
             zoom: fractional_zoom,
             display_tile_size: 256,
@@ -563,7 +601,7 @@ impl Camera {
                     self.target_world().z,
                 ),
                 self.distance,
-                self.pitch,
+                self.ground_pitch(),
                 self.yaw,
                 self.fov_y,
                 self.viewport_width,
@@ -748,25 +786,26 @@ impl Camera {
     /// below ~30 degrees or the camera is orthographic.
     pub fn near_meters_per_pixel(&self) -> f64 {
         let center_mpp = self.meters_per_pixel();
+        let ground_pitch = self.ground_pitch();
 
-        if self.pitch.abs() < 0.01 {
+        if ground_pitch < 0.01 {
             return center_mpp;
         }
 
         match self.mode {
             CameraMode::Orthographic => center_mpp,
             CameraMode::Perspective => {
-                // Camera height above the ground plane.
-                let h = self.distance * self.pitch.cos();
+                // Camera height above (or depth below) the ground plane.
+                let h = self.distance * ground_pitch.cos();
                 if h <= 0.0 {
                     return center_mpp;
                 }
 
-                // The bottom-of-screen ray's angle from vertical.
+                // The nearest-ground ray's angle from vertical.
                 // pitch = angle from vertical to look direction.
-                // Bottom-of-screen = pitch - fov_y/2  (closer to vertical = nearer ground).
+                // Nearest ground = pitch - fov_y/2  (closer to vertical).
                 let half_fov = self.fov_y / 2.0;
-                let near_angle = (self.pitch - half_fov).max(0.01);
+                let near_angle = (ground_pitch - half_fov).max(0.01);
 
                 // Ground-plane resolution per radian at angle theta from vertical:
                 //   dr/rad = h / cos^2(theta)
@@ -794,7 +833,14 @@ impl Camera {
 /// Per-frame clamps applied to the camera by [`CameraController`].
 ///
 /// Prevents the user from zooming too close (sub-meter), too far
-/// (beyond Earth's radius), or pitching past the horizon.
+/// (beyond Earth's radius), or pitching past the allowed range.
+///
+/// `max_pitch` lies in `(0, PI]`. Values above `PI/2` opt into subsurface
+/// orbit: the eye may pass below the target's horizon to inspect content
+/// under the ground or terrain surface. Renderers then disable any terrain
+/// collision of the eye. Pair it with
+/// [`MapState::set_ground_translucency`](crate::MapState::set_ground_translucency)
+/// to see buried content through the surface from above.
 #[derive(Debug, Clone)]
 pub struct CameraConstraints {
     /// Minimum camera distance in meters.
@@ -803,8 +849,46 @@ pub struct CameraConstraints {
     pub max_distance: f64,
     /// Minimum pitch in radians (typically 0 = top-down).
     pub min_pitch: f64,
-    /// Maximum pitch in radians (typically just below PI/2).
+    /// Maximum pitch in radians, in `(0, PI]` (typically just below PI/2;
+    /// above PI/2 allows subsurface orbit).
     pub max_pitch: f64,
+}
+
+impl CameraConstraints {
+    /// Whether the camera may orbit below the target's horizon.
+    #[inline]
+    pub fn allows_subsurface_orbit(&self) -> bool {
+        self.max_pitch > std::f64::consts::FRAC_PI_2
+    }
+
+    /// Largest pitch that programmatic camera placement may reach.
+    ///
+    /// Without subsurface orbit this is [`MAX_GROUND_PITCH`]; with it, `PI`.
+    /// User input is additionally clamped to `[min_pitch, max_pitch]`.
+    #[inline]
+    pub fn pitch_ceiling(&self) -> f64 {
+        if self.allows_subsurface_orbit() {
+            MAX_PITCH
+        } else {
+            MAX_GROUND_PITCH
+        }
+    }
+
+    /// Validate a maximum pitch for these constraints.
+    pub fn validate_max_pitch(&self, max_pitch: f64) -> Result<(), RobustnessError> {
+        crate::robustness::require_positive("max_pitch", max_pitch)?;
+        if max_pitch > MAX_PITCH {
+            return Err(RobustnessError::InvalidBounds {
+                reason: "max_pitch must not exceed PI",
+            });
+        }
+        if max_pitch < self.min_pitch {
+            return Err(RobustnessError::InvalidBounds {
+                reason: "max_pitch must not be below min_pitch",
+            });
+        }
+        Ok(())
+    }
 }
 
 impl Default for CameraConstraints {
@@ -1437,5 +1521,79 @@ mod tests {
         let after = *cam.target();
 
         assert!((after.lon - before.lon).abs() > 0.0 || (after.lat - before.lat).abs() > 0.0);
+    }
+
+    // -- Subsurface orbit -------------------------------------------------
+
+    fn subsurface_camera(pitch: f64) -> Camera {
+        let mut cam = Camera::default();
+        cam.set_target(GeoCoord::from_lat_lon(48.0, 11.0));
+        cam.set_distance(2_000.0);
+        cam.set_viewport(800, 600);
+        cam.set_yaw(0.7);
+        cam.set_pitch(pitch);
+        cam
+    }
+
+    #[test]
+    fn below_horizon_camera_mirrors_ground_footprint() {
+        let below = subsurface_camera(2.3);
+        let above = subsurface_camera(std::f64::consts::PI - 2.3);
+        assert!(below.is_below_target_horizon());
+        assert!((below.ground_pitch() - above.pitch()).abs() < 1e-12);
+        assert_eq!(below.flat_tile_view(), above.flat_tile_view());
+        let (b, a) = (
+            below.covering_camera(14.0).unwrap(),
+            above.covering_camera(14.0).unwrap(),
+        );
+        assert!((b.camera_to_center_z - a.camera_to_center_z).abs() < 1e-15);
+        assert_eq!(b.pitch_rad, a.pitch_rad);
+        assert!((below.near_meters_per_pixel() - above.near_meters_per_pixel()).abs() < 1e-9);
+        assert!(below.eye_offset().z < 0.0);
+    }
+
+    #[test]
+    fn below_horizon_screen_center_hits_target_on_ground() {
+        let cam = subsurface_camera(2.6);
+        let geo = cam.screen_to_geo(400.0, 300.0).expect("ray up hits ground");
+        assert!((geo.lat - 48.0).abs() < 1e-6 && (geo.lon - 11.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn subsurface_orbit_crosses_horizon_without_flipping() {
+        let constraints = CameraConstraints {
+            max_pitch: std::f64::consts::PI,
+            ..Default::default()
+        };
+        assert!(constraints.allows_subsurface_orbit());
+        assert!(!CameraConstraints::default().allows_subsurface_orbit());
+        assert_eq!(
+            CameraConstraints::default().pitch_ceiling(),
+            MAX_GROUND_PITCH
+        );
+
+        let mut cam = subsurface_camera(1.4);
+        let target = cam.target_world();
+        let mut prev_up = cam.view_up_from_eye(target + cam.eye_offset(), target);
+        for _ in 0..40 {
+            CameraController::rotate(&mut cam, 0.0, 0.02, &constraints);
+            let up = cam.view_up_from_eye(target + cam.eye_offset(), target);
+            assert!(up.dot(prev_up) > 0.99, "up vector must vary continuously");
+            prev_up = up;
+        }
+        assert!(cam.pitch() > std::f64::consts::FRAC_PI_2 + 0.5);
+        assert!(cam.view_matrix(target).is_finite());
+
+        CameraController::rotate(&mut cam, 0.0, 10.0, &constraints);
+        assert_eq!(cam.pitch(), std::f64::consts::PI);
+        assert!(cam.view_matrix(target).is_finite());
+    }
+
+    #[test]
+    fn max_pitch_validation_rejects_values_beyond_pi() {
+        let constraints = CameraConstraints::default();
+        assert!(constraints.validate_max_pitch(std::f64::consts::PI).is_ok());
+        assert!(constraints.validate_max_pitch(3.2).is_err());
+        assert!(constraints.validate_max_pitch(0.0).is_err());
     }
 }

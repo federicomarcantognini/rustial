@@ -98,7 +98,7 @@ impl HttpRequest {
 
     /// Add a header to this request.  Returns `self` for chaining.
     ///
-    /// Silently ignores headers beyond [`MAX_HEADERS`] to prevent
+    /// Silently ignores headers beyond `MAX_HEADERS` to prevent
     /// accidental unbounded growth.
     pub fn with_header(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
         if self.headers.len() < MAX_HEADERS {

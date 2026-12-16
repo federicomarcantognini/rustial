@@ -112,7 +112,7 @@ pub struct StyleLayerMeta {
     pub transition: TransitionSpec,
     /// Optional named insertion slot for composable ordering.
     ///
-    /// When set, [`StyleDocument::add_layer`] places the layer in slot
+    /// When set, [`StyleDocument::add_layer`](crate::StyleDocument::add_layer) places the layer in slot
     /// order (`Bottom` < `Middle` < `Top` < no-slot). Layers without
     /// a slot are always placed on top in insertion order.
     pub slot: Option<LayerSlot>,
@@ -542,7 +542,7 @@ impl ModelStyleLayer {
 
 /// Raster-particle flow visualization layer.
 ///
-/// Visualises a [`FlowField`] (from a `RasterArray` source) as animated
+/// Visualises a [`FlowField`](crate::FlowField) (from a `RasterArray` source) as animated
 /// particles that follow the velocity vectors.
 #[derive(Debug, Clone)]
 pub struct RasterParticleStyleLayer {

@@ -28,7 +28,7 @@ pub struct DebugConfig {
     /// separately when diagnosing stutters.
     pub spike_detector: bool,
     /// Record per-system CPU timings for every Bevy `Update` system
-    /// instrumented with [`PhaseTimer`](crate::systems::performance::PhaseTimer),
+    /// instrumented with `PhaseTimer`,
     /// and emit a `perf_spike_breakdown: …` line on update-stage
     /// spikes > 50 ms.
     ///
@@ -42,7 +42,7 @@ pub struct DebugConfig {
 
 /// Configuration resource for the initial map view.
 ///
-/// Insert this **before** adding [`RustialBevyPlugin`] (or in the same
+/// Insert this **before** adding [`RustialBevyPlugin`](crate::RustialBevyPlugin) (or in the same
 /// `App` builder) to control the starting centre, zoom, and viewport.
 /// If not inserted, the plugin uses [`Default`] values (equator,
 /// zoom 2, auto-detect window size).
@@ -93,7 +93,11 @@ pub struct RustialBevyConfig {
     pub pitch: Option<f64>,
     /// Optional maximum camera pitch in **degrees**.
     ///
-    /// When `Some`, overrides the default max-pitch constraint.
+    /// When `Some`, overrides the default max-pitch constraint. Values above
+    /// 90° (up to 180°) enable subsurface orbit: the camera may rotate below
+    /// the target horizon and look up at the underside of the ground. Pair
+    /// with [`MapState::set_ground_translucency`](rustial_engine::MapState::set_ground_translucency)
+    /// to see models below the terrain through the surface.
     pub max_pitch: Option<f64>,
     /// Optional debug overlay, console trace, and file export controls.
     pub debug: DebugConfig,
@@ -102,7 +106,7 @@ pub struct RustialBevyConfig {
     ///
     /// When `true`, the plugin watches the primary window's logical size
     /// and, on a >=10% change, re-applies a freshly recommended
-    /// [`TileFetchConfig::for_horizon_viewport`] (or `for_overhead_viewport`
+    /// [`TileFetchConfig::for_horizon_viewport`](crate::TileFetchConfig::for_horizon_viewport) (or `for_overhead_viewport`
     /// at low pitch) to the engine-owned tile layer.  See `docs/fix.md` §11.
     pub auto_size_tile_budget: bool,
     /// Enable atmospheric fog (pitch-adaptive horizon fade).

@@ -6,17 +6,18 @@ use bytemuck::{Pod, Zeroable};
 /// terrain hillshade parameters, and scene lighting.
 ///
 /// Layout (std140-aligned):
-/// - `view_proj`:            mat4x4<f32>
-/// - `fog_color`:            vec4<f32>
-/// - `eye_pos`:              vec4<f32>
-/// - `fog_params`:           vec4<f32>
-/// - `hillshade_highlight`:  vec4<f32>
-/// - `hillshade_shadow`:     vec4<f32>
-/// - `hillshade_accent`:     vec4<f32>
-/// - `hillshade_light`:      vec4<f32> = (dir_rad, altitude_rad, exaggeration, opacity)
-/// - `ambient_color`:        vec4<f32> = (r, g, b, lighting_enabled)
-/// - `directional_dir`:      vec4<f32> = (x, y, z, 0)
-/// - `directional_color`:    vec4<f32> = (r, g, b, 0)
+/// - `view_proj`:            `mat4x4<f32>`
+/// - `fog_color`:            `vec4<f32>`
+/// - `eye_pos`:              `vec4<f32>`
+/// - `fog_params`:           `vec4<f32>`
+/// - `hillshade_highlight`:  `vec4<f32>`
+/// - `hillshade_shadow`:     `vec4<f32>`
+/// - `hillshade_accent`:     `vec4<f32>`
+/// - `hillshade_light`:      `vec4<f32>` = (dir_rad, altitude_rad, exaggeration, opacity)
+/// - `ambient_color`:        `vec4<f32>` = (r, g, b, lighting_enabled)
+/// - `directional_dir`:      `vec4<f32>` = (x, y, z, 0)
+/// - `directional_color`:    `vec4<f32>` = (r, g, b, 0)
+/// - `ground_translucency`:  `vec4<f32>` = (front_opacity, back_opacity, enabled, 0)
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
 pub struct ViewProjUniform {
@@ -42,6 +43,9 @@ pub struct ViewProjUniform {
     pub directional_dir: [f32; 4],
     /// Directional light colour (linear RGB) scaled by intensity.  `w` = 0.
     pub directional_color: [f32; 4],
+    /// Ground-surface translucency, see
+    /// [`GroundTranslucency::shader_params`](rustial_engine::GroundTranslucency::shader_params).
+    pub ground_translucency: [f32; 4],
 }
 
 impl ViewProjUniform {
@@ -76,6 +80,7 @@ impl ViewProjUniform {
                 default_lighting.directional_color[2],
                 0.0,
             ],
+            ground_translucency: rustial_engine::GroundTranslucency::shader_params(None),
         }
     }
 }

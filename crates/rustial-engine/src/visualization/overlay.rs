@@ -27,7 +27,7 @@ impl Default for ExtrusionParams {
 /// A single visualization overlay collected from the layer stack during
 /// [`MapState::update_with_dt`](crate::MapState::update_with_dt).
 ///
-/// Renderers read these from [`FrameOutput::visualization`] alongside
+/// Renderers read these from [`FrameOutput::visualization`](crate::FrameOutput::visualization) alongside
 /// terrain, vectors, and models.
 #[derive(Debug, Clone)]
 pub enum VisualizationOverlay {

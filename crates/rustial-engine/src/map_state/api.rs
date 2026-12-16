@@ -309,7 +309,7 @@ impl MapState {
                 };
                 // Pitch-aware horizon fill factor: steeper pitch = more
                 // tiles fanning toward the horizon (see docs/fix.md §11).
-                let pitch = self.camera.pitch().abs();
+                let pitch = self.camera.ground_pitch().abs();
                 let fill = if pitch > 0.7 {
                     1.6
                 } else if pitch > 0.4 {
@@ -422,6 +422,25 @@ impl MapState {
     /// Return the current fog configuration override, if any.
     pub fn fog(&self) -> Option<&crate::style::FogConfig> {
         self.fog_config.as_ref()
+    }
+
+    /// Set the ground-surface translucency used for subsurface inspection.
+    ///
+    /// With `Some`, renderers blend raster tiles and draped terrain over the
+    /// opaque 3D content beneath them, so models that extend below the
+    /// ground or terrain are visible through it. Combine with a maximum pitch
+    /// above `PI/2` ([`Self::set_max_pitch`]) to orbit below the surface.
+    /// `None` (the default) draws the ground opaque.
+    pub fn set_ground_translucency(
+        &mut self,
+        translucency: Option<crate::style::GroundTranslucency>,
+    ) {
+        self.ground_translucency = translucency;
+    }
+
+    /// Return the ground-surface translucency, if enabled.
+    pub fn ground_translucency(&self) -> Option<crate::style::GroundTranslucency> {
+        self.ground_translucency
     }
 
     /// Enable or disable atmospheric fog entirely.
@@ -691,8 +710,14 @@ impl MapState {
     }
 
     /// Fallibly set the camera pitch in radians.
+    ///
+    /// Pitch is clamped to `[0, constraints().pitch_ceiling()]`: just below
+    /// the horizon by default, or up to `PI` (looking straight up from below
+    /// the target) when [`CameraConstraints::allows_subsurface_orbit`].
     pub fn try_set_camera_pitch(&mut self, pitch: f64) -> Result<(), RobustnessError> {
-        self.camera.try_set_pitch(pitch)
+        crate::robustness::require_finite("pitch", pitch)?;
+        self.camera
+            .try_set_pitch(pitch.min(self.constraints.pitch_ceiling()))
     }
 
     /// Set the camera pitch in radians. Invalid values are ignored.
@@ -740,9 +765,18 @@ impl MapState {
     }
 
     /// Fallibly set the maximum camera pitch in radians.
+    ///
+    /// `max_pitch` must lie in `(0, PI]` and not below the minimum pitch.
+    /// Values above `PI/2` enable subsurface orbit (see
+    /// [`CameraConstraints::allows_subsurface_orbit`]). A camera currently
+    /// pitched beyond the new ceiling is brought back within it.
     pub fn try_set_max_pitch(&mut self, max_pitch: f64) -> Result<(), RobustnessError> {
-        require_positive("max_pitch", max_pitch)?;
+        self.constraints.validate_max_pitch(max_pitch)?;
         self.constraints.max_pitch = max_pitch;
+        let ceiling = max_pitch.min(self.constraints.pitch_ceiling());
+        if self.camera.pitch() > ceiling {
+            self.camera.try_set_pitch(ceiling)?;
+        }
         Ok(())
     }
 
@@ -1785,7 +1819,7 @@ impl MapState {
     /// This is the primary convenience method for hover/selection restyling:
     /// it looks up the named style layer, retrieves the feature's current
     /// state from the internal store, and evaluates all paint properties
-    /// through the [`StyleEvalContextFull`] path.
+    /// through the [`StyleEvalContextFull`](crate::StyleEvalContextFull) path.
     ///
     /// Returns `None` when:
     /// - no style document is attached

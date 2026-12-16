@@ -7,7 +7,7 @@
 /// User-facing fog/atmosphere configuration.
 ///
 /// Mirrors MapLibre's `sky` / Mapbox's `fog` style properties.
-/// When attached to a [`StyleDocument`] or set directly on [`MapState`],
+/// When attached to a [`StyleDocument`](crate::StyleDocument) or set directly on [`MapState`](crate::MapState),
 /// these values override the default pitch-based atmospheric fog.
 ///
 /// Omitted fields (`None`) fall back to the automatic camera-derived

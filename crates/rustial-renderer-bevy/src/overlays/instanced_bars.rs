@@ -36,7 +36,7 @@
 //!   therefore requires `NoFrustumCulling` and culling is the host's
 //!   responsibility (toggle `Visibility`, despawn the entity, or
 //!   split data into multiple `InstancedBars` slabs).
-//! - **Compact GPU layout.** Each [`GpuBarInstance`] is exactly
+//! - **Compact GPU layout.** Each `GpuBarInstance` is exactly
 //!   **64 bytes** (4× `vec4<f32>`); colour is packed into the unused
 //!   `w` lanes of the basis vectors.
 //! - **Component lifecycle hook.** Inserting [`InstancedBars`] on an
@@ -76,16 +76,16 @@
 //! `footprint_scene` is the position of the bar's base (the centre of
 //! the `-up` face), in metres, expressed in **the same frame the
 //! host's `Camera3d` renders in**.  The shader applies
-//! [`bevy_pbr::view_transformations::position_world_to_clip`] without
+//! `bevy_pbr::view_transformations::position_world_to_clip` without
 //! adding any offset, so:
 //!
 //! * In a stock Bevy app, `footprint_scene` is plain Bevy world space.
-//! * Inside rustial's own [`MapPlugin`](crate::MapPlugin), the engine
+//! * Inside rustial's own `MapPlugin`, the engine
 //!   keeps the camera at a small offset from the origin and maps
 //!   geographic coordinates into a scene frame that is
 //!   `world - scene_world_origin`.  Use
 //!   [`MapStateResource::scene_world_origin`](crate::MapStateResource)
-//!   to convert, or call [`rustial::project_geo_batch`] to fill an
+//!   to convert, or call `rustial::project_geo_batch` to fill an
 //!   entire slab in one pass.
 //!
 //! In other words: this field is *not* "absolute Bevy world space"
@@ -204,7 +204,7 @@ pub struct BarsRendererConfig {
     /// When `true` (default), the plugin automatically inserts
     /// [`NoIndirectDrawing`] on every `Camera3d` entity that lacks it.
     ///
-    /// [`DrawBarsCommand`] uses a manual `draw_indexed` path which is
+    /// `DrawBarsCommand` uses a manual `draw_indexed` path which is
     /// incompatible with Bevy's multi-draw-indirect / GPU culling
     /// pipeline.  Disable this only if you manage the marker yourself.
     pub auto_no_indirect_drawing: bool,

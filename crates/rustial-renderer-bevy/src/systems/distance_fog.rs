@@ -33,6 +33,7 @@ pub struct FogDirtyState {
     last_hillshade_shadow: [i32; 4],
     last_hillshade_accent: [i32; 4],
     last_hillshade_light: [i32; 4],
+    last_ground_translucency: [i32; 4],
     /// Number of materials present last time we wrote.  When new
     /// materials are added (entity spawn) we must write even if the
     /// camera hasn't moved.
@@ -92,6 +93,13 @@ pub(crate) fn apply_current_fog_to_tile_material(
         hillshade.exaggeration,
         hillshade.opacity,
     );
+    material.fog.ground_translucency = ground_translucency_params(state);
+}
+
+fn ground_translucency_params(state: &rustial_engine::MapState) -> Vec4 {
+    Vec4::from_array(rustial_engine::GroundTranslucency::shader_params(
+        state.ground_translucency(),
+    ))
 }
 
 /// Update fog parameters on all tile materials when camera or
@@ -165,6 +173,7 @@ pub(crate) fn sync_horizon_fade(
         hillshade.exaggeration,
         hillshade.opacity,
     );
+    let ground_translucency = ground_translucency_params(&state.0);
 
     // Check whether any parameter has changed since the last write.
     let q_eye = FogDirtyState::quantise_vec3(eye.x as f32, eye.y as f32, eye_z);
@@ -175,6 +184,7 @@ pub(crate) fn sync_horizon_fade(
     let q_shadow = FogDirtyState::quantise_vec4(hs_shadow);
     let q_accent = FogDirtyState::quantise_vec4(hs_accent);
     let q_light = FogDirtyState::quantise_vec4(hs_light);
+    let q_ground = FogDirtyState::quantise_vec4(ground_translucency);
 
     let params_changed = q_eye != dirty.last_eye_pos
         || q_fog != dirty.last_fog_params
@@ -183,7 +193,8 @@ pub(crate) fn sync_horizon_fade(
         || q_highlight != dirty.last_hillshade_highlight
         || q_shadow != dirty.last_hillshade_shadow
         || q_accent != dirty.last_hillshade_accent
-        || q_light != dirty.last_hillshade_light;
+        || q_light != dirty.last_hillshade_light
+        || q_ground != dirty.last_ground_translucency;
 
     let tile_materials_added = tile_count != dirty.last_tile_material_count;
     let hillshade_materials_added = hillshade_count != dirty.last_hillshade_material_count;
@@ -216,6 +227,7 @@ pub(crate) fn sync_horizon_fade(
                 mat.fog.hillshade_shadow = hs_shadow;
                 mat.fog.hillshade_accent = hs_accent;
                 mat.fog.hillshade_light = hs_light;
+                mat.fog.ground_translucency = ground_translucency;
             }
         }
     }
@@ -231,10 +243,12 @@ pub(crate) fn sync_horizon_fade(
                 mat.fog.eye_pos = eye_pos;
                 mat.fog.fog_params = fog_params;
                 mat.fog.fog_color = fog_color;
+                mat.fog.loading_color = loading_color;
                 mat.fog.hillshade_highlight = hs_highlight;
                 mat.fog.hillshade_shadow = hs_shadow;
                 mat.fog.hillshade_accent = hs_accent;
                 mat.fog.hillshade_light = hs_light;
+                mat.fog.ground_translucency = ground_translucency;
             }
         }
     }
@@ -247,6 +261,7 @@ pub(crate) fn sync_horizon_fade(
     dirty.last_hillshade_shadow = q_shadow;
     dirty.last_hillshade_accent = q_accent;
     dirty.last_hillshade_light = q_light;
+    dirty.last_ground_translucency = q_ground;
     dirty.last_tile_material_count = tile_count;
     dirty.last_hillshade_material_count = hillshade_count;
 }

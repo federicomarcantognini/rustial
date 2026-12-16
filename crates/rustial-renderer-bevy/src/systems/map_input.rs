@@ -112,7 +112,7 @@ const ZOOM_FACTOR_MAX: f64 = 10.0;
 // MapInputEnabled -- public gate for host applications
 // ---------------------------------------------------------------------------
 
-/// When set to `false`, [`handle_default_input`] is a no-op for that frame.
+/// When set to `false`, `handle_default_input` is a no-op for that frame.
 ///
 /// Host applications that own their own input routing (e.g. via an egui
 /// scene widget) should insert this resource as `MapInputEnabled(false)` at

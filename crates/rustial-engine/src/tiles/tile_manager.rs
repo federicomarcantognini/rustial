@@ -149,7 +149,7 @@ pub struct TileSelectionConfig {
     /// Large values avoid blank coverage but can show very coarse raster
     /// labels inside high-zoom tiles.  Label-bearing raster basemaps should
     /// keep this shallow and rely on exact requests to converge quickly.
-    /// Defaults to [`MAX_ANCESTOR_DEPTH`].
+    /// Defaults to `MAX_ANCESTOR_DEPTH`.
     pub max_parent_fallback_depth: u8,
     /// Maximum number of zoom levels to descend when searching for cached
     /// child tiles to use as underzoom fallback.

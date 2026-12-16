@@ -144,11 +144,13 @@ pub(crate) fn setup_from_config(
     }
 
     // -- Apply explicit camera overrides ---------------------------------
-    if let Some(pitch_deg) = config.pitch {
-        state.0.set_camera_pitch(pitch_deg.to_radians());
-    }
+    // The ceiling goes first so a subsurface initial pitch (> 90°) is not
+    // clamped by the default above-ground ceiling.
     if let Some(max_pitch_deg) = config.max_pitch {
         state.0.set_max_pitch(max_pitch_deg.to_radians());
+    }
+    if let Some(pitch_deg) = config.pitch {
+        state.0.set_camera_pitch(pitch_deg.to_radians());
     }
 
     // The spike detector and per-system profiler both need the basic

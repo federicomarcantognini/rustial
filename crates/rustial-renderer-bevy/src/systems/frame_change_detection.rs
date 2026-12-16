@@ -125,6 +125,11 @@ fn compute_frame_fingerprint(state: &rustial_engine::MapState) -> u64 {
     hash_u64(&mut h, proj_discriminant);
     hash_u64(&mut h, cam.mode() as u64);
 
+    // Ground translucency changes the tile material blend path with no
+    // other engine state change.
+    for value in rustial_engine::GroundTranslucency::shader_params(state.ground_translucency()) {
+        hash_u64(&mut h, value.to_bits() as u64);
+    }
     // Visible tiles. Hash every target/actual pair, not just count and
     // edges: tile selection can slide in the middle while preserving the
     // same length and first/last IDs, and child fallback can swap render

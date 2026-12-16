@@ -18,6 +18,7 @@ struct TileFogUniforms {
     hillshade_shadow:     vec4<f32>,
     hillshade_accent:     vec4<f32>,
     hillshade_light:      vec4<f32>, // (dir_rad, altitude_rad, exaggeration, opacity)
+    ground_translucency:  vec4<f32>, // (front_opacity, back_opacity, enabled, 0)
 };
 
 struct MaterialFlags {
@@ -335,9 +336,13 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     // skirt with a near-horizontal normal so it looks like a shaded
     // cliff face rather than a sun-facing slope.
     let is_skirt = in.world_position.w > 0.5;
+    // Geometric surface normal used to decide which side of the ground
+    // the eye is on when translucency is enabled.
+    var face_n = vec3<f32>(0.0, 0.0, 1.0);
 
     if terrain.options.x > 0.5 {
         var n = compute_terrain_normal(in.uv, terrain.elev_params.x);
+        face_n = n;
         // For skirt fragments, force a horizontal (cliff-facing)
         // normal so the wall reads as a shaded vertical face rather
         // than as the (mostly-up) surface normal at the edge.
@@ -377,6 +382,7 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         let len_sq = dot(raw_n, raw_n);
         if len_sq > 0.5 {
             let n = raw_n * inverseSqrt(len_sq);
+            face_n = n;
             slope = sqrt(max(1.0 - n.z * n.z, 0.0));
             if slope > 0.01 {
                 let light_dir = terrain_light_dir(fog.hillshade_light);
@@ -400,5 +406,18 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let effective_fog_t = fog_t * (1.0 - 0.62 * dark_theme);
     let blended_rgb = aerial_perspective(lit, fog.fog_color.rgb, effective_fog_t, slope, dark_theme);
     let alpha_fade = effective_fog_t * 0.72 * (1.0 - dark_theme);
-    return vec4<f32>(blended_rgb, base.a * (1.0 - alpha_fade) * flags.fade_opacity);
+    // Translucent ground (subsurface inspection): skirts are crack fill,
+    // not real ground, and would read as walls through the surface.
+    var ground_opacity = 1.0;
+    if fog.ground_translucency.z > 0.5 {
+        if terrain.options.x > 0.5 && is_skirt {
+            discard;
+        }
+        let front = dot(fog.eye_pos.xyz - in.world_position.xyz, face_n) >= 0.0;
+        ground_opacity = select(fog.ground_translucency.y, fog.ground_translucency.x, front);
+    }
+    return vec4<f32>(
+        blended_rgb,
+        base.a * (1.0 - alpha_fade) * flags.fade_opacity * ground_opacity,
+    );
 }

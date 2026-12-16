@@ -45,7 +45,165 @@
 //! [dp]: https://en.wikipedia.org/wiki/Ramer%E2%80%93Douglas%E2%80%93Peucker_algorithm
 // ---------------------------------------------------------------------------
 
+#[cfg(any(feature = "geojson", feature = "shapefile"))]
+use crate::geometry::{Geometry, LineString};
 use rustial_math::GeoCoord;
+
+#[cfg(any(feature = "geojson", feature = "shapefile"))]
+pub(crate) fn simplify_geometry_for_view(
+    geometry: &mut Geometry,
+    zoom: f64,
+    tile_size: f64,
+    tolerance_pixels: f64,
+) {
+    let epsilon = 360.0 * tolerance_pixels / (tile_size * 2.0_f64.powf(zoom));
+    simplify_geometry(geometry, epsilon);
+}
+
+#[cfg(any(feature = "geojson", feature = "shapefile"))]
+fn simplify_geometry(geometry: &mut Geometry, epsilon: f64) {
+    match geometry {
+        Geometry::Point(_) | Geometry::MultiPoint(_) => {}
+        Geometry::LineString(line) => simplify_line(line, epsilon),
+        Geometry::Polygon(polygon) => {
+            simplify_ring(&mut polygon.exterior, epsilon);
+            for ring in &mut polygon.interiors {
+                simplify_ring(ring, epsilon);
+            }
+        }
+        Geometry::MultiLineString(lines) => {
+            for line in &mut lines.lines {
+                simplify_line(line, epsilon);
+            }
+        }
+        Geometry::MultiPolygon(polygons) => {
+            for polygon in &mut polygons.polygons {
+                simplify_ring(&mut polygon.exterior, epsilon);
+                for ring in &mut polygon.interiors {
+                    simplify_ring(ring, epsilon);
+                }
+            }
+        }
+        Geometry::GeometryCollection(geometries) => {
+            for geometry in geometries {
+                simplify_geometry(geometry, epsilon);
+            }
+        }
+    }
+}
+
+#[cfg(any(feature = "geojson", feature = "shapefile"))]
+fn simplify_line(line: &mut LineString, epsilon: f64) {
+    line.coords = simplify_projected(&line.coords, epsilon, false);
+}
+
+#[cfg(any(feature = "geojson", feature = "shapefile"))]
+fn simplify_ring(ring: &mut Vec<GeoCoord>, epsilon: f64) {
+    let simplified = simplify_projected(ring, epsilon, true);
+    if simplified.len() >= 4 {
+        *ring = simplified;
+    }
+}
+
+#[cfg(any(feature = "geojson", feature = "shapefile"))]
+fn simplify_projected(coords: &[GeoCoord], epsilon: f64, closed_ring: bool) -> Vec<GeoCoord> {
+    if coords.len() <= 2 || epsilon <= 0.0 {
+        return coords.to_vec();
+    }
+
+    let is_closed = closed_ring
+        && coords.len() > 3
+        && (coords[0].lat - coords[coords.len() - 1].lat).abs() < 1e-12
+        && (coords[0].lon - coords[coords.len() - 1].lon).abs() < 1e-12;
+    let open = if is_closed {
+        &coords[..coords.len() - 1]
+    } else {
+        coords
+    };
+    if open.len() <= 2 {
+        return coords.to_vec();
+    }
+
+    let mut projected = Vec::with_capacity(open.len());
+    let mut previous_x: Option<f64> = None;
+    for coord in open {
+        let mut x = coord.lon;
+        if let Some(previous_x) = previous_x {
+            while x - previous_x > 180.0 {
+                x -= 360.0;
+            }
+            while x - previous_x < -180.0 {
+                x += 360.0;
+            }
+        }
+        previous_x = Some(x);
+        let latitude = coord.lat.clamp(-85.051_128_779_806_6, 85.051_128_779_806_6);
+        let radians = latitude.to_radians();
+        let y = 180.0 - 180.0 * radians.tan().asinh() / std::f64::consts::PI;
+        projected.push((x, y));
+    }
+
+    let mut keep = vec![false; open.len()];
+    keep[0] = true;
+    keep[open.len() - 1] = true;
+    let mut stack = vec![(0, open.len() - 1)];
+    while let Some((start, end)) = stack.pop() {
+        let mut max_distance = epsilon;
+        let mut max_index = None;
+        for index in start + 1..end {
+            let distance =
+                projected_segment_distance(projected[index], projected[start], projected[end]);
+            if distance > max_distance {
+                max_distance = distance;
+                max_index = Some(index);
+            }
+        }
+        if let Some(index) = max_index {
+            keep[index] = true;
+            stack.push((start, index));
+            stack.push((index, end));
+        }
+    }
+
+    let mut result: Vec<_> = open
+        .iter()
+        .zip(keep)
+        .filter_map(|(coord, keep)| keep.then_some(*coord))
+        .collect();
+    if closed_ring {
+        let mut distinct = Vec::with_capacity(3);
+        for coord in &result {
+            if distinct.iter().all(|other: &GeoCoord| {
+                (coord.lat - other.lat).abs() > 1e-12 || (coord.lon - other.lon).abs() > 1e-12
+            }) {
+                distinct.push(*coord);
+                if distinct.len() == 3 {
+                    break;
+                }
+            }
+        }
+        if distinct.len() < 3 {
+            return coords.to_vec();
+        }
+        if is_closed {
+            result.push(result[0]);
+        }
+    }
+    result
+}
+
+#[cfg(any(feature = "geojson", feature = "shapefile"))]
+fn projected_segment_distance(point: (f64, f64), start: (f64, f64), end: (f64, f64)) -> f64 {
+    let dx = end.0 - start.0;
+    let dy = end.1 - start.1;
+    let length_squared = dx * dx + dy * dy;
+    if length_squared == 0.0 {
+        return (point.0 - start.0).hypot(point.1 - start.1);
+    }
+    let t =
+        (((point.0 - start.0) * dx + (point.1 - start.1) * dy) / length_squared).clamp(0.0, 1.0);
+    (point.0 - (start.0 + t * dx)).hypot(point.1 - (start.1 + t * dy))
+}
 
 // ---------------------------------------------------------------------------
 // Public API
@@ -54,7 +212,7 @@ use rustial_math::GeoCoord;
 /// Simplify a polyline using the Douglas-Peucker algorithm.
 ///
 /// `epsilon` is the maximum allowed perpendicular distance **in degrees**
-/// (see [module docs](self) for the coordinate-space rationale).  Smaller
+/// (see the module docs for the coordinate-space rationale).  Smaller
 /// values retain more detail; zero retains every vertex.
 ///
 /// # Returns
@@ -254,6 +412,8 @@ fn perpendicular_distance(p: &GeoCoord, a: &GeoCoord, b: &GeoCoord) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(any(feature = "geojson", feature = "shapefile"))]
+    use crate::geometry::{Geometry, Polygon};
 
     // -- simplify_douglas_peucker -----------------------------------------
 
@@ -500,5 +660,37 @@ mod tests {
         let p = GeoCoord::from_lat_lon(3.0, 4.0);
         let d = perpendicular_distance(&p, &a, &b);
         assert!((d - 5.0).abs() < 1e-10, "expected 5.0, got {d}");
+    }
+
+    #[cfg(any(feature = "geojson", feature = "shapefile"))]
+    #[test]
+    fn view_simplification_keeps_closed_polygon_rings_valid() {
+        let mut polygon = Geometry::Polygon(Polygon {
+            exterior: vec![
+                GeoCoord::from_lat_lon(0.0, 0.0),
+                GeoCoord::from_lat_lon(0.0, 1.0),
+                GeoCoord::from_lat_lon(0.0, 2.0),
+                GeoCoord::from_lat_lon(0.0, 3.0),
+                GeoCoord::from_lat_lon(1.0, 3.0),
+                GeoCoord::from_lat_lon(2.0, 3.0),
+                GeoCoord::from_lat_lon(2.0, 2.0),
+                GeoCoord::from_lat_lon(2.0, 1.0),
+                GeoCoord::from_lat_lon(2.0, 0.0),
+                GeoCoord::from_lat_lon(1.0, 0.0),
+                GeoCoord::from_lat_lon(0.0, 0.0),
+            ],
+            interiors: Vec::new(),
+        });
+        let original_len = match &polygon {
+            Geometry::Polygon(polygon) => polygon.exterior.len(),
+            _ => unreachable!(),
+        };
+        simplify_geometry_for_view(&mut polygon, 0.0, 512.0, 0.1);
+        let Geometry::Polygon(polygon) = polygon else {
+            panic!("expected polygon")
+        };
+        assert!(polygon.exterior.len() < original_len);
+        assert!(polygon.exterior.len() >= 4);
+        assert_eq!(polygon.exterior.first(), polygon.exterior.last());
     }
 }

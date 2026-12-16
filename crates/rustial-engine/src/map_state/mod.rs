@@ -487,7 +487,7 @@ pub struct FrameBudgetConfig {
     /// Stages that exceed their budget are reported via
     /// [`FrameBudgetDiagnostics::engine_update_breakdown_ms`] and surfaced in
     /// the [`thrash_detected`](TilePipelineDiagnostics::thrash_detected) flag
-    /// when the overall update exceeds [`engine_update_budget_seconds`].
+    /// when the overall update exceeds [`engine_update_budget_seconds`](FrameBudgetConfig::engine_update_budget_seconds).
     pub selection_budget_seconds: f64,
     /// Soft per-stage time budget for the request-issuance stage, in seconds.
     pub request_budget_seconds: f64,
@@ -1202,6 +1202,9 @@ pub struct MapState {
     /// Optional user fog/atmosphere override.
     fog_config: Option<crate::style::FogConfig>,
 
+    /// Ground-surface translucency for subsurface inspection; `None` = opaque.
+    ground_translucency: Option<crate::style::GroundTranslucency>,
+
     /// Master enable flag for atmospheric fog.
     ///
     /// When `false`, [`Self::computed_fog`] is forced to a zero-density,
@@ -1350,6 +1353,7 @@ impl Default for MapState {
             event_emitter: crate::event_emitter::EventEmitter::new(),
             gesture_recognizer: crate::gesture::GestureRecognizer::new(),
             fog_config: None,
+            ground_translucency: None,
             auto_fog_enabled: true,
             computed_fog: crate::style::ComputedFog::default(),
             light_config: None,
@@ -1631,7 +1635,7 @@ impl MapState {
     fn recompute_atmosphere(&mut self, dt: f64) {
         let bg = self.background_color().unwrap_or([1.0, 1.0, 1.0, 1.0]);
         if self.auto_fog_enabled {
-            let pitch = self.camera.pitch();
+            let pitch = self.camera.ground_pitch();
             let distance = self.camera.distance();
             let style_fog = self.style.as_ref().and_then(|s| s.document().fog());
             let effective_fog = self.fog_config.as_ref().or(style_fog);
@@ -1761,8 +1765,9 @@ impl MapState {
     /// Begin a flight. Invalid options leave the current pose and animation unchanged.
     pub fn try_fly_to(
         &mut self,
-        options: crate::camera_animator::FlyToOptions,
+        mut options: crate::camera_animator::FlyToOptions,
     ) -> Result<(), RobustnessError> {
+        options.pitch = self.ceil_option_pitch(options.pitch);
         let origin = *self.camera.target();
         self.animator.try_start_fly_to(&mut self.camera, &options)?;
         self.update_animation_prefetch(
@@ -1790,8 +1795,9 @@ impl MapState {
     /// Begin an ease. Invalid options leave the current pose and animation unchanged.
     pub fn try_ease_to(
         &mut self,
-        options: crate::camera_animator::EaseToOptions,
+        mut options: crate::camera_animator::EaseToOptions,
     ) -> Result<(), RobustnessError> {
+        options.pitch = self.ceil_option_pitch(options.pitch);
         let origin = *self.camera.target();
         self.animator
             .try_start_ease_to(&mut self.camera, &options)?;
@@ -1803,6 +1809,18 @@ impl MapState {
             options.prefetch_route_samples,
         );
         Ok(())
+    }
+
+    /// Limit a finite animation pitch to the programmatic pitch ceiling.
+    /// Non-finite values pass through so option validation reports them.
+    fn ceil_option_pitch(&self, pitch: Option<f64>) -> Option<f64> {
+        pitch.map(|p| {
+            if p.is_finite() {
+                p.min(self.constraints.pitch_ceiling())
+            } else {
+                p
+            }
+        })
     }
 
     fn clear_animation_prefetch(&mut self) {
@@ -1843,7 +1861,8 @@ impl MapState {
         require_finite("yaw", yaw)?;
         require_finite("pitch", pitch)?;
         self.stop_camera_animation();
-        self.animator.animate_rotate(yaw, pitch);
+        self.animator
+            .animate_rotate(yaw, pitch.min(self.constraints.pitch_ceiling()));
         Ok(())
     }
 
@@ -2017,7 +2036,12 @@ impl MapState {
         bounds: &GeoBounds,
         options: &FitBoundsOptions,
     ) -> Result<(), RobustnessError> {
-        let fitted = fit_bounds::camera_for_bounds(&self.camera, bounds, options)?;
+        let fitted = fit_bounds::camera_for_bounds(
+            &self.camera,
+            bounds,
+            options,
+            self.constraints.pitch_ceiling(),
+        )?;
 
         if options.animate {
             let zoom = (WGS84_CIRCUMFERENCE / (fitted.meters_per_pixel() * TILE_PX)).log2();
@@ -2347,7 +2371,7 @@ impl MapState {
             );
         }
 
-        let overscan = perspective_viewport_overscan(cam.pitch());
+        let overscan = perspective_viewport_overscan(cam.ground_pitch());
         let cx = (min_x + max_x) * 0.5;
         let cy = (min_y + max_y) * 0.5;
         let hw = (max_x - min_x) * 0.5 * overscan;
@@ -2369,7 +2393,7 @@ impl MapState {
         // Perspective: intersect the AABB with a pitch-adaptive disc centred on
         // the camera target to bound the frustum's runaway far extent near the
         // horizon while guaranteeing the target neighbourhood stays covered.
-        let horizon_r = pitch_horizon_radius_m(cam.distance(), cam.pitch());
+        let horizon_r = pitch_horizon_radius_m(cam.distance(), cam.ground_pitch());
         let raw_min_x = cx - hw;
         let raw_max_x = cx + hw;
         let raw_min_y = cy - hh;

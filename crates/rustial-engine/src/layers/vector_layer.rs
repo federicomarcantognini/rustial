@@ -1658,7 +1658,7 @@ fn wrap_longitude(lon: f64) -> f64 {
 
 /// A vector layer holding parsed geographic features with a render style.
 ///
-/// See the [module-level documentation](self) for the tessellation
+/// See the module-level documentation for the tessellation
 /// pipeline and coordinate flow.
 pub struct VectorLayer {
     id: LayerId,

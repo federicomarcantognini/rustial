@@ -61,6 +61,7 @@
 
 use rustial_math::TileId;
 use std::collections::HashSet;
+use std::num::NonZeroU128;
 
 // ---------------------------------------------------------------------------
 // Configuration
@@ -176,7 +177,7 @@ pub struct CoordinatorStats {
 
 /// Centralises tile-request scheduling across all active sources.
 ///
-/// See the [module-level documentation](self) for the design rationale
+/// See the module-level documentation for the design rationale
 /// and integration points.
 #[derive(Debug)]
 pub struct TileRequestCoordinator {
@@ -277,9 +278,9 @@ impl TileRequestCoordinator {
         let mut budgets = [0usize; 3];
         let mut remainder = budget;
 
-        if total_weight > 0 {
+        if let Some(total_weight) = NonZeroU128::new(total_weight) {
             for (i, &w) in weights.iter().enumerate() {
-                budgets[i] = ((budget as u128 * u128::from(w)) / total_weight) as usize;
+                budgets[i] = ((budget as u128 * u128::from(w)) / total_weight.get()) as usize;
                 remainder -= budgets[i];
             }
             // Distribute rounding remainder to the highest-priority
@@ -325,10 +326,11 @@ impl TileRequestCoordinator {
         if excess > 0 {
             let needy: Vec<usize> = (0..3).filter(|&i| self.slots[i].demand > 0).collect();
             let needy_weight: u128 = needy.iter().map(|&i| u128::from(weights[i])).sum();
-            if needy_weight > 0 {
+            if let Some(needy_weight) = NonZeroU128::new(needy_weight) {
                 let mut leftover = excess;
                 for &i in &needy {
-                    let share = ((excess as u128 * u128::from(weights[i])) / needy_weight) as usize;
+                    let share =
+                        ((excess as u128 * u128::from(weights[i])) / needy_weight.get()) as usize;
                     budgets[i] += share;
                     leftover -= share;
                 }

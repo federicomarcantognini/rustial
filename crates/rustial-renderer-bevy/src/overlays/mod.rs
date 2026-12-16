@@ -6,7 +6,7 @@
 //!
 //! | Submodule | Purpose |
 //! |-----------|---------|
-//! | [`instanced_bars`] | GPU-instanced cuboid bars (single draw call for N bars) |
+//! | [`instanced_bars`](crate::overlays::instanced_bars) | GPU-instanced cuboid bars (single draw call for N bars) |
 
 pub mod instanced_bars;
 

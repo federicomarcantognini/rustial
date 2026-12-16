@@ -143,9 +143,13 @@ pub(crate) fn terrain_elevation_at_target(state: &rustial_engine::MapState) -> O
 /// elevation under the orbit target, in which case it is pushed up
 /// to `terrain_z + clearance`.
 /// Globe bypasses this planar clamp: ECEF Z is not geographic altitude.
+/// Subsurface orbit (`max_pitch > π/2`) also bypasses it, so the eye can
+/// pass through the surface to inspect content below the terrain.
 pub(crate) fn clamped_eye_z(state: &rustial_engine::MapState) -> f32 {
     let raw_eye_z = state.camera().eye_offset().z as f32;
-    if state.camera().projection() == rustial_engine::CameraProjection::Globe {
+    if state.camera().projection() == rustial_engine::CameraProjection::Globe
+        || state.constraints().allows_subsurface_orbit()
+    {
         return raw_eye_z;
     }
     match terrain_elevation_at_target(state) {
@@ -274,10 +278,13 @@ pub fn sync_camera(
                 // `eye_horizontal_offset = distance * sin(pitch)` and
                 // `eye_height = distance * cos(pitch)`, this simplifies
                 // to `distance * sqrt(1 + 2*sin(pitch)*horizon_factor + horizon_factor^2)`.
-                let normalized_pitch = (cam.pitch() / std::f64::consts::FRAC_PI_2).clamp(0.0, 1.0);
+                // Below the target horizon the footprint mirrors the
+                // above-ground view, so the ground pitch is used.
+                let ground_pitch = cam.ground_pitch();
+                let normalized_pitch = (ground_pitch / std::f64::consts::FRAC_PI_2).clamp(0.0, 1.0);
                 let horizon_factor = 1.6 + 12.5 * normalized_pitch * normalized_pitch;
                 let eye_to_horizon_factor = (1.0
-                    + 2.0 * cam.pitch().sin() * horizon_factor
+                    + 2.0 * ground_pitch.sin() * horizon_factor
                     + horizon_factor * horizon_factor)
                     .sqrt();
                 let far = (cam.distance() * eye_to_horizon_factor * 1.15) as f32;

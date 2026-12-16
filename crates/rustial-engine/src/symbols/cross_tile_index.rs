@@ -11,8 +11,8 @@
 //!
 //! | Type | Scope |
 //! |------|-------|
-//! | [`TileSymbolGrid`] | Per-tile spatial lookup: grid-snapped anchor positions grouped by symbol key. |
-//! | [`LayerCrossTileIndex`] | Per-style-layer zoom-stratified collection of tile grids, with parent/child matching. |
+//! | `TileSymbolGrid` | Per-tile spatial lookup: grid-snapped anchor positions grouped by symbol key. |
+//! | `LayerCrossTileIndex` | Per-style-layer zoom-stratified collection of tile grids, with parent/child matching. |
 //! | [`CrossTileSymbolIndex`] | Top-level facade keyed by style-layer id. |
 //!
 //! When a tile's symbol candidates are registered the index first attempts to
@@ -209,7 +209,7 @@ fn native_grid_position(anchor_x: f64, anchor_y: f64) -> GridPosition {
 
 /// Per-style-layer cross-tile index stratified by zoom level.
 ///
-/// Each zoom level maps tile keys to their [`TileSymbolGrid`]. When a new
+/// Each zoom level maps tile keys to their `TileSymbolGrid`. When a new
 /// tile is added the index searches grids at other zoom levels for matching
 /// symbols, propagating cross-tile IDs across parent/child relationships.
 #[derive(Debug, Clone, Default)]
@@ -451,7 +451,7 @@ impl SymbolCandidateEntry {
 /// Cross-tile symbol index that deduplicates labels across tile boundaries.
 ///
 /// This is the top-level entry point, keyed by style-layer id. Each style
-/// layer has an independent [`LayerCrossTileIndex`] so that labels from
+/// layer has an independent `LayerCrossTileIndex` so that labels from
 /// different layers do not interfere with each other.
 ///
 /// # Usage

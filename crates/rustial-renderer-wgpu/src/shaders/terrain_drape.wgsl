@@ -12,7 +12,7 @@ struct Uniforms {
     view_proj:            mat4x4<f32>,
     fog_color:            vec4<f32>,
     eye_pos:              vec4<f32>,
-    fog_params:           vec4<f32>,   // (start, end, density, 0)
+    fog_params:           vec4<f32>,   // (start, end, density, theme_darkness)
     hillshade_highlight:  vec4<f32>,
     hillshade_shadow:     vec4<f32>,
     hillshade_accent:     vec4<f32>,
@@ -20,6 +20,7 @@ struct Uniforms {
     ambient_color:        vec4<f32>,   // (r, g, b, lighting_enabled)
     directional_dir:      vec4<f32>,   // (x, y, z, 0)
     directional_color:    vec4<f32>,   // (r, g, b, 0)
+    ground_translucency:  vec4<f32>,   // (front_opacity, back_opacity, enabled, 0)
 };
 
 struct TileUniforms {
@@ -38,11 +39,23 @@ struct TerrainVertexOutput {
     @builtin(position) clip_position: vec4<f32>,
     @location(0) tex_coord: vec2<f32>,
     @location(1) world_pos: vec3<f32>,
+    @location(2) skirt: f32,
 };
 
 // Group 0: frame-global uniforms (shared with terrain.wgsl).
 @group(0) @binding(0)
 var<uniform> u: Uniforms;
+// Ground translucency for subsurface inspection: the opacity of the side of
+// the surface the eye sees, decided geometrically from the surface normal so
+// it does not depend on triangle winding.
+fn ground_side_opacity(world_pos: vec3<f32>, normal: vec3<f32>) -> f32 {
+    let facing_up = dot(u.eye_pos.xyz - world_pos, normal) >= 0.0;
+    return select(u.ground_translucency.y, u.ground_translucency.x, facing_up);
+}
+
+fn ground_translucency_enabled() -> bool {
+    return u.ground_translucency.z > 0.5;
+}
 
 // Group 1: raster imagery texture + sampler (base colour).
 @group(1) @binding(0)
@@ -153,6 +166,7 @@ fn vs_main(in: TerrainVertexInput) -> TerrainVertexOutput {
     out.clip_position = u.view_proj * vec4<f32>(relative, 1.0);
     out.tex_coord = in.uv;
     out.world_pos = relative;
+    out.skirt = in.skirt;
     return out;
 }
 
@@ -183,6 +197,9 @@ fn aerial_perspective(base: vec3<f32>, fog_rgb: vec3<f32>, fog_t: f32, slope: f3
 
 @fragment
 fn fs_main(in: TerrainVertexOutput) -> @location(0) vec4<f32> {
+    if ground_translucency_enabled() && in.skirt > 0.0 {
+        discard;
+    }
     // Sample raster imagery (base layer).
     let base_color = textureSample(terrain_texture, terrain_sampler, in.tex_coord);
 
@@ -221,6 +238,9 @@ fn fs_main(in: TerrainVertexOutput) -> @location(0) vec4<f32> {
     let fog_t = clamp(1.0 - exp2(-(1.45 + 0.4 * slope) * fog_linear * fog_linear), 0.0, 1.0);
 
     let blended_rgb = aerial_perspective(shaded.rgb, u.fog_color.rgb, fog_t, slope);
-    let blended_a   = shaded.a * (1.0 - fog_t * 0.92);
+    var blended_a   = shaded.a * (1.0 - fog_t * 0.92);
+    if ground_translucency_enabled() {
+        blended_a *= ground_side_opacity(in.world_pos, n);
+    }
     return vec4<f32>(blended_rgb, blended_a);
 }

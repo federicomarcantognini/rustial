@@ -133,8 +133,10 @@ impl MapState {
     /// distance, so host orbit controls need not know those conventions.
     /// `target.alt` is an absolute altitude in metres.
     ///
-    /// The eye must be above the target's horizon (pitch below 90°). A
-    /// straight-down offset keeps the current yaw. On error the camera is
+    /// The eye must be above the target's horizon (pitch below 90°) unless
+    /// [`CameraConstraints::allows_subsurface_orbit`](crate::CameraConstraints::allows_subsurface_orbit),
+    /// in which case any direction is accepted, including straight below.
+    /// A vertical offset keeps the current yaw. On error the camera is
     /// left unchanged.
     pub fn try_set_camera_orbit(
         &mut self,
@@ -164,11 +166,10 @@ impl MapState {
         let distance = scene_offset.length();
         let horizontal = e.hypot(n);
         let pitch = horizontal.atan2(u);
-        if !(distance > 0.0 && distance.is_finite()) || pitch > crate::camera::MAX_PITCH {
+        if !(distance > 0.0 && distance.is_finite()) || pitch > self.constraints.pitch_ceiling() {
             self.camera.set_target(previous_target);
             return Err(RobustnessError::InvalidBounds {
-                reason:
-                    "camera orbit eye must be a finite, nonzero offset above the target horizon",
+                reason: "camera orbit eye must be a finite, nonzero offset within the allowed pitch range",
             });
         }
         // Inverse of `Camera::eye_offset`: east = -d·sin(p)·sin(yaw), north = -d·sin(p)·cos(yaw).
@@ -250,6 +251,31 @@ mod tests {
             .is_err());
         assert!(map.try_set_camera_orbit(target, DVec3::ZERO).is_err());
         assert_eq!((*map.camera.target(), map.camera.eye_offset()), before);
+    }
+
+    #[test]
+    fn subsurface_orbit_places_eye_below_target_and_clamps_back_when_disabled() {
+        let target = GeoCoord::new(51.0, 17.0, 300.0);
+        let below = DVec3::new(10.0, -20.0, -50.0);
+        let mut map = MapState::new();
+        map.try_set_max_pitch(std::f64::consts::PI).unwrap();
+        map.try_set_camera_orbit(target, below).unwrap();
+        assert!(map.camera.is_below_target_horizon());
+        assert_eq!(map.camera.target().alt, 300.0);
+        let expected = map.local_frame(target, 0.0, AltitudeMode::Absolute).matrix3 * below;
+        assert!((map.camera.eye_offset() - expected).length() < 1e-6);
+
+        map.try_set_camera_orbit(target, DVec3::new(0.0, 0.0, -80.0))
+            .unwrap();
+        assert_eq!(map.camera.pitch(), std::f64::consts::PI);
+
+        map.try_set_camera_pitch(2.5).unwrap();
+        assert_eq!(map.camera.pitch(), 2.5);
+        assert!(map.try_set_max_pitch(3.5).is_err());
+        map.try_set_max_pitch(1.2).unwrap();
+        assert_eq!(map.camera.pitch(), 1.2);
+        map.try_set_camera_pitch(2.5).unwrap();
+        assert_eq!(map.camera.pitch(), crate::camera::MAX_GROUND_PITCH);
     }
 
     #[test]

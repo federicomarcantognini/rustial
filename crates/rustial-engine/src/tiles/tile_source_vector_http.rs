@@ -106,7 +106,7 @@ fn parse_http_freshness(response: &HttpResponse) -> TileFreshness {
 /// A [`TileSource`] that fetches and decodes Mapbox Vector Tiles (PBF)
 /// over HTTP.
 ///
-/// See the [module-level documentation](self) for the full pipeline
+/// See the module-level documentation for the full pipeline
 /// description.
 pub struct HttpVectorTileSource {
     /// URL template with `{z}`, `{x}`, `{y}` placeholders.

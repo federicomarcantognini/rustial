@@ -724,6 +724,44 @@ fn bevy_headless_produces_non_trivial_output() {
 }
 
 #[test]
+fn subsurface_orbit_renders_ground_underside_and_translucency() {
+    fn render_below(translucency: Option<rustial_engine::GroundTranslucency>) -> Option<Vec<u8>> {
+        let (mut state, tiles) = build_canonical_scene().expect("canonical terrain scene");
+        state.set_max_pitch(std::f64::consts::PI);
+        state.set_camera_pitch(125_f64.to_radians());
+        state.set_ground_translucency(translucency);
+        state.update_camera(1.0 / 60.0);
+        let terrain = state.terrain_meshes().to_vec();
+        let mut app = build_headless_app(state);
+        app.insert_resource(CanonicalSceneTiles { tiles, terrain });
+        let mut latest = None;
+        for _ in 0..MAX_FRAMES {
+            app.update();
+            if let Some(data) = app.world_mut().resource_mut::<CapturedPixels>().0.take() {
+                latest = Some(data);
+            }
+        }
+        require_gpu_readback(&latest);
+        latest
+    }
+
+    let _guard = GPU_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+    let Some(opaque) = render_below(None) else {
+        eprintln!("Skipping Bevy subsurface test: no GPU readback");
+        return;
+    };
+    assert!(
+        opaque.chunks_exact(4).any(|pixel| pixel != &opaque[..4]),
+        "ground underside must render when viewed from below"
+    );
+    let translucent = render_below(Some(
+        rustial_engine::GroundTranslucency::try_new(0.3, 0.3).unwrap(),
+    ))
+    .expect("translucent subsurface scene produced no GPU readback");
+    assert_pixels_differ("translucent vs opaque ground", &translucent, &opaque);
+}
+
+#[test]
 fn bevy_symbol_icon_material_renders_registered_sprite() {
     let _guard = GPU_LOCK.lock().unwrap_or_else(|error| error.into_inner());
     let target = rustial_engine::GeoCoord::from_lat_lon(0.0, 0.0);

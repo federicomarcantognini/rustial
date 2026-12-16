@@ -107,7 +107,7 @@ pub mod camera {
     pub use rustial_engine::{
         Camera, CameraAnimator, CameraConstraints, CameraController, CameraMode, CameraProjection,
         EaseToOptions, FitBoundsOptions, FitBoundsPadding, FlyToOptions, FreeCamera,
-        GestureRecognizer, InputEvent, TouchContact, TouchPhase,
+        GestureRecognizer, InputEvent, TouchContact, TouchPhase, MAX_GROUND_PITCH,
     };
 }
 
@@ -194,9 +194,10 @@ pub mod visualization {
 pub mod style {
     pub use rustial_engine::{
         AmbientLight, BackgroundStyleLayer, CircleStyleLayer, ComputedLighting, ComputedSky,
-        DirectionalLight, FillExtrusionStyleLayer, FillStyleLayer, HeatmapStyleLayer,
-        HillshadeStyleLayer, LightConfig, LineStyleLayer, MapStyle, RasterStyleLayer, SkyConfig,
-        StyleDocument, StyleError, StyleLayer, StyleSource, SymbolStyleLayer, VectorStyleLayer,
+        DirectionalLight, FillExtrusionStyleLayer, FillStyleLayer, GroundTranslucency,
+        HeatmapStyleLayer, HillshadeStyleLayer, LightConfig, LineStyleLayer, MapStyle,
+        RasterStyleLayer, SkyConfig, StyleDocument, StyleError, StyleLayer, StyleSource,
+        SymbolStyleLayer, VectorStyleLayer,
     };
 
     #[cfg(feature = "style-json")]

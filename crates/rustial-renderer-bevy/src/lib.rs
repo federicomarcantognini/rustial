@@ -14,7 +14,7 @@
 //! | [`MapStateResource`] | Map handle (`Deref` â†’ [`MapState`](rustial_engine::MapState)) |
 //! | [`RustialSet`] | Schedule hooks (`Host` â†’ `Engine` â†’ `PostEngine`, `AfterUpload`) |
 //! | [`components::MapEntity`] + [`components::GeoTransform`] | Place Bevy entities on the map |
-//! | [`PainterSet`](painter::PainterSet) | Pass ordering within Update/PostUpdate |
+//! | [`PainterSet`] | Pass ordering within Update/PostUpdate |
 //!
 //! Mutate the map in [`RustialSet::Host`] (or earlier). Do **not** depend on
 //! private `systems::*` function paths for ordering.

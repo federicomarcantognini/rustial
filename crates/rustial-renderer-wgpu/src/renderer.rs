@@ -1207,7 +1207,7 @@ pub struct RenderParams<'a> {
 /// sampler, depth texture) and provides [`render`](Self::render) /
 /// [`render_full`](Self::render_full) to draw one frame.
 ///
-/// See the [module-level documentation](self) for the full resource
+/// See the module-level documentation for the full resource
 /// layout and frame lifecycle.
 ///
 /// ## Construction
@@ -1336,7 +1336,7 @@ pub struct WgpuMapRenderer {
     raster_particle_uniform_buffer: wgpu::Buffer,
     /// Raster-particle uniform bind group (group 0).
     raster_particle_uniform_bg: wgpu::BindGroup,
-    /// Particle position storage buffer (vec2<f32> per particle).
+    /// Particle position storage buffer (`vec2<f32>` per particle).
     _raster_particle_position_buffer: wgpu::Buffer,
     /// Storage bind group (read-only, group 2 for draw pass).
     raster_particle_storage_ro_bg: wgpu::BindGroup,
@@ -2506,7 +2506,7 @@ impl WgpuMapRenderer {
 
     /// Replace the glyph provider used for symbol text rendering.
     ///
-    /// By default the renderer uses [`ProceduralGlyphProvider`] which
+    /// By default the renderer uses [`ProceduralGlyphProvider`](rustial_engine::ProceduralGlyphProvider) which
     /// produces placeholder glyphs.  Pass a
     /// [`ShapedGlyphProvider`](rustial_engine::symbols::text_shaper::ShapedGlyphProvider)
     /// (when the `text-shaping` feature is enabled) to render real
@@ -2548,7 +2548,7 @@ impl WgpuMapRenderer {
     ///
     /// An unchanged image is a no-op. A replacement image at the same
     /// coordinates reuses the atlas slot. The actual GPU
-    /// `write_texture` happens when [`flush_atlas_uploads`] is called
+    /// `write_texture` happens when [`flush_atlas_uploads`](Self::flush_atlas_uploads) is called
     /// during the frame.  Page bind groups are rebuilt if a new atlas page
     /// was created.
     pub fn upload_tile(&mut self, device: &wgpu::Device, tile_id: TileId, image: &DecodedImage) {
@@ -3411,7 +3411,7 @@ impl WgpuMapRenderer {
 
     /// Render one full frame: tiles (or terrain), vectors, and models.
     ///
-    /// See the [module-level frame lifecycle](self) for the step-by-step
+    /// See the module-level frame lifecycle for the step-by-step
     /// breakdown.
     ///
     /// ## Batching strategy
@@ -3486,6 +3486,8 @@ impl WgpuMapRenderer {
             lighting.directional_color[2],
             0.0,
         ];
+        uniform.ground_translucency =
+            rustial_engine::GroundTranslucency::shader_params(params.state.ground_translucency());
 
         params
             .queue
@@ -4431,9 +4433,38 @@ impl WgpuMapRenderer {
                         ..Default::default()
                     });
 
-                    // Draw loading placeholder quads behind tiles so
-                    // loaded imagery naturally occludes them.
-                    if let Some(ref ph_batch) = self.cached_placeholder_batch {
+                    // Translucent ground (subsurface inspection): opaque 3D
+                    // content is drawn first so the ground, drawn without
+                    // depth writes, blends over the parts buried beneath it.
+                    let ground_translucent = params.state.ground_translucency().is_some();
+                    if ground_translucent {
+                        if !visible_grid_extrusion_overlays.is_empty() {
+                            self.render_grid_extrusion_overlays(
+                                &mut pass,
+                                &visible_grid_extrusion_overlays,
+                            );
+                        }
+                        if !visible_column_overlays.is_empty() {
+                            self.render_column_overlays(&mut pass, &visible_column_overlays);
+                        }
+                        if !visible_point_cloud_overlays.is_empty() {
+                            self.render_point_cloud_overlays(
+                                &mut pass,
+                                &visible_point_cloud_overlays,
+                            );
+                        }
+                        self.render_fill_extrusion_batches(
+                            &mut pass,
+                            &self.cached_fill_extrusion_batches,
+                        );
+                        if !frame.models.is_empty() {
+                            self.render_models(&mut pass, &frame.models);
+                        }
+                    } else if let Some(ref ph_batch) = self.cached_placeholder_batch {
+                        // Draw loading placeholder quads behind tiles so
+                        // loaded imagery naturally occludes them. They write
+                        // depth, so they are skipped under a translucent
+                        // ground where they would hide buried content.
                         pass.set_pipeline(&self.vector_pipeline.pipeline);
                         pass.set_bind_group(0, &self.vector_uniform_bind_group, &[]);
                         pass.set_vertex_buffer(0, ph_batch.vertex_buffer.slice(..));
@@ -4448,38 +4479,51 @@ impl WgpuMapRenderer {
                         if has_drape {
                             self.render_shared_draped_terrain_tiles(
                                 &mut pass,
-                                params.state,
                                 terrain_meshes,
                                 params.visible_tiles,
+                                ground_translucent,
                             );
                         } else {
                             self.render_shared_terrain_tiles(
                                 &mut pass,
-                                params.state,
                                 terrain_meshes,
                                 params.visible_tiles,
+                                ground_translucent,
                             );
                         }
                     } else if !terrain_batches.is_empty() {
-                        self.render_terrain_batches(&mut pass, &terrain_batches);
+                        self.render_terrain_batches(
+                            &mut pass,
+                            &terrain_batches,
+                            ground_translucent,
+                        );
                     } else {
-                        self.render_tile_batches(&mut pass, &self.cached_tile_batches);
+                        self.render_tile_batches(
+                            &mut pass,
+                            &self.cached_tile_batches,
+                            ground_translucent,
+                        );
                     }
 
                     if !visible_grid_scalar_overlays.is_empty() {
                         self.render_grid_scalar_overlays(&mut pass, &visible_grid_scalar_overlays);
                     }
-                    if !visible_grid_extrusion_overlays.is_empty() {
-                        self.render_grid_extrusion_overlays(
-                            &mut pass,
-                            &visible_grid_extrusion_overlays,
-                        );
-                    }
-                    if !visible_column_overlays.is_empty() {
-                        self.render_column_overlays(&mut pass, &visible_column_overlays);
-                    }
-                    if !visible_point_cloud_overlays.is_empty() {
-                        self.render_point_cloud_overlays(&mut pass, &visible_point_cloud_overlays);
+                    if !ground_translucent {
+                        if !visible_grid_extrusion_overlays.is_empty() {
+                            self.render_grid_extrusion_overlays(
+                                &mut pass,
+                                &visible_grid_extrusion_overlays,
+                            );
+                        }
+                        if !visible_column_overlays.is_empty() {
+                            self.render_column_overlays(&mut pass, &visible_column_overlays);
+                        }
+                        if !visible_point_cloud_overlays.is_empty() {
+                            self.render_point_cloud_overlays(
+                                &mut pass,
+                                &visible_point_cloud_overlays,
+                            );
+                        }
                     }
                     if !visible_marker_overlays.is_empty() {
                         self.render_marker_overlays(&mut pass, &visible_marker_overlays);
@@ -4503,10 +4547,12 @@ impl WgpuMapRenderer {
                             &self.cached_fill_pattern_batches,
                         );
                     }
-                    self.render_fill_extrusion_batches(
-                        &mut pass,
-                        &self.cached_fill_extrusion_batches,
-                    );
+                    if !ground_translucent {
+                        self.render_fill_extrusion_batches(
+                            &mut pass,
+                            &self.cached_fill_extrusion_batches,
+                        );
+                    }
                     self.render_line_batches(&mut pass, &self.cached_line_batches);
                     self.render_line_pattern_batches(&mut pass, &self.cached_line_pattern_batches);
                     self.render_circle_batches(&mut pass, &self.cached_circle_batches);
@@ -4520,7 +4566,7 @@ impl WgpuMapRenderer {
                     self.render_symbol_icon_batches(&mut pass);
                     self.render_symbol_batch(&mut pass);
 
-                    if !frame.models.is_empty() {
+                    if !ground_translucent && !frame.models.is_empty() {
                         self.render_models(&mut pass, &frame.models);
                     }
                 }
@@ -4817,8 +4863,14 @@ impl WgpuMapRenderer {
         &'a self,
         pass: &mut wgpu::RenderPass<'a>,
         batches: &'a [TilePageBatches],
+        ground_translucent: bool,
     ) {
         pass.set_bind_group(0, &self.uniform_bind_group, &[]);
+        let opaque_pipeline = if ground_translucent {
+            &self.tile_pipeline.translucent_pipeline
+        } else {
+            &self.tile_pipeline.pipeline
+        };
 
         for (page_idx, batch) in batches.iter().enumerate() {
             let bg = match self.page_bind_groups.get(page_idx) {
@@ -4827,7 +4879,7 @@ impl WgpuMapRenderer {
             };
 
             if let Some(batch) = batch.opaque.as_ref() {
-                pass.set_pipeline(&self.tile_pipeline.pipeline);
+                pass.set_pipeline(opaque_pipeline);
                 pass.set_bind_group(1, bg, &[]);
                 pass.set_vertex_buffer(0, batch.vertex_buffer.slice(..));
                 pass.set_index_buffer(batch.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
@@ -5066,8 +5118,9 @@ impl WgpuMapRenderer {
         &'a self,
         pass: &mut wgpu::RenderPass<'a>,
         batches: &'a [Option<TerrainBatch>],
+        ground_translucent: bool,
     ) {
-        pass.set_pipeline(&self.terrain_pipeline.pipeline);
+        pass.set_pipeline(self.terrain_pipeline.select(ground_translucent));
         pass.set_bind_group(0, &self.terrain_uniform_bind_group, &[]);
 
         for (page_idx, batch) in batches.iter().enumerate() {
@@ -6401,11 +6454,11 @@ impl WgpuMapRenderer {
     fn render_shared_terrain_tiles<'a>(
         &'a self,
         pass: &mut wgpu::RenderPass<'a>,
-        _state: &MapState,
         terrain_meshes: &[TerrainMeshData],
         visible_tiles: &[VisibleTile],
+        ground_translucent: bool,
     ) {
-        pass.set_pipeline(&self.terrain_pipeline.pipeline);
+        pass.set_pipeline(self.terrain_pipeline.select(ground_translucent));
         pass.set_bind_group(0, &self.terrain_uniform_bind_group, &[]);
 
         for mesh in terrain_meshes {
@@ -6679,11 +6732,11 @@ impl WgpuMapRenderer {
     fn render_shared_draped_terrain_tiles<'a>(
         &'a self,
         pass: &mut wgpu::RenderPass<'a>,
-        _state: &MapState,
         terrain_meshes: &[TerrainMeshData],
         visible_tiles: &[VisibleTile],
+        ground_translucent: bool,
     ) {
-        pass.set_pipeline(&self.drape_terrain_pipeline.pipeline);
+        pass.set_pipeline(self.drape_terrain_pipeline.select(ground_translucent));
         pass.set_bind_group(0, &self.terrain_uniform_bind_group, &[]);
 
         for mesh in terrain_meshes {

@@ -218,7 +218,7 @@ impl MapState {
                     self.zoom_level,
                     cam_world,
                     self.camera.distance(),
-                    self.camera.pitch(),
+                    self.camera.ground_pitch(),
                 )
             };
             self.pending_engine_update_breakdown_ms.terr_sources +=

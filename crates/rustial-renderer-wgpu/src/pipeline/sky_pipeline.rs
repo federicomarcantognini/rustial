@@ -10,10 +10,10 @@ use bytemuck::{Pod, Zeroable};
 /// GPU-side uniform for the sky shader.
 ///
 /// Layout (std140):
-/// - `inv_view_proj`: mat4x4<f32>
-/// - `sun_dir`:       vec4<f32>  (xyz = direction toward sun, w = intensity)
-/// - `rayleigh_tint`: vec4<f32>  (rgb = tint, w = sky_enabled 1/0)
-/// - `mie_tint`:      vec4<f32>  (rgb = tint, w = opacity)
+/// - `inv_view_proj`: `mat4x4<f32>`
+/// - `sun_dir`:       `vec4<f32>`  (xyz = direction toward sun, w = intensity)
+/// - `rayleigh_tint`: `vec4<f32>`  (rgb = tint, w = sky_enabled 1/0)
+/// - `mie_tint`:      `vec4<f32>`  (rgb = tint, w = opacity)
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
 pub struct SkyUniform {

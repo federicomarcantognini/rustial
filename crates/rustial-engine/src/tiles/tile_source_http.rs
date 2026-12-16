@@ -120,7 +120,7 @@ fn is_timeout_error(error: &str) -> bool {
 /// Uses a URL template with `{z}`, `{x}`, `{y}` placeholders and an
 /// optional [`TileDecoder`] for image formats.
 ///
-/// See the [module-level documentation](self) for the full request
+/// See the module-level documentation for the full request
 /// lifecycle and error mapping.
 pub struct HttpTileSource {
     /// URL template, e.g. `"https://tile.openstreetmap.org/{z}/{x}/{y}.png"`.

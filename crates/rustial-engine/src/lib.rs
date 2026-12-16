@@ -33,7 +33,7 @@
 //! | `contracts/` | mixed visibility | Precision/robustness contracts and engine validation tests |
 //! | [`io`] | **public** | [`HttpClient`], [`HttpRequest`], [`HttpResponse`], [`SharedHttpClient`], [`FetchPool`], [`DiskCache`]* |
 //! | [`layers`] | **public** | [`LayerStack`], [`TileLayer`], [`VectorLayer`], [`ModelLayer`] |
-//! | [`map_state`] | private | [`MapState`], [`FrameOutput`] |
+//! | `map_state` | private | [`MapState`], [`FrameOutput`] |
 //! | [`models`] | **public** | [`ModelAsset`], [`ModelPlacement`], [`PreparedModelDraw`] |
 //! | [`style`] | **public** | Map style system -- layer configuration, paint, update logic, and style JSON |
 //! | [`symbols`] | **public** | Symbol and cartography foundation -- sprite metadata, placement, and collision |
@@ -249,7 +249,7 @@ pub use winkel_tripel::WinkelTripel;
 // Re-exports -- Camera & Input
 // ---------------------------------------------------------------------------
 
-pub use camera::{Camera, CameraConstraints, CameraController, CameraMode};
+pub use camera::{Camera, CameraConstraints, CameraController, CameraMode, MAX_GROUND_PITCH};
 pub use camera_animator::{CameraAnimator, EaseToOptions, FlyToOptions};
 pub use camera_projection::{
     CameraProjection, ProjectionSupport, TileProjectionMesh, TileProjectionMeshError,
@@ -317,6 +317,8 @@ pub use style::{
     FogConfig,
     FromFeatureStateProperty,
     GeoJsonSource,
+    // Subsurface inspection.
+    GroundTranslucency,
     HeatmapStyleLayer,
     HillshadeStyleLayer,
     ImageSource,

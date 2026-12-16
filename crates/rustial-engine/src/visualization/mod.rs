@@ -18,8 +18,8 @@
 //! ## Design
 //!
 //! All types are pure Rust data models with no Bevy or WGPU dependencies.
-//! Renderers consume these via [`FrameOutput::visualization`] or by
-//! downcasting through [`Layer::as_any`].
+//! Renderers consume these via [`FrameOutput::visualization`](crate::FrameOutput::visualization) or by
+//! downcasting through [`Layer::as_any`](crate::Layer::as_any).
 //!
 //! ## Client ownership model
 //!
@@ -76,7 +76,7 @@
 //! Grid layers support CPU-based picking via [`GeoGrid::cell_at_geo`].
 //! Column layers support nearest-column picking. Both integrate with
 //! [`MapState::pick`](crate::MapState::pick) through the standard
-//! [`Layer`] trait.
+//! [`Layer`](crate::Layer) trait.
 
 mod agent;
 mod agent_layer;

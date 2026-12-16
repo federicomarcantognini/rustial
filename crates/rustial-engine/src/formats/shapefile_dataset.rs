@@ -341,7 +341,7 @@ pub(super) fn open_zip(
         path: path.to_path_buf(),
         format: DatasetFormat::Shapefile,
         layers,
-        inner: DatasetInner::Memory(datasets),
+        inner: DatasetInner::Memory(Arc::new(datasets)),
     })
 }
 

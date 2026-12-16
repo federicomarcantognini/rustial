@@ -5,7 +5,7 @@ use crate::symbols::{SymbolIconTextFit, SymbolTextJustify, SymbolTextTransform};
 
 /// Public style-property value alias.
 ///
-/// [`StyleValue<T>`] is the renderer-facing name for [`Expression<T>`],
+/// [`StyleValue<T>`] is the renderer-facing name for [`Expression<T>`](crate::Expression),
 /// the typed expression engine. It supports `StyleValue::Constant(...)`,
 /// `StyleValue::ZoomStops(...)`, `StyleValue::FeatureState { .. }`, and
 /// the richer expression variants (`GetProperty`, `Interpolate`, `Step`,

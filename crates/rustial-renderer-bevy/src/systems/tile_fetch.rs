@@ -109,7 +109,7 @@ pub struct TileFetchConfig {
     /// Hard cap on tiles emitted (rendered) per frame.
     ///
     /// Sized for GPU draw cost rather than cache retention.  Defaults to
-    /// [`DEFAULT_HTTP_TILE_VISIBLE_BUDGET`].  When the candidate set exceeds this value, the
+    /// `DEFAULT_HTTP_TILE_VISIBLE_BUDGET`.  When the candidate set exceeds this value, the
     /// engine keeps the largest-on-screen tiles and drops the tail
     /// (covered by parent fallback).  See `docs/fix.md` §10.
     pub max_visible_per_frame: usize,
@@ -791,7 +791,7 @@ pub(crate) fn auto_resize_builtin_tile_layer(
     let h = state.0.camera().viewport_height().max(1);
 
     // Pick horizon vs overhead based on current camera pitch.
-    let pitch = state.0.camera().pitch().abs();
+    let pitch = state.0.camera().ground_pitch();
     let pitch_is_horizon = pitch > AUTO_SIZE_PITCH_THRESHOLD_RAD;
 
     // Hysteresis: only retune on >=10% viewport change (or first run) --

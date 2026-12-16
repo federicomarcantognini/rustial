@@ -113,7 +113,7 @@ pub trait DataTaskPool: Send + Sync {
 
     /// Spawn an MVT decode task.
     ///
-    /// The closure decodes raw PBF bytes into a [`VectorTileData`] on a
+    /// The closure decodes raw PBF bytes into a [`VectorTileData`](crate::VectorTileData) on a
     /// background thread, matching MapLibre's web worker model.
     fn spawn_decode(
         &self,
@@ -226,7 +226,7 @@ type DataJob = Box<dyn FnOnce() + Send + 'static>;
 /// A bounded pure-std worker pool for engine data tasks.
 ///
 /// Unlike [`ThreadDataTaskPool`], this pool starts a fixed number of worker
-/// threads and queues tasks onto them. Pair it with [`FrameBudgetConfig`] on
+/// threads and queues tasks onto them. Pair it with [`FrameBudgetConfig`](crate::FrameBudgetConfig) on
 /// [`MapState`](crate::MapState) so both queued work and per-frame admission
 /// remain bounded under large camera moves or style/source changes.
 #[cfg(not(target_arch = "wasm32"))]
@@ -332,7 +332,7 @@ pub struct TerrainTaskInput {
     ///
     /// Stored as `Arc<ElevationGrid>` so the dispatch path can share a
     /// cached grid with worker closures via a refcount bump rather than
-    /// a ~260 KB memcpy.  See [`TerrainManager::elevation_grid_for_dispatch`].
+    /// a ~260 KB memcpy.  See [`TerrainManager::elevation_grid_for_dispatch`](crate::TerrainManager::elevation_grid_for_dispatch).
     pub elevation: Arc<ElevationGrid>,
     /// Mesh grid resolution.
     pub resolution: u16,
@@ -409,8 +409,8 @@ pub struct VectorTaskOutput {
 /// Output from an async MVT decode task.
 ///
 /// Produced by [`DataTaskPool::spawn_decode`] on a background thread and
-/// consumed by [`AsyncDataPipeline::poll_decodes`] to promote raw vector
-/// payloads in the tile cache to fully decoded [`TileData::Vector`] data.
+/// consumed by `AsyncDataPipeline::poll_decodes` to promote raw vector
+/// payloads in the tile cache to fully decoded [`TileData::Vector`](crate::TileData::Vector) data.
 pub struct MvtDecodeOutput {
     /// The tile that was decoded.
     pub tile: TileId,

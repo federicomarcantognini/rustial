@@ -12,7 +12,8 @@ pub struct TilePipeline {
     ///
     /// Uses the same shader and bindings as the opaque pipeline but keeps
     /// depth testing while disabling depth writes so same-plane cross-fades
-    /// do not self-occlude.
+    /// do not self-occlude. Also used for every tile while ground
+    /// translucency is enabled, so content beneath stays visible.
     pub translucent_pipeline: wgpu::RenderPipeline,
     /// Bind group layout for frame-global view-projection uniforms.
     pub uniform_bind_group_layout: wgpu::BindGroupLayout,
@@ -104,7 +105,8 @@ impl TilePipeline {
                 primitive: wgpu::PrimitiveState {
                     topology: wgpu::PrimitiveTopology::TriangleList,
                     front_face: wgpu::FrontFace::Ccw,
-                    cull_mode: Some(wgpu::Face::Back),
+                    // The ground is visible from below during subsurface orbit.
+                    cull_mode: None,
                     ..Default::default()
                 },
                 depth_stencil: Some(wgpu::DepthStencilState {

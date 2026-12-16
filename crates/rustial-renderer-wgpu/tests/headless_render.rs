@@ -769,6 +769,13 @@ fn render_frame(include_tile: bool) -> Option<Vec<u8>> {
 }
 
 fn render_terrain_frame(include_hillshade: bool) -> Option<Vec<u8>> {
+    render_terrain_frame_with(include_hillshade, |_| {})
+}
+
+fn render_terrain_frame_with(
+    include_hillshade: bool,
+    configure: impl Fn(&mut MapState),
+) -> Option<Vec<u8>> {
     let (device, queue, format) = create_device()?;
 
     let color_tex = device.create_texture(&wgpu::TextureDescriptor {
@@ -803,6 +810,7 @@ fn render_terrain_frame(include_hillshade: bool) -> Option<Vec<u8>> {
     state.set_camera_distance(1_700_000.0);
     state.set_camera_pitch(65_f64.to_radians());
     state.set_camera_yaw(20_f64.to_radians());
+    configure(&mut state);
     state.update_camera(1.0 / 60.0);
 
     let mut pixel_data = vec![0u8; 256 * 256 * 4];
@@ -1087,6 +1095,44 @@ fn terrain_visual_regression_differs_from_empty_frame() {
     assert!(
         total_diff > 200,
         "terrain pixel diff too small: {total_diff}"
+    );
+}
+
+#[test]
+fn subsurface_orbit_renders_ground_underside_and_translucency() {
+    fn below(state: &mut MapState) {
+        state.set_max_pitch(std::f64::consts::PI);
+        state.set_camera_pitch(115_f64.to_radians());
+    }
+    let Some(empty_pixels) = render_frame(false) else {
+        eprintln!("Skipping subsurface render test: no suitable adapter/device available");
+        return;
+    };
+    let Some(opaque_below) = render_terrain_frame_with(false, below) else {
+        return;
+    };
+    let Some(translucent_below) = render_terrain_frame_with(false, |state| {
+        below(state);
+        state.set_ground_translucency(Some(
+            rustial_engine::GroundTranslucency::try_new(0.3, 0.3).unwrap(),
+        ));
+    }) else {
+        return;
+    };
+
+    let diff = |a: &[u8], b: &[u8]| -> u64 {
+        a.iter()
+            .zip(b)
+            .map(|(a, b)| (*a as i16 - *b as i16).unsigned_abs() as u64)
+            .sum()
+    };
+    assert!(
+        diff(&empty_pixels, &opaque_below) > 200,
+        "ground underside must render when viewed from below"
+    );
+    assert!(
+        diff(&opaque_below, &translucent_below) > 200,
+        "translucent ground must differ from the opaque ground"
     );
 }
 

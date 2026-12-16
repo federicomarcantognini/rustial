@@ -21,7 +21,7 @@
 //!
 //! # StyleValue API
 //!
-//! [`StyleValue<T>`] is the public style-property alias for `Expression<T>`.
+//! [`StyleValue<T>`](crate::StyleValue) is the public style-property alias for `Expression<T>`.
 
 use crate::geometry::{Geometry, PropertyValue};
 use crate::query::FeatureState;

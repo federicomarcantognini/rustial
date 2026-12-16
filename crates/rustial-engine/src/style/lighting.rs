@@ -106,7 +106,7 @@ pub struct LightConfig {
 /// Pre-computed lighting parameters ready for GPU uniform upload.
 ///
 /// Computed once per frame from the [`LightConfig`] stored on
-/// [`MapState`].  Both WGPU and Bevy renderers consume this struct
+/// [`MapState`](crate::MapState).  Both WGPU and Bevy renderers consume this struct
 /// directly.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ComputedLighting {

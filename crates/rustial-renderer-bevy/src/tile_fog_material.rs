@@ -15,10 +15,18 @@ use bevy::shader::ShaderRef;
 
 const OPAQUE_FADE_THRESHOLD: f32 = 0.999;
 
+/// Transparent-phase sort bias for translucent ground.
+///
+/// Bevy sorts `Transparent3d` items ascending by view-space depth plus
+/// `depth_bias`, so a large negative bias draws the ground before every
+/// other blended item (vector overlays, hillshade, labels) regardless of
+/// camera distance. It only affects ordering; pipeline depth bias stays 0.
+const TRANSLUCENT_GROUND_SORT_BIAS: f32 = -1.0e8;
+
 /// GPU-side fog uniform block.
 ///
 /// Layout matches the WGSL `TileFogUniforms` struct exactly:
-/// seven consecutive `vec4<f32>` values (112 bytes, 16-byte aligned).
+/// nine consecutive `vec4<f32>` values (144 bytes, 16-byte aligned).
 #[derive(Debug, Clone, Copy, ShaderType)]
 pub struct FogUniforms {
     /// Background / clear colour (linear sRGB, RGBA).
@@ -37,6 +45,16 @@ pub struct FogUniforms {
     pub hillshade_accent: Vec4,
     /// `(illumination_direction_rad, illumination_altitude_rad, exaggeration, opacity)`.
     pub hillshade_light: Vec4,
+    /// `(front_opacity, back_opacity, enabled, 0)` from
+    /// [`GroundTranslucency::shader_params`](rustial_engine::GroundTranslucency::shader_params).
+    pub ground_translucency: Vec4,
+}
+
+impl FogUniforms {
+    /// Whether the ground surface is rendered translucently.
+    pub fn ground_translucent(&self) -> bool {
+        self.ground_translucency.z > 0.5
+    }
 }
 
 impl Default for FogUniforms {
@@ -50,6 +68,9 @@ impl Default for FogUniforms {
             hillshade_shadow: Vec4::new(0.0, 0.0, 0.0, 1.0),
             hillshade_accent: Vec4::new(0.42, 0.48, 0.42, 1.0),
             hillshade_light: Vec4::new(335.0f32.to_radians(), 45.0f32.to_radians(), 1.0, 0.0),
+            ground_translucency: Vec4::from_array(
+                rustial_engine::GroundTranslucency::shader_params(None),
+            ),
         }
     }
 }
@@ -195,6 +216,11 @@ impl Material for TileFogMaterial {
     }
 
     fn alpha_mode(&self) -> AlphaMode {
+        // Translucent ground blends over opaque subsurface content and must
+        // not write depth, so it always takes the blended path.
+        if self.fog.ground_translucent() {
+            return AlphaMode::Blend;
+        }
         // Fully faded raster tiles are visually opaque and must write depth.
         // Keeping them in Bevy's transparent phase lets camera-distance sorting
         // reorder basemap tiles over flat vector overlays as yaw/pitch changes.
@@ -204,6 +230,14 @@ impl Material for TileFogMaterial {
             AlphaMode::Opaque
         } else {
             AlphaMode::Blend
+        }
+    }
+
+    fn depth_bias(&self) -> f32 {
+        if self.fog.ground_translucent() {
+            TRANSLUCENT_GROUND_SORT_BIAS
+        } else {
+            0.0
         }
     }
 
@@ -261,5 +295,18 @@ mod tests {
         material.flags.fade_opacity = 0.5;
 
         assert_eq!(material.alpha_mode(), AlphaMode::Blend);
+    }
+
+    #[test]
+    fn translucent_ground_blends_and_sorts_before_overlays() {
+        let mut material = TileFogMaterial::default();
+        material.terrain.options.x = 1.0;
+        let translucency = rustial_engine::GroundTranslucency::try_new(0.4, 0.8).unwrap();
+        material.fog.ground_translucency = Vec4::from_array(
+            rustial_engine::GroundTranslucency::shader_params(Some(translucency)),
+        );
+
+        assert_eq!(material.alpha_mode(), AlphaMode::Blend);
+        assert!(material.depth_bias() < 0.0);
     }
 }

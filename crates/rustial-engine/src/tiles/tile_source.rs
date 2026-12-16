@@ -744,7 +744,7 @@ pub enum TileData {
     Vector(VectorTileData),
     /// Raw (undecoded) vector tile bytes awaiting background decode.
     ///
-    /// This variant is produced by [`HttpVectorTileSource`] when
+    /// This variant is produced by [`HttpVectorTileSource`](crate::HttpVectorTileSource) when
     /// deferred decoding is enabled and is promoted to [`Vector`](Self::Vector)
     /// once the background decode task completes.
     RawVector(RawVectorPayload),

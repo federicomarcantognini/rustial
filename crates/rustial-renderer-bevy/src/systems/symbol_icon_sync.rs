@@ -232,12 +232,10 @@ fn unpremultiply_rgba(pixels: &[u8]) -> Vec<u8> {
     let mut output = pixels.to_vec();
     for pixel in output.chunks_exact_mut(4) {
         let alpha = u16::from(pixel[3]);
-        if alpha == 0 {
-            pixel[..3].fill(0);
-        } else {
-            for channel in &mut pixel[..3] {
-                *channel = ((u16::from(*channel) * 255 + alpha / 2) / alpha).min(255) as u8;
-            }
+        for channel in &mut pixel[..3] {
+            *channel = (u16::from(*channel) * 255 + alpha / 2)
+                .checked_div(alpha)
+                .map_or(0, |value| value.min(255) as u8);
         }
     }
     output
