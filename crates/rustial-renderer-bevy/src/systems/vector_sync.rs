@@ -138,6 +138,7 @@ impl VectorBatchFp {
 /// Tracks live vector entities by layer batch key.
 #[derive(Resource, Default)]
 pub struct VectorSyncState {
+    circle_material: Option<Handle<VectorCircleMaterial>>,
     entities: HashMap<VectorBatchKey, Entity>,
     fingerprints: HashMap<VectorBatchKey, VectorBatchFp>,
     /// Quantised camera origin from the previous sync.
@@ -446,9 +447,15 @@ pub fn sync_vectors(
                 mesh.insert_indices(Indices::U32(build.indices));
 
                 let mesh_handle = meshes.add(mesh);
-                let material_handle = circle_materials.add(VectorCircleMaterial {
-                    uniforms: CircleUniforms::default(),
-                });
+                // Colour and radius are baked into the batch, not the material.
+                let material_handle = sync_state
+                    .circle_material
+                    .get_or_insert_with(|| {
+                        circle_materials.add(VectorCircleMaterial {
+                            uniforms: CircleUniforms::default(),
+                        })
+                    })
+                    .clone();
 
                 let entity = commands
                     .spawn((

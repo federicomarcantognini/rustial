@@ -4,7 +4,7 @@ use super::cache::{UploadedTextureKey, UploadedTileTextures};
 use super::texture_region_uniform;
 use crate::components::TileEntity;
 use crate::systems::tile_sync::FlatTileRenderKey;
-use crate::tile_fog_material::TileFogMaterial;
+use crate::tile_fog_material::{GroundInstance, TileFogMaterial};
 use bevy::prelude::*;
 use rustial_engine::TileId;
 use std::collections::HashMap;
@@ -125,6 +125,7 @@ pub(crate) fn assign_cached_tile_fallback(
     tile_id: TileId,
     render_key: FlatTileRenderKey,
     tile: &mut TileEntity,
+    instance: &mut Mut<'_, GroundInstance>,
     material_handle: &MeshMaterial3d<TileFogMaterial>,
     visibility: &mut Visibility,
     materials: &mut Assets<TileFogMaterial>,
@@ -143,6 +144,7 @@ pub(crate) fn assign_cached_tile_fallback(
 
     assign_tile_material(
         &mut material,
+        instance,
         fallback_handle,
         fade_by_render_key.get(&render_key).copied().unwrap_or(1.0),
         fallback_region,
@@ -154,15 +156,22 @@ pub(crate) fn assign_cached_tile_fallback(
 }
 
 pub(crate) fn assign_tile_material(
-    material: &mut TileFogMaterial,
+    material: &mut bevy::asset::AssetMut<'_, TileFogMaterial>,
+    instance: &mut Mut<'_, GroundInstance>,
     image_handle: Handle<Image>,
     fade_opacity: f32,
     texture_region: Vec4,
     opaque: bool,
 ) {
-    material.tile_texture = Some(image_handle);
-    material.flags.has_texture = 1.0;
-    material.flags.fade_opacity = fade_opacity;
-    material.flags.texture_region = texture_region;
-    material.imagery_has_alpha = !opaque;
+    if material.tile_texture.as_ref() != Some(&image_handle) {
+        material.tile_texture = Some(image_handle);
+    }
+    let next = GroundInstance {
+        has_texture: 1.0,
+        fade_opacity,
+        texture_region,
+        opaque: if opaque { 1.0 } else { 0.0 },
+        ..**instance
+    };
+    instance.set_if_neq(next);
 }

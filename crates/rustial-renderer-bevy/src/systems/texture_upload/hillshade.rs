@@ -92,7 +92,9 @@ pub fn upload_hillshade_textures(
         };
 
         if let Some(mut material) = materials.get_mut(&material_handle.0) {
-            material.hillshade_texture = image_handle;
+            if material.hillshade_texture != image_handle {
+                material.hillshade_texture = image_handle;
+            }
             *visibility = Visibility::Inherited;
         }
     }

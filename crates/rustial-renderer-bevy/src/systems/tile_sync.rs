@@ -20,8 +20,8 @@
 //! 3. **Revive or Spawn** -- tiles present in the desired set but not
 //!    yet active are first matched against a pooled entity: its
 //!    `TileEntity`, [`Mesh3d`], and [`Transform`] are mutated in
-//!    place and the existing `Handle<TileFogMaterial>` is reused
-//!    (only its uniform fields are reset).  When the pool is empty,
+//!    place and the existing `Handle<TileFogMaterial>` is reused.
+//!    The sampling region and fade reset on retirement. When the pool is empty,
 //!    a fresh entity + material handle is allocated.
 //!
 //! Reusing the material handle is the dominant win: every fresh
@@ -90,7 +90,7 @@
 //! baked into the `TileFogMaterial` shader (`has_texture=0` branch).
 //! The [`upload_textures`](super::texture_upload) system (running in
 //! `PostUpdate`) assigns the actual tile imagery -- exact, parent
-//! fallback, or child fallback -- as `base_color_texture`. Spawning
+//! fallback, or child fallback -- as `tile_texture`. Spawning
 //! visible (rather than `Hidden` until first upload) avoids the
 //! camera clear-colour flashing through the tile during the 1-5 frame
 //! window that `MAX_FALLBACK_UPLOADS_PER_FRAME` budget-throttling
@@ -106,10 +106,9 @@ use crate::components::DeferredAssetDrop;
 use crate::components::TileEntity;
 use crate::painter::terrain_has_renderable_meshes;
 use crate::plugin::MapStateResource;
-use crate::systems::distance_fog::apply_current_fog_to_tile_material;
 use crate::systems::frame_change_detection::FrameChangeDetection;
 use crate::systems::terrain_sync::TerrainHeightPlaceholderTexture;
-use crate::tile_fog_material::TileFogMaterial;
+use crate::tile_fog_material::{GroundInstance, TileBindings, TileFogMaterial};
 use bevy::camera::visibility::NoFrustumCulling;
 use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
@@ -322,6 +321,7 @@ pub fn sync_tiles(
         &mut Visibility,
         &MeshMaterial3d<TileFogMaterial>,
         &mut Mesh3d,
+        &mut GroundInstance,
     )>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<TileFogMaterial>>,
@@ -345,7 +345,7 @@ pub fn sync_tiles(
         // Terrain mode is a hard reset of the flat-tile lifecycle:
         // despawn every flat tile (active and pooled) so we don't
         // carry hidden entities into a session that won't use them.
-        for (entity, _, _, mut visibility, mat_handle, mesh_handle) in existing.iter_mut() {
+        for (entity, _, _, mut visibility, mat_handle, mesh_handle, _) in existing.iter_mut() {
             if scratch.despawn_queue.len() >= TILE_SYNC_MAX_OPS_PER_FRAME {
                 break;
             }
@@ -387,7 +387,9 @@ pub fn sync_tiles(
     //   (hide + reset material in place).
     // * Pooled (retired) -> skip; they wait silently for revive.
     // ------------------------------------------------------------------
-    for (entity, mut tile, mut transform, mut visibility, mat_handle, _) in existing.iter_mut() {
+    for (entity, mut tile, mut transform, mut visibility, mat_handle, _, mut instance) in
+        existing.iter_mut()
+    {
         if pool.contains(entity) {
             continue;
         }
@@ -396,11 +398,11 @@ pub fn sync_tiles(
             *visibility = Visibility::Hidden;
             tile.has_exact_texture = false;
             if let Some(mut material) = materials.get_mut(&mat_handle.0) {
-                material.tile_texture = None;
-                material.flags.has_texture = 0.0;
-                material.flags.fade_opacity = 1.0;
-                material.flags.texture_region = Vec4::new(0.0, 0.0, 1.0, 1.0);
+                if material.tile_texture.is_some() {
+                    material.tile_texture = None;
+                }
             }
+            instance.set_if_neq(default());
             if pool.len() + scratch.retire_queue.len() < MAX_RETAINED_TILE_ENTITIES {
                 scratch.retire_queue.push(entity);
                 log::trace!("tile_sync: retire queued for tile {:?}", tile.tile_id);
@@ -468,7 +470,7 @@ pub fn sync_tiles(
         // fresh spawn if the pool is empty.
         let mut revived = false;
         while let Some(entity) = pool.pop() {
-            let Ok((_, mut tile, mut transform, mut visibility, mat_handle, mut mesh3d)) =
+            let Ok((_, mut tile, mut transform, mut visibility, _, mut mesh3d, _)) =
                 existing.get_mut(entity)
             else {
                 continue;
@@ -483,13 +485,6 @@ pub fn sync_tiles(
             transform.translation = tile_translation(render_key.tile_id, projection, camera_origin);
             *visibility = Visibility::Inherited;
             mesh3d.0 = mesh_handle.clone();
-            if let Some(mut material) = materials.get_mut(&mat_handle.0) {
-                material.tile_texture = None;
-                material.flags.has_texture = 0.0;
-                material.flags.fade_opacity = 1.0;
-                material.flags.texture_region = Vec4::new(0.0, 0.0, 1.0, 1.0);
-                apply_current_fog_to_tile_material(&mut material, &state.0);
-            }
             revived = true;
             TILE_POOL_REVIVALS.fetch_add(1, Ordering::Relaxed);
             log::trace!("tile_sync: revived tile {:?}", render_key);
@@ -499,12 +494,10 @@ pub fn sync_tiles(
             continue;
         }
 
-        let mut material = TileFogMaterial {
+        let material_handle = materials.add(TileFogMaterial::Blend(TileBindings {
+            tile_texture: None,
             height_texture: height_placeholder.0.clone(),
-            ..TileFogMaterial::default()
-        };
-        apply_current_fog_to_tile_material(&mut material, &state.0);
-        let material_handle = materials.add(material);
+        }));
 
         commands.spawn((
             Mesh3d(mesh_handle),
@@ -515,7 +508,7 @@ pub fn sync_tiles(
                 camera_origin,
             )),
             // Keep progressive coverage visible while imagery is queued. The
-            // material is initialized from the current atmosphere above, so
+            // shader samples the shared atmosphere even on the first frame, so
             // every textureless tile uses the same background colour.
             Visibility::Inherited,
             NoFrustumCulling,
@@ -544,12 +537,13 @@ fn flat_tile_sync_complete(
         &mut Visibility,
         &MeshMaterial3d<TileFogMaterial>,
         &mut Mesh3d,
+        &mut GroundInstance,
     )>,
     pool: &TileEntityPool,
 ) -> bool {
     let mut active_desired = HashSet::with_capacity(desired_set.len());
 
-    for (entity, tile, _, visibility, _, _) in existing.iter() {
+    for (entity, tile, _, visibility, _, _, _) in existing.iter() {
         if pool.contains(entity) || *visibility == Visibility::Hidden {
             continue;
         }

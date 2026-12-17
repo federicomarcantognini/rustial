@@ -164,6 +164,125 @@ fn plugin_forces_continuous_update_mode_for_unfocused_windows() {
 }
 
 #[test]
+fn settled_tiles_emit_no_modifications_when_idle_or_rotating() {
+    use crate::tile_fog_material::FogUniforms;
+    type TileEvent = AssetEvent<TileFogMaterial>;
+    let mut app = test_app();
+    app.add_plugins(AssetPlugin::default())
+        .init_asset::<TileFogMaterial>();
+    app.update();
+    app.configure_sets(PreUpdate, crate::RustialSet::Engine.run_if(|| false));
+    app.update();
+    let world = app.world();
+    let materials = world.resource::<Assets<TileFogMaterial>>();
+    assert!(!materials.is_empty());
+    let atlas = world.resource::<crate::drape::DrapeAtlas>();
+    assert_ne!(atlas.texture, Handle::default());
+    assert_eq!(
+        world.resource::<FogUniforms>().drape_bounds,
+        atlas.world_bounds
+    );
+    let mut events = world.resource::<Messages<TileEvent>>().get_cursor_current();
+    let initial_eye = world.resource::<FogUniforms>().eye_pos;
+    for pitch in [None, None, Some(0.4), Some(0.5)] {
+        if let Some(angle) = pitch {
+            let mut state = app.world_mut().resource_mut::<MapStateResource>();
+            state.0.set_camera_pitch(angle);
+            state.0.update_camera(1.0 / 60.0);
+        }
+        app.update();
+        let changes = events
+            .read(app.world().resource::<Messages<TileEvent>>())
+            .count();
+        assert_eq!(
+            changes, 0,
+            "unexpected tile asset events at pitch {pitch:?}"
+        );
+    }
+    assert_ne!(app.world().resource::<FogUniforms>().eye_pos, initial_eye);
+    app.world_mut()
+        .resource_mut::<MapStateResource>()
+        .0
+        .set_ground_translucency(Some(
+            rustial_engine::GroundTranslucency::try_new(0.3, 0.5).unwrap(),
+        ));
+    app.update();
+    assert!(events
+        .read(app.world().resource::<Messages<TileEvent>>())
+        .any(|event| matches!(event, AssetEvent::Modified { .. })));
+}
+
+#[test]
+fn camera_pan_keeps_terrain_instances_and_materials_clean() {
+    use crate::tile_fog_material::{FogUniforms, GroundInstance, GroundInstances};
+    use bevy::mesh::MeshTag;
+    use bevy::render::storage::ShaderBuffer;
+    use rustial_engine::{TerrainConfig, TerrainManager};
+    let mut app = test_app();
+    app.add_plugins(AssetPlugin::default())
+        .init_asset::<TileFogMaterial>()
+        .init_asset::<ShaderBuffer>();
+    crate::systems::distance_fog::register(&mut app);
+    app.configure_sets(PreUpdate, crate::RustialSet::Engine.run_if(|| false));
+    app.update();
+    let tiles = TileId::new(17, 123456, 45678).children();
+    {
+        let mut state = app.world_mut().resource_mut::<MapStateResource>();
+        state.0.set_terrain(TerrainManager::new(
+            TerrainConfig {
+                enabled: true,
+                source: Box::new(PendingElevationSource),
+                ..default()
+            },
+            16,
+        ));
+        state.0.set_terrain_meshes(
+            tiles
+                .iter()
+                .map(|&tile| flat_test_terrain_mesh(tile, 4))
+                .collect(),
+        );
+    }
+    app.update();
+    app.update();
+    let world = app.world_mut();
+    let mut query = world.query::<(&TerrainEntity, &GroundInstance, &MeshTag)>();
+    let buffer = world
+        .resource::<Assets<ShaderBuffer>>()
+        .get(&world.resource::<GroundInstances>().0)
+        .unwrap();
+    let rows = buffer.cast_slice::<GroundInstance>().unwrap();
+    let mut slots = std::collections::HashSet::new();
+    for (terrain, instance, tag) in query.iter(world) {
+        assert!(terrain.gpu_displaced);
+        assert!(slots.insert(tag.value));
+        assert_eq!(rows[tag.value as usize], *instance);
+    }
+    assert_eq!(slots.len(), tiles.len());
+    let mut materials = world
+        .resource::<Messages<AssetEvent<TileFogMaterial>>>()
+        .get_cursor_current();
+    let mut buffers = world
+        .resource::<Messages<AssetEvent<ShaderBuffer>>>()
+        .get_cursor_current();
+    let initial = world.resource::<FogUniforms>().origin;
+    for lon in [159.082, 159.083, 159.083] {
+        {
+            let mut state = app.world_mut().resource_mut::<MapStateResource>();
+            state
+                .0
+                .set_camera_target(GeoCoord::from_lat_lon(47.25, lon));
+            state.0.update_camera(1.0 / 60.0);
+        }
+        app.update();
+        let world = app.world();
+        assert_eq!(materials.read(world.resource()).count(), 0);
+        assert_eq!(buffers.read(world.resource()).count(), 0);
+    }
+    assert_ne!(app.world().resource::<FogUniforms>().origin, initial);
+}
+
+#[test]
 fn plugin_sync_tiles_spawns_tile_entities() {
     let mut app = test_app();
     app.update();
@@ -321,6 +440,36 @@ fn plugin_spawns_loaded_terrain_while_some_dem_is_pending() {
 
     assert_eq!(tile_count, 0, "terrain mode should not spawn flat tiles");
     assert_eq!(terrain_tiles, vec![loaded_tile]);
+}
+
+#[test]
+fn circle_batches_share_one_material_across_layers() {
+    use crate::materials::VectorCircleMaterial;
+    let mut app = test_app();
+    for name in ["nodes", "stops"] {
+        let features = (0..100)
+            .map(|i| Feature {
+                geometry: Geometry::Point(Point {
+                    coord: GeoCoord::from_lat_lon(0.0, i as f64 * 0.001),
+                }),
+                properties: Default::default(),
+            })
+            .collect();
+        app.world_mut()
+            .resource_mut::<MapStateResource>()
+            .0
+            .push_layer(Box::new(VectorLayer::new(
+                name,
+                FeatureCollection { features },
+                VectorStyle::circle([1.0; 4], 3.0, [0.0; 4], 0.0),
+            )));
+    }
+    app.update();
+    let world = app.world_mut();
+    let mut query = world.query::<&MeshMaterial3d<VectorCircleMaterial>>();
+    let handles: Vec<_> = query.iter(world).map(|m| m.0.id()).collect();
+    assert_eq!(handles.len(), 2);
+    assert_eq!(handles[0], handles[1]);
 }
 
 #[test]
@@ -1417,8 +1566,12 @@ fn plugin_sync_terrain_repositions_entities_when_scene_origin_changes() {
         .scene_world_origin();
     let expected = spawn_origin - current_origin;
     let world = app.world_mut();
-    let mut query = world.query::<(&TerrainEntity, &Transform, &MeshMaterial3d<TileFogMaterial>)>();
-    let (terrain, transform, material_handle) = query
+    let mut query = world.query::<(
+        &TerrainEntity,
+        &Transform,
+        &crate::tile_fog_material::GroundInstance,
+    )>();
+    let (terrain, transform, instance) = query
         .iter(world)
         .find(|(terrain, _, _)| terrain.tile_id == tile_id)
         .expect("expected terrain entity");
@@ -1428,13 +1581,13 @@ fn plugin_sync_terrain_repositions_entities_when_scene_origin_changes() {
     if terrain.gpu_displaced {
         assert!(transform.translation.length() < 1e-6);
 
-        let materials = world.resource::<Assets<TileFogMaterial>>();
-        let material = materials
-            .get(&material_handle.0)
-            .expect("terrain material should exist");
-        assert!((material.terrain.scene_origin.x - current_origin.x as f32).abs() < 1e-3);
-        assert!((material.terrain.scene_origin.y - current_origin.y as f32).abs() < 1e-3);
-        assert!((material.terrain.scene_origin.z - current_origin.z as f32).abs() < 1e-3);
+        let frame = world.resource::<crate::tile_fog_material::FogUniforms>();
+        let origin = frame.origin.truncate().as_dvec3() + frame.origin_low.truncate().as_dvec3();
+        assert!((origin - current_origin).length() < 1e-6);
+        let nw = terrain.projection.project_tile_corner(&tile_id, 0.0, 0.0);
+        let bounds = instance.terrain.bounds.as_dvec4() + instance.terrain.bounds_low.as_dvec4();
+        assert!((bounds.x - nw[0]).abs() < 1e-6);
+        assert!((bounds.y - nw[1]).abs() < 1e-6);
     } else {
         assert!((transform.translation.x - expected.x as f32).abs() < 1e-3);
         assert!((transform.translation.y - expected.y as f32).abs() < 1e-3);

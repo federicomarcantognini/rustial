@@ -1,7 +1,7 @@
 //! Dedicated hillshade overlay entity sync.
 
 use crate::components::{DeferredAssetDrop, HillshadeEntity, TerrainEntity};
-use crate::hillshade_material::HillshadeMaterial;
+use crate::hillshade_material::{HillshadeBindings, HillshadeMaterial};
 use crate::painter::{
     non_overlapping_terrain_tiles, terrain_mesh_is_renderable, tiles_overlap, PainterPass,
     PainterPlanResource,
@@ -9,10 +9,11 @@ use crate::painter::{
 use crate::plugin::MapStateResource;
 use crate::systems::terrain_sync::{
     get_or_create_height_texture_handle, get_or_create_shared_grid_mesh_handle,
-    scene_origin_uniform, skirt_mask_for_tile, supports_gpu_terrain_path,
-    terrain_uniforms_for_mesh, HillshadePlaceholderTexture, SharedTerrainGridMeshes,
-    TerrainHeightPlaceholderTexture, UploadedTerrainHeightTextures,
+    skirt_mask_for_tile, supports_gpu_terrain_path, terrain_params_for_mesh,
+    HillshadePlaceholderTexture, SharedTerrainGridMeshes, TerrainHeightPlaceholderTexture,
+    UploadedTerrainHeightTextures,
 };
+use crate::tile_fog_material::GroundInstance;
 use bevy::camera::visibility::NoFrustumCulling;
 use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
@@ -49,6 +50,7 @@ pub fn sync_hillshade(
             &mut Visibility,
             &Mesh3d,
             &MeshMaterial3d<HillshadeMaterial>,
+            &mut GroundInstance,
         ),
         Without<TerrainEntity>,
     >,
@@ -68,7 +70,7 @@ pub fn sync_hillshade(
     let hillshade_enabled = plan.contains(PainterPass::HillshadeOverlay);
 
     if !hillshade_enabled {
-        for (entity, _, _, mut visibility, mesh_handle, mat_handle) in existing.iter_mut() {
+        for (entity, _, _, mut visibility, mesh_handle, mat_handle, _) in existing.iter_mut() {
             *visibility = Visibility::Hidden;
             deferred.keep_mesh(mesh_handle.0.clone());
             deferred.keep_hillshade_material(mat_handle.0.clone());
@@ -78,7 +80,7 @@ pub fn sync_hillshade(
     }
 
     if terrain_meshes.is_empty() {
-        for (entity, _, _, mut visibility, mesh_handle, mat_handle) in existing.iter_mut() {
+        for (entity, _, _, mut visibility, mesh_handle, mat_handle, _) in existing.iter_mut() {
             *visibility = Visibility::Hidden;
             deferred.keep_mesh(mesh_handle.0.clone());
             deferred.keep_hillshade_material(mat_handle.0.clone());
@@ -88,7 +90,7 @@ pub fn sync_hillshade(
     }
 
     let Some(height_placeholder) = height_placeholder else {
-        for (entity, _, _, mut visibility, mesh_handle, mat_handle) in existing.iter_mut() {
+        for (entity, _, _, mut visibility, mesh_handle, mat_handle, _) in existing.iter_mut() {
             *visibility = Visibility::Hidden;
             deferred.keep_mesh(mesh_handle.0.clone());
             deferred.keep_hillshade_material(mat_handle.0.clone());
@@ -127,7 +129,9 @@ pub fn sync_hillshade(
                 .any(|&desired_tile| tiles_overlap(desired_tile, tile_id))
     };
 
-    for (entity, mut hillshade, _, mut visibility, mesh_handle, mat_handle) in existing.iter_mut() {
+    for (entity, mut hillshade, _, mut visibility, mesh_handle, mat_handle, mut instance) in
+        existing.iter_mut()
+    {
         let pending_refresh = keep_pending_refresh(hillshade.tile_id);
         let dominated = !desired.contains(&hillshade.tile_id) && !pending_refresh;
         let descriptor_changed = engine_meshes
@@ -158,15 +162,17 @@ pub fn sync_hillshade(
                     materials.get_mut(&mat_handle.0),
                 ) {
                     (Some(terrain_mesh), Some(mut material)) => {
-                        material.height_texture = get_or_create_height_texture_handle(
+                        let height = get_or_create_height_texture_handle(
                             &mut images,
                             &mut height_cache,
                             terrain_mesh,
                             &height_placeholder.0,
                         );
-                        material.terrain = terrain_uniforms_for_mesh(
+                        if material.height_texture != height {
+                            material.height_texture = height;
+                        }
+                        instance.terrain = terrain_params_for_mesh(
                             terrain_mesh,
-                            camera_origin,
                             projection,
                             skirt_mask_for_tile(terrain_mesh.tile, &desired),
                         );
@@ -189,7 +195,7 @@ pub fn sync_hillshade(
     }
 
     let mut existing_ids = HashSet::with_capacity(desired.len());
-    for (_, hillshade, mut transform, _, _, material_handle) in existing.iter_mut() {
+    for (_, hillshade, mut transform, _, _, _, mut instance) in existing.iter_mut() {
         if !desired.contains(&hillshade.tile_id) && !keep_pending_refresh(hillshade.tile_id) {
             continue;
         }
@@ -203,13 +209,9 @@ pub fn sync_hillshade(
         if hillshade.gpu_displaced {
             // Mirror terrain_sync: refresh the whole-edge skirt mask each
             // frame without a respawn.
-            let mask = skirt_mask_for_tile(hillshade.tile_id, &desired);
-            if let Some(mut material) = materials.get_mut(&material_handle.0) {
-                material.terrain.options.y = (mask & 0xF) as f32;
-            }
-            transform.translation = Vec3::ZERO;
-            if let Some(mut material) = materials.get_mut(&material_handle.0) {
-                material.terrain.scene_origin = scene_origin_uniform(camera_origin, projection);
+            let mask = (skirt_mask_for_tile(hillshade.tile_id, &desired) & 0xF) as f32;
+            if instance.terrain.options.y != mask {
+                instance.terrain.options.y = mask;
             }
         } else {
             let offset = hillshade.spawn_origin - camera_origin;
@@ -227,7 +229,7 @@ pub fn sync_hillshade(
         }
 
         let gpu_displaced = supports_gpu_terrain_path(terrain_mesh, projection);
-        let (mesh_handle, material, transform) = if gpu_displaced {
+        let (mesh_handle, height_texture) = if gpu_displaced {
             let mesh_handle = get_or_create_shared_grid_mesh_handle(
                 &mut meshes,
                 &mut shared_grids,
@@ -239,18 +241,7 @@ pub fn sync_hillshade(
                 terrain_mesh,
                 &height_placeholder.0,
             );
-            let material = HillshadeMaterial {
-                hillshade_texture: placeholder.0.clone(),
-                terrain: terrain_uniforms_for_mesh(
-                    terrain_mesh,
-                    camera_origin,
-                    projection,
-                    skirt_mask_for_tile(terrain_mesh.tile, &desired),
-                ),
-                height_texture: height_handle,
-                ..HillshadeMaterial::default()
-            };
-            (mesh_handle, material, Transform::IDENTITY)
+            (mesh_handle, height_handle)
         } else {
             let materialized = materialize_terrain_mesh(
                 terrain_mesh,
@@ -280,28 +271,30 @@ pub fn sync_hillshade(
             mesh.insert_indices(Indices::U32(materialized.indices.clone()));
 
             let mesh_handle = meshes.add(mesh);
-            let mut terrain = terrain_uniforms_for_mesh(
-                terrain_mesh,
-                camera_origin,
-                projection,
-                skirt_mask_for_tile(terrain_mesh.tile, &desired),
-            );
-            terrain.options.x = 0.0;
-            let material = HillshadeMaterial {
-                hillshade_texture: placeholder.0.clone(),
-                height_texture: height_placeholder.0.clone(),
-                terrain,
-                ..HillshadeMaterial::default()
-            };
-            (mesh_handle, material, Transform::IDENTITY)
+            (mesh_handle, height_placeholder.0.clone())
         };
 
-        let material_handle = materials.add(material);
+        let mut terrain = terrain_params_for_mesh(
+            terrain_mesh,
+            projection,
+            skirt_mask_for_tile(terrain_mesh.tile, &desired),
+        );
+        if !gpu_displaced {
+            terrain.options.x = 0.0;
+        }
+        let material_handle = materials.add(HillshadeMaterial::Blend(HillshadeBindings {
+            hillshade_texture: placeholder.0.clone(),
+            height_texture,
+        }));
 
         commands.spawn((
             Mesh3d(mesh_handle),
             MeshMaterial3d(material_handle),
-            transform,
+            GroundInstance {
+                terrain,
+                ..default()
+            },
+            Transform::IDENTITY,
             Visibility::Hidden,
             NoFrustumCulling,
             HillshadeEntity {

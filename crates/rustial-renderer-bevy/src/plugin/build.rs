@@ -20,7 +20,6 @@ use crate::systems::camera_sync::sync_camera;
 use crate::systems::column_sync::{sync_columns, CachedColumnAssets, ColumnSyncState};
 use crate::systems::debug_hud;
 use crate::systems::distance_fog::sync_horizon_fade;
-use crate::systems::distance_fog::FogDirtyState;
 use crate::systems::frame_change_detection::{update_frame_change_detection, FrameChangeDetection};
 use crate::systems::geo_entity_sync::{sync_geo_entities, sync_geo_frames};
 use crate::systems::grid_extrusion_sync::{sync_grid_extrusions, GridExtrusionSyncState};
@@ -92,6 +91,7 @@ pub(crate) fn register(app: &mut App) {
         // `MaterialPlugin::build`, and an `embedded://` load issued before the
         // asset is inserted fails with "Path not found" and is never retried.
         crate::embed_shaders::register(app);
+        crate::systems::distance_fog::register(app);
         app.add_plugins(MaterialPlugin::<TileFogMaterial>::default());
         app.add_plugins(MaterialPlugin::<HillshadeMaterial>::default());
         app.add_plugins(MaterialPlugin::<GridScalarMaterial>::default());
@@ -237,7 +237,7 @@ pub(crate) fn register(app: &mut App) {
         .init_resource::<MarkerSyncState>()
         .init_resource::<AgentSyncState>()
         .init_resource::<HaloSyncState>()
-        .init_resource::<FogDirtyState>()
+        .init_resource::<crate::tile_fog_material::FogUniforms>()
         .init_resource::<VectorSyncState>()
         .init_resource::<SymbolSyncState>()
         .init_resource::<SymbolGlyphProvider>()
@@ -288,10 +288,6 @@ pub(crate) fn register(app: &mut App) {
                 terrain_sync::init_placeholder_texture,
                 crate::drape::init_drape_atlas,
             ),
-        )
-        .add_systems(
-            PostStartup,
-            crate::drape::sync_drape_materials.after(crate::drape::init_drape_atlas),
         )
         .add_systems(PreUpdate, map_input::sync_viewport.in_set(RustialSet::Host))
         .add_systems(
@@ -389,11 +385,7 @@ pub(crate) fn register(app: &mut App) {
         )
         .add_systems(
             Update,
-            (
-                crate::drape::sync_drape_atlas,
-                crate::drape::sync_drape_materials.after(crate::drape::sync_drape_atlas),
-            )
-                .in_set(PainterSet::DrapeLayers),
+            crate::drape::sync_drape_atlas.in_set(PainterSet::DrapeLayers),
         )
         .add_systems(Update, sync_tiles.in_set(PainterSet::OpaqueScene))
         .add_systems(Update, indoor::build_floor_pickers)
@@ -435,7 +427,9 @@ pub(crate) fn register(app: &mut App) {
         )
         .add_systems(
             PostUpdate,
-            sync_horizon_fade.in_set(PainterSet::SkyAtmosphere),
+            sync_horizon_fade
+                .in_set(PainterSet::SkyAtmosphere)
+                .before(bevy::asset::AssetEventSystems),
         )
         .add_systems(
             PostUpdate,
@@ -448,6 +442,13 @@ pub(crate) fn register(app: &mut App) {
                 .after(light_sync::sync_lights),
         )
         .add_systems(PostUpdate, upload_textures.in_set(PainterSet::OpaqueScene))
+        .add_systems(
+            PostUpdate,
+            crate::systems::distance_fog::sync_tile_phases
+                .in_set(PainterSet::OpaqueScene)
+                .after(upload_textures)
+                .before(bevy::asset::AssetEventSystems),
+        )
         .add_systems(
             PostUpdate,
             crate::systems::terrain_sync::sync_terrain_visibility

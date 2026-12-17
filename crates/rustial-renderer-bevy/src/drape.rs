@@ -154,25 +154,6 @@ pub fn init_drape_atlas(
 /// of visible terrain meshes.
 ///
 /// Runs in [`PainterSet::DrapeLayers`].
-/// Push the current drape atlas into every [`TileFogMaterial`].
-///
-/// Terrain / tile materials sample this atlas in `tile_fog.wesl` and
-/// alpha-composite draped vectors over raster imagery.
-pub fn sync_drape_materials(
-    atlas: Res<DrapeAtlas>,
-    mut materials: ResMut<Assets<crate::tile_fog_material::TileFogMaterial>>,
-) {
-    if atlas.texture == Handle::default() {
-        return;
-    }
-    let active = if atlas.active { 1.0 } else { 0.0 };
-    for (_, material) in materials.iter_mut() {
-        material.drape_texture = atlas.texture.clone();
-        material.drape.world_bounds = atlas.world_bounds;
-        material.drape.options = Vec4::new(active, 0.0, 0.0, 0.0);
-    }
-}
-
 pub fn sync_drape_atlas(
     state: Res<MapStateResource>,
     mut atlas: ResMut<DrapeAtlas>,

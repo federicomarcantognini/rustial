@@ -6,7 +6,7 @@ use crate::components::{HillshadeEntity, TerrainEntity, TileEntity};
 use crate::hillshade_material::HillshadeMaterial;
 use crate::plugin::MapStateResource;
 use crate::systems::tile_sync::TileEntityPool;
-use crate::tile_fog_material::TileFogMaterial;
+use crate::tile_fog_material::{GroundInstance, TileFogMaterial};
 use bevy::prelude::*;
 use glam::DVec3;
 use rustial_engine::{MapState, TileData, TileTextureRegion, VisibleTile};
@@ -23,9 +23,25 @@ fn test_app() -> App {
     app.init_resource::<TileEntityPool>();
     app.insert_resource(MapStateResource::new(MapState::new()));
     app.add_systems(PreUpdate, crate::painter::update_painter_plan);
-    app.add_systems(Update, upload_textures);
+    app.add_systems(
+        Update,
+        (
+            upload_textures,
+            crate::systems::distance_fog::sync_tile_phases,
+        )
+            .chain(),
+    );
     app.add_systems(Update, upload_hillshade_textures);
     app
+}
+
+fn instance_for(world: &World, handle: &Handle<TileFogMaterial>) -> GroundInstance {
+    world
+        .try_query::<(&MeshMaterial3d<TileFogMaterial>, &GroundInstance)>()
+        .unwrap()
+        .iter(world)
+        .find_map(|(material, instance)| (material.0 == *handle).then_some(*instance))
+        .expect("ground mesh for material")
 }
 
 fn spawn_base_terrain_visibility(app: &mut App, tile_id: TileId, visibility: Visibility) -> Entity {
@@ -72,18 +88,56 @@ fn spawn_flat_tile_entity(
 }
 
 #[test]
+fn changing_fade_only_reprepares_the_material_when_depth_writes_change() {
+    let mut app = test_app();
+    app.add_plugins(AssetPlugin::default())
+        .init_asset::<TileFogMaterial>();
+    let id = TileId::new(5, 12, 18);
+    let handle = spawn_flat_tile_entity(&mut app, id, id);
+    let image = rustial_engine::DecodedImage::new(1, 1, vec![255; 4].into());
+    let mut events = app
+        .world()
+        .resource::<Messages<AssetEvent<TileFogMaterial>>>()
+        .get_cursor_current();
+    for fade in [0.2, 0.5, 0.8, 1.0] {
+        app.world_mut()
+            .resource_mut::<MapStateResource>()
+            .0
+            .set_visible_tiles(vec![VisibleTile {
+                target: id,
+                actual: id,
+                data: Some(TileData::Raster(image.clone())),
+                fade_opacity: fade,
+            }]);
+        app.update();
+        assert_eq!(instance_for(app.world(), &handle).fade_opacity, fade);
+        let modified = events
+            .read(app.world().resource())
+            .filter(|event| matches!(event, AssetEvent::Modified { .. }))
+            .count();
+        if fade > 0.2 {
+            assert_eq!(modified, usize::from(fade == 1.0));
+        }
+    }
+}
+
+#[test]
 fn replaces_loaded_texture_when_pixels_change_at_the_same_xyz() {
     let mut app = test_app();
     let tile_id = TileId::new(3, 4, 2);
     let flat = spawn_flat_tile_entity(&mut app, tile_id, tile_id);
     let terrain = {
-        let mut material = TileFogMaterial::default();
-        material.terrain.options.x = 1.0;
         app.world_mut()
             .resource_mut::<Assets<TileFogMaterial>>()
-            .add(material)
+            .add(TileFogMaterial::default())
     };
     let entity = spawn_base_terrain_visibility(&mut app, tile_id, Visibility::Hidden);
+    app.world_mut()
+        .get_mut::<GroundInstance>(entity)
+        .unwrap()
+        .terrain
+        .options
+        .x = 1.0;
     app.world_mut()
         .entity_mut(entity)
         .insert(MeshMaterial3d(terrain.clone()));
@@ -269,6 +323,7 @@ fn terrain_uses_loaded_ancestor_texture_when_exact_tile_is_missing() {
 
     let world = app.world_mut();
     let materials = world.resource::<Assets<TileFogMaterial>>();
+    let instance = instance_for(world, &material);
     let material = materials
         .get(&material)
         .expect("terrain material should exist");
@@ -278,12 +333,12 @@ fn terrain_uses_loaded_ancestor_texture_when_exact_tile_is_missing() {
         "terrain should receive ancestor imagery"
     );
     assert!(
-        material.flags.has_texture > 0.5,
+        instance.has_texture > 0.5,
         "terrain should be marked textured"
     );
     let expected_region = TileTextureRegion::from_tiles(&child, &parent);
     assert_eq!(
-        material.flags.texture_region,
+        instance.texture_region,
         Vec4::new(
             expected_region.u_min,
             expected_region.v_min,
@@ -557,8 +612,9 @@ fn flat_parent_fallback_quads_share_ancestor_texture_with_regions() {
         let material = materials
             .get(material_handle)
             .expect("child fallback material should exist");
-        assert_eq!(material.flags.has_texture, 1.0);
-        assert_eq!(material.flags.fade_opacity, 1.0);
+        let instance = instance_for(world, material_handle);
+        assert_eq!(instance.has_texture, 1.0);
+        assert_eq!(instance.fade_opacity, 1.0);
         let texture = material
             .tile_texture
             .as_ref()
@@ -571,7 +627,7 @@ fn flat_parent_fallback_quads_share_ancestor_texture_with_regions() {
 
         let expected_region = TileTextureRegion::from_tiles(child, &parent);
         assert_eq!(
-            material.flags.texture_region,
+            instance.texture_region,
             Vec4::new(
                 expected_region.u_min,
                 expected_region.v_min,
@@ -667,9 +723,9 @@ fn exact_crossfade_replacement_suppresses_parent_and_is_opaque() {
         .get(&exact_material)
         .expect("exact material should exist");
     assert!(parent_mat.tile_texture.is_some());
-    assert_eq!(parent_mat.flags.fade_opacity, 1.0);
+    assert_eq!(instance_for(world, &parent_material).fade_opacity, 1.0);
     assert!(exact_mat.tile_texture.is_some());
-    assert_eq!(exact_mat.flags.fade_opacity, 1.0);
+    assert_eq!(instance_for(world, &exact_material).fade_opacity, 1.0);
 
     let mut query = world.query::<(&TileEntity, &Visibility)>();
     let visibilities = query
@@ -756,7 +812,7 @@ fn crossfade_parent_stays_visible_when_exact_upload_is_budget_delayed() {
         .get(&exact_material)
         .expect("exact material should exist");
     assert!(parent_mat.tile_texture.is_some());
-    assert_eq!(parent_mat.flags.fade_opacity, 1.0);
+    assert_eq!(instance_for(world, &parent_material).fade_opacity, 1.0);
     assert!(exact_mat.tile_texture.is_none());
 
     let mut query = world.query::<(&TileEntity, &Visibility)>();
@@ -966,7 +1022,7 @@ fn exact_tiles_use_cached_parent_when_mip_upload_budget_is_exhausted() {
             parent_fallback_count += 1;
             let expected_region = TileTextureRegion::from_tiles(&tile_id, &parent);
             assert_eq!(
-                material.flags.texture_region,
+                instance_for(world, &material_handle).texture_region,
                 Vec4::new(
                     expected_region.u_min,
                     expected_region.v_min,
@@ -1023,13 +1079,7 @@ fn fade_opacity_returns_to_one_after_crossfade_ends() {
 
     app.update();
 
-    let mid_fade = app
-        .world_mut()
-        .resource::<Assets<TileFogMaterial>>()
-        .get(&material_handle)
-        .expect("material should exist")
-        .flags
-        .fade_opacity;
+    let mid_fade = instance_for(app.world(), &material_handle).fade_opacity;
     assert!(
         (mid_fade - 0.4).abs() < 1.0e-5,
         "mid cross-fade alpha should be honoured, got {}",
@@ -1055,13 +1105,7 @@ fn fade_opacity_returns_to_one_after_crossfade_ends() {
 
     app.update();
 
-    let restored = app
-        .world_mut()
-        .resource::<Assets<TileFogMaterial>>()
-        .get(&material_handle)
-        .expect("material should exist")
-        .flags
-        .fade_opacity;
+    let restored = instance_for(app.world(), &material_handle).fade_opacity;
     assert!(
         (restored - 1.0).abs() < 1.0e-5,
         "fade_opacity should snap back to 1.0 after cross-fade ends, got {}",
@@ -1113,8 +1157,9 @@ fn child_fallback_entity_uses_child_texture_as_exact_render_tile() {
         .get(&material_handle)
         .expect("child fallback material should exist");
     assert!(material.tile_texture.is_some());
-    assert_eq!(material.flags.has_texture, 1.0);
-    assert_eq!(material.flags.texture_region, Vec4::new(0.0, 0.0, 1.0, 1.0));
+    let instance = instance_for(world, &material_handle);
+    assert_eq!(instance.has_texture, 1.0);
+    assert_eq!(instance.texture_region, Vec4::new(0.0, 0.0, 1.0, 1.0));
 
     let mut query = world.query::<(&TileEntity, &Visibility)>();
     let (_, visibility) = query

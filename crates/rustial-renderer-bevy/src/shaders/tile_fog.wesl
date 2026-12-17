@@ -1,13 +1,16 @@
 import bevy_pbr::render::{
-    mesh_bindings::mesh,
     mesh_functions,
-    forward_io::{Vertex, VertexOutput},
+    forward_io::Vertex,
     view_transformations::position_world_to_clip,
 };
 
-const EARTH_RADIUS: f32 = 6378137.0;
-const DEG_TO_RAD: f32 = 0.017453292519943295;
-const PROJECTION_WEB_MERCATOR: f32 = 0.0;
+struct VertexOutput {
+    @builtin(position) position: vec4<f32>,
+    @location(0) world_position: vec4<f32>,
+    @location(1) world_normal: vec3<f32>,
+    @location(2) uv: vec2<f32>,
+    @location(3) @interpolate(flat) slot: u32,
+};
 
 struct TileFogUniforms {
     fog_color:            vec4<f32>,
@@ -19,26 +22,22 @@ struct TileFogUniforms {
     hillshade_accent:     vec4<f32>,
     hillshade_light:      vec4<f32>, // (dir_rad, altitude_rad, exaggeration, opacity)
     ground_translucency:  vec4<f32>, // (front_opacity, back_opacity, enabled, 0)
+    drape_bounds: vec4<f32>,
+    drape_options: vec4<f32>,
+    origin: vec4<f32>,
+    origin_low: vec4<f32>,
 };
 
-struct MaterialFlags {
-    has_texture: f32,
-    fade_opacity: f32,
-    _pad: vec2<f32>,
-    texture_region: vec4<f32>,
-};
-
-struct TerrainUniforms {
-    local_bounds: vec4<f32>,
-    scene_origin: vec4<f32>,
+struct GroundInstance {
+    bounds: vec4<f32>,
+    bounds_low: vec4<f32>,
     elev_params: vec4<f32>,
     elev_region: vec4<f32>,
     options: vec4<f32>,
-};
-
-struct DrapeUniforms {
-    world_bounds: vec4<f32>,
-    options: vec4<f32>,
+    texture_region: vec4<f32>,
+    fade_opacity: f32,
+    has_texture: f32,
+    _pad: vec2<f32>,
 };
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(0)
@@ -48,23 +47,19 @@ var tile_texture: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(2)
 var tile_sampler: sampler;
 @group(constants::MATERIAL_BIND_GROUP) @binding(3)
-var<uniform> flags: MaterialFlags;
-@group(constants::MATERIAL_BIND_GROUP) @binding(4)
-var<uniform> terrain: TerrainUniforms;
+var<storage, read> instances: array<GroundInstance>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(5)
 var height_texture: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(6)
 var drape_texture: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(7)
 var drape_sampler: sampler;
-@group(constants::MATERIAL_BIND_GROUP) @binding(8)
-var<uniform> drape: DrapeUniforms;
 
-fn sample_height_bilinear(uv: vec2<f32>) -> f32 {
+fn sample_height_bilinear(uv: vec2<f32>, region: vec4<f32>) -> f32 {
     let dims_u = textureDimensions(height_texture);
     let dims = vec2<f32>(dims_u);
     let max_coord = vec2<i32>(max(vec2<u32>(1u, 1u), dims_u) - vec2<u32>(1u, 1u));
-    let dem_uv = mix(terrain.elev_region.xy, terrain.elev_region.zw, uv);
+    let dem_uv = mix(region.xy, region.zw, uv);
     let clamped_uv = clamp(dem_uv, vec2<f32>(0.0), vec2<f32>(1.0));
     let coord = clamped_uv * max(dims - vec2<f32>(1.0), vec2<f32>(0.0));
     let base = vec2<i32>(floor(coord));
@@ -81,37 +76,30 @@ fn sample_height_bilinear(uv: vec2<f32>) -> f32 {
     return mix(top, bot, frac.y);
 }
 
-fn project_planar(lat_deg: f32, lon_deg: f32, projection_kind: f32) -> vec2<f32> {
-    let lon_rad = lon_deg * DEG_TO_RAD;
-    if projection_kind == PROJECTION_WEB_MERCATOR {
-        let lat_clamped = clamp(lat_deg, -85.05112878, 85.05112878) * DEG_TO_RAD;
-        let x = EARTH_RADIUS * lon_rad;
-        let y = EARTH_RADIUS * log(tan(0.78539816339 + 0.5 * lat_clamped));
-        return vec2<f32>(x, y);
-    }
-
-    let lat_rad = lat_deg * DEG_TO_RAD;
-    return vec2<f32>(EARTH_RADIUS * lon_rad, EARTH_RADIUS * lat_rad);
+fn local_bounds(terrain: GroundInstance) -> vec4<f32> {
+    return (terrain.bounds - fog.origin.xyxy) + (terrain.bounds_low - fog.origin_low.xyxy);
 }
 
 /// Compute terrain normal from height-texture central differences.
 /// This avoids the per-2×2-quad quantisation that `dpdx`/`dpdy`
 /// screen-space derivatives suffer from at steep pitch angles.
-fn compute_terrain_normal(uv: vec2<f32>, exag: f32) -> vec3<f32> {
+fn compute_terrain_normal(uv: vec2<f32>, terrain: GroundInstance) -> vec3<f32> {
+    let exag = terrain.elev_params.x;
     let dims = vec2<f32>(textureDimensions(height_texture));
     let region_size = terrain.elev_region.zw - terrain.elev_region.xy;
     let safe_region = max(abs(region_size), vec2<f32>(0.001));
     // One-texel step in mesh UV space.
     let eps = vec2<f32>(1.0) / max(dims * safe_region, vec2<f32>(1.0));
 
-    let hL = sample_height_bilinear(uv - vec2<f32>(eps.x, 0.0));
-    let hR = sample_height_bilinear(uv + vec2<f32>(eps.x, 0.0));
-    let hD = sample_height_bilinear(uv - vec2<f32>(0.0, eps.y));
-    let hU = sample_height_bilinear(uv + vec2<f32>(0.0, eps.y));
+    let hL = sample_height_bilinear(uv - vec2<f32>(eps.x, 0.0), terrain.elev_region);
+    let hR = sample_height_bilinear(uv + vec2<f32>(eps.x, 0.0), terrain.elev_region);
+    let hD = sample_height_bilinear(uv - vec2<f32>(0.0, eps.y), terrain.elev_region);
+    let hU = sample_height_bilinear(uv + vec2<f32>(0.0, eps.y), terrain.elev_region);
 
     // World-space tile extent (signed) derived directly from the
     // already-scene-relative tile corners.
-    let step = vec2<f32>(2.0 * eps.x, 2.0 * eps.y) * (terrain.local_bounds.zw - terrain.local_bounds.xy);
+    let bounds = local_bounds(terrain);
+    let step = vec2<f32>(2.0 * eps.x, 2.0 * eps.y) * (bounds.zw - bounds.xy);
     let safe_step = select(step, vec2<f32>(1.0, -1.0), abs(step) < vec2<f32>(0.001));
 
     var n = normalize(vec3<f32>(
@@ -126,6 +114,8 @@ fn compute_terrain_normal(uv: vec2<f32>, exag: f32) -> vec3<f32> {
 @vertex
 fn vertex(vertex: Vertex) -> VertexOutput {
     var out: VertexOutput;
+    out.slot = mesh_functions::get_tag(vertex.instance_index);
+    let terrain = instances[out.slot];
     let world_from_local = mesh_functions::get_world_from_local(vertex.instance_index);
 
     if terrain.options.x > 0.5 {
@@ -147,9 +137,10 @@ fn vertex(vertex: Vertex) -> VertexOutput {
         let skirt_mask = u32(round(terrain.options.y));
         let is_skirt = skirt_id > 0u;
         let draw_skirt = is_skirt && (skirt_mask & edge_bit) != 0u;
-        let lon_x = mix(terrain.local_bounds.x, terrain.local_bounds.z, uv.x);
-        let lat_y = mix(terrain.local_bounds.y, terrain.local_bounds.w, uv.y);
-        let raw_height = sample_height_bilinear(uv);
+        let bounds = local_bounds(terrain);
+        let lon_x = mix(bounds.x, bounds.z, uv.x);
+        let lat_y = mix(bounds.y, bounds.w, uv.y);
+        let raw_height = sample_height_bilinear(uv, terrain.elev_region);
         // Clamp extreme ocean/no-data values that would punch geometry
         // far below the ground plane, creating visual holes.
         let clamped_height = clamp(raw_height, -500.0, 10000.0);
@@ -184,7 +175,7 @@ fn vertex(vertex: Vertex) -> VertexOutput {
         let scene_floor = terrain.elev_params.z;
         let skirt_z = min(skirt_anchored_z, scene_floor);
         let world_z = select(surface_z, skirt_z, draw_skirt);
-        let displaced_z = world_z - terrain.scene_origin.z;
+        let displaced_z = (world_z - fog.origin.z) - fog.origin_low.z;
         let local_position = vec3<f32>(
             lon_x,
             lat_y,
@@ -260,6 +251,7 @@ fn aerial_perspective(base: vec3<f32>, fog_rgb: vec3<f32>, fog_t: f32, slope: f3
 
 @fragment
 fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
+    let terrain = instances[in.slot];
     // Default base color for tiles whose texture has not yet been
     // uploaded.  Using the engine's fog/background colour (instead of
     // a hard-coded olive green) makes "not-yet-loaded" tile quads
@@ -271,25 +263,17 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     // Pitch-invariant theme darkness (uploaded in fog_params.w) keeps the
     // dark-basemap grading stable as the camera pitches.
     let dark_theme = clamp(fog.fog_params.w, 0.0, 1.0);
-    if flags.has_texture > 0.5 {
-        let region_valid = all(flags.texture_region.zw > flags.texture_region.xy);
-        let texture_uv = select(
-            in.uv,
-            clamp(
-                mix(flags.texture_region.xy, flags.texture_region.zw, in.uv),
-                vec2<f32>(0.0),
-                vec2<f32>(1.0),
-            ),
-            region_valid,
-        );
-        base = textureSample(tile_texture, tile_sampler, texture_uv);
-        base = vec4<f32>(lift_dark_basemap(base.rgb, fog.fog_color.rgb, dark_theme), base.a);
+    let region = terrain.texture_region;
+    let texture_uv = clamp(mix(region.xy, region.zw, in.uv), vec2<f32>(0.0), vec2<f32>(1.0));
+    let imagery = textureSample(tile_texture, tile_sampler, texture_uv);
+    if terrain.has_texture > 0.5 {
+        base = vec4<f32>(lift_dark_basemap(imagery.rgb, fog.fog_color.rgb, dark_theme), imagery.a);
     }
 
     // Composite drape atlas (scene-relative fill/line bake) over imagery.
-    if drape.options.x > 0.5 {
-        let bounds_min = drape.world_bounds.xy;
-        let bounds_max = drape.world_bounds.zw;
+    if fog.drape_options.x > 0.5 {
+        let bounds_min = fog.drape_bounds.xy;
+        let bounds_max = fog.drape_bounds.zw;
         let extent = max(bounds_max - bounds_min, vec2<f32>(0.001, 0.001));
         let world_xy = in.world_position.xy;
         var drape_uv = (world_xy - bounds_min) / extent;
@@ -341,7 +325,7 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     var face_n = vec3<f32>(0.0, 0.0, 1.0);
 
     if terrain.options.x > 0.5 {
-        var n = compute_terrain_normal(in.uv, terrain.elev_params.x);
+        var n = compute_terrain_normal(in.uv, terrain);
         face_n = n;
         // For skirt fragments, force a horizontal (cliff-facing)
         // normal so the wall reads as a shaded vertical face rather
@@ -418,6 +402,6 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     }
     return vec4<f32>(
         blended_rgb,
-        base.a * (1.0 - alpha_fade) * flags.fade_opacity * ground_opacity,
+        base.a * (1.0 - alpha_fade) * terrain.fade_opacity * ground_opacity,
     );
 }

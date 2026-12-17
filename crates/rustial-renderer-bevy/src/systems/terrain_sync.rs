@@ -12,24 +12,19 @@
 //!
 //! 1. **Despawn** -- entities whose `TileId` is no longer in the
 //!    engine's desired set are scheduled for despawn.
-//! 2. **Reposition** -- entities whose `TileId` *is* still desired
-//!    have their [`Transform`] updated so that vertices stay
-//!    camera-relative as the user pans (avoids f32 jitter).
-//! 3. **Spawn** -- tiles present in the engine but not yet in the ECS
-//!    get a fresh `Mesh`, `StandardMaterial`, and `TerrainEntity`
-//!    marker component.
+//! 2. **Reposition** -- GPU-displaced tiles use the shared scene origin;
+//!    CPU-built tiles update their [`Transform`] as the user pans.
+//! 3. **Spawn** -- new tiles get texture bindings, mesh instance data
+//!    and a `TerrainEntity` marker.
 //!
 //! ### Why not rebuild every frame?
 //!
 //! Terrain meshes can be large (thousands of vertices with skirts).
-//! Uploading a new `Mesh` asset each frame would be wasteful.  Instead,
-//! vertex positions are stored in **world space** (f64, from the
-//! engine's `TerrainMeshData`) and the camera offset is applied via a
-//! `Transform` translation.  This means mesh data is uploaded only
-//! once per tile; subsequent frames just update a single `Vec3`
-//! translation.
+//! The GPU path reuses a grid and stores split high/low projected tile
+//! corners per mesh. Subtracting the shared high/low origin before
+//! interpolation preserves precision without rewriting tiles during pans.
 //!
-//! ## Coordinate pipeline
+//! ## CPU mesh coordinate pipeline
 //!
 //! ```text
 //! TerrainMeshData.positions (f64, Web Mercator metres)
@@ -63,7 +58,7 @@ use crate::painter::{
 };
 use crate::plugin::MapStateResource;
 use crate::systems::frame_change_detection::FrameChangeDetection;
-use crate::tile_fog_material::{TerrainUniforms, TileFogMaterial};
+use crate::tile_fog_material::{GroundInstance, TerrainParams, TileFogMaterial};
 use bevy::asset::RenderAssetUsages;
 use bevy::camera::visibility::NoFrustumCulling;
 use bevy::mesh::{Indices, PrimitiveTopology};
@@ -71,9 +66,6 @@ use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use rustial_engine::{materialize_terrain_mesh, CameraProjection, TerrainMeshData, TileId};
 use std::collections::{HashMap, HashSet};
-
-const PROJECTION_WEB_MERCATOR: f32 = 0.0;
-const PROJECTION_EQUIRECTANGULAR: f32 = 1.0;
 
 // ---------------------------------------------------------------------------
 // Placeholder texture
@@ -177,37 +169,11 @@ pub(crate) fn supports_gpu_terrain_path(
         )
 }
 
-/// Compute the scene-relative planar bounds of `tile` as an `f32` `Vec4`
-/// laid out as `(nw_x, nw_y, se_x, se_y)`.
-///
-/// The subtraction is performed in `f64` so that the `f32` downcast keeps
-/// millimetre precision even at high mercator latitudes where absolute
-/// world coordinates are millions of meters.  Passing the result directly
-/// to the shader avoids the precision loss that the previous
-/// "project on GPU, then subtract `scene_origin`" path suffered from,
-/// which manifested as a visible vertical shake of terrain tiles during
-/// camera animation.
-pub(crate) fn local_bounds_for_tile(
-    tile: TileId,
-    camera_origin: glam::DVec3,
-    projection: CameraProjection,
-) -> Vec4 {
-    let nw = projection.project_tile_corner(&tile, 0.0, 0.0);
-    let se = projection.project_tile_corner(&tile, 1.0, 1.0);
-    Vec4::new(
-        (nw[0] - camera_origin.x) as f32,
-        (nw[1] - camera_origin.y) as f32,
-        (se[0] - camera_origin.x) as f32,
-        (se[1] - camera_origin.y) as f32,
-    )
-}
-
-pub(crate) fn terrain_uniforms_for_mesh(
+pub(crate) fn terrain_params_for_mesh(
     mesh: &TerrainMeshData,
-    camera_origin: glam::DVec3,
     projection: CameraProjection,
     skirt_mask: u32,
-) -> TerrainUniforms {
+) -> TerrainParams {
     let effective_skirt = rustial_engine::effective_skirt_height(mesh) as f32;
     let (skirt_depth, scene_floor, max_elev) = mesh
         .elevation_texture
@@ -247,9 +213,13 @@ pub(crate) fn terrain_uniforms_for_mesh(
         })
         .unwrap_or(mesh.elevation_region);
 
-    TerrainUniforms {
-        local_bounds: local_bounds_for_tile(mesh.tile, camera_origin, projection),
-        scene_origin: scene_origin_uniform(camera_origin, projection),
+    let nw = projection.project_tile_corner(&mesh.tile, 0.0, 0.0);
+    let se = projection.project_tile_corner(&mesh.tile, 1.0, 1.0);
+    let corners = glam::DVec4::new(nw[0], nw[1], se[0], se[1]);
+    let bounds = corners.as_vec4();
+    TerrainParams {
+        bounds,
+        bounds_low: (corners - bounds.as_dvec4()).as_vec4(),
         elev_params: Vec4::new(
             mesh.vertical_exaggeration,
             skirt_depth,
@@ -327,23 +297,6 @@ pub(crate) fn skirt_mask_for_tile(tile: TileId, desired: &HashSet<TileId>) -> u3
         }
     }
     mask
-}
-
-pub(crate) fn scene_origin_uniform(
-    camera_origin: glam::DVec3,
-    projection: CameraProjection,
-) -> Vec4 {
-    let projection_kind = match projection {
-        CameraProjection::WebMercator => PROJECTION_WEB_MERCATOR,
-        CameraProjection::Equirectangular => PROJECTION_EQUIRECTANGULAR,
-        _ => PROJECTION_WEB_MERCATOR,
-    };
-    Vec4::new(
-        camera_origin.x as f32,
-        camera_origin.y as f32,
-        camera_origin.z as f32,
-        projection_kind,
-    )
 }
 
 pub(crate) fn get_or_create_shared_grid_mesh_handle(
@@ -488,7 +441,7 @@ fn build_shared_grid_mesh(resolution: usize) -> (Vec<[f32; 3]>, Vec<[f32; 2]>, V
 // Resource: LastSceneOrigin
 // ---------------------------------------------------------------------------
 
-/// Tracks the previous scene origin to avoid unnecessary material updates
+/// Tracks the previous scene origin to avoid unnecessary CPU mesh translations
 /// when the camera hasn't moved.
 #[derive(Resource, Default)]
 pub struct LastSceneOrigin {
@@ -533,6 +486,7 @@ pub fn sync_terrain(
         &mut Visibility,
         &Mesh3d,
         &MeshMaterial3d<TileFogMaterial>,
+        &mut GroundInstance,
     )>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<TileFogMaterial>>,
@@ -549,7 +503,12 @@ pub fn sync_terrain(
     // Whole-frame skip: if nothing in the engine changed, terrain sync
     // has no work to do.
     let terrain_active = terrain_has_renderable_meshes(&state.0);
-    if !(detection.changed() || materials.is_changed() || terrain_active && existing.is_empty()) {
+    if !detection.changed()
+        && !(terrain_active && existing.is_empty())
+        && !existing
+            .iter_mut()
+            .any(|(.., instance)| instance.is_changed())
+    {
         return;
     }
 
@@ -563,7 +522,7 @@ pub fn sync_terrain(
     // Fast path: terrain disabled -> despawn everything.
     // -----------------------------------------------------------------
     if !state.0.terrain().enabled() {
-        for (entity, _, _, mut visibility, mesh_handle, mat_handle) in existing.iter_mut() {
+        for (entity, _, _, mut visibility, mesh_handle, mat_handle, _) in existing.iter_mut() {
             *visibility = Visibility::Hidden;
             deferred.keep_mesh(mesh_handle.0.clone());
             deferred.keep_material(mat_handle.0.clone());
@@ -575,24 +534,12 @@ pub fn sync_terrain(
     }
 
     if !terrain_active {
-        for (_, terrain, mut transform, _, _, material_handle) in existing.iter_mut() {
+        for (_, terrain, mut transform, _, _, _, _) in existing.iter_mut() {
             if terrain.projection != projection {
                 continue;
             }
-            if origin_changed {
-                if terrain.gpu_displaced {
-                    transform.translation = Vec3::ZERO;
-                    if let Some(mut material) = materials.get_mut(&material_handle.0) {
-                        material.terrain.scene_origin =
-                            scene_origin_uniform(camera_origin, projection);
-                        material.terrain.local_bounds =
-                            local_bounds_for_tile(terrain.tile_id, camera_origin, projection);
-                    }
-                } else {
-                    let offset = terrain.spawn_origin - camera_origin;
-                    transform.translation =
-                        Vec3::new(offset.x as f32, offset.y as f32, offset.z as f32);
-                }
+            if origin_changed && !terrain.gpu_displaced {
+                transform.translation = (terrain.spawn_origin - camera_origin).as_vec3();
             }
         }
         last_origin.update(camera_origin);
@@ -665,21 +612,14 @@ pub fn sync_terrain(
     // (in `ready_tile_ids`).
     let ready_tile_ids: HashSet<TileId> = existing
         .iter()
-        .filter_map(|(_, terrain, _, _, _, material)| {
-            if materials
-                .get(&material.0)
-                .is_some_and(|material| material.flags.has_texture > 0.5)
-            {
-                Some(terrain.tile_id)
-            } else {
-                None
-            }
+        .filter_map(|(_, terrain, _, _, _, _, instance)| {
+            (instance.has_texture > 0.5).then_some(terrain.tile_id)
         })
         .collect();
 
     let held_tiles: HashSet<TileId> = existing
         .iter()
-        .filter_map(|(_, terrain, _, _, _, _)| {
+        .filter_map(|(_, terrain, _, _, _, _, _)| {
             let id = terrain.tile_id;
             if desired.contains(&id) || keep_pending_refresh(id) {
                 return None;
@@ -725,7 +665,9 @@ pub fn sync_terrain(
     //          whose mesh generation is stale (elevation data arrived
     //          after the entity was spawned with a placeholder mesh).
     // -----------------------------------------------------------------
-    for (entity, mut terrain, _, mut visibility, mesh_handle, mat_handle) in existing.iter_mut() {
+    for (entity, mut terrain, _, mut visibility, mesh_handle, mat_handle, mut instance) in
+        existing.iter_mut()
+    {
         let pending_refresh = keep_pending_refresh(terrain.tile_id);
         let held = held_tiles.contains(&terrain.tile_id);
         let dominated = !desired.contains(&terrain.tile_id) && !pending_refresh && !held;
@@ -762,15 +704,17 @@ pub fn sync_terrain(
                     materials.get_mut(&mat_handle.0),
                 ) {
                     (Some(terrain_mesh), Some(mut material)) => {
-                        material.height_texture = get_or_create_height_texture_handle(
+                        let height = get_or_create_height_texture_handle(
                             &mut images,
                             &mut height_cache,
                             terrain_mesh,
                             &height_placeholder.0,
                         );
-                        material.terrain = terrain_uniforms_for_mesh(
+                        if material.height_texture != height {
+                            material.height_texture = height;
+                        }
+                        instance.terrain = terrain_params_for_mesh(
                             terrain_mesh,
-                            camera_origin,
                             projection,
                             skirt_mask_for_tile(terrain_mesh.tile, &desired),
                         );
@@ -800,7 +744,7 @@ pub fn sync_terrain(
     // Phase 2: Reposition surviving entities.
     // -----------------------------------------------------------------
     let mut existing_ids: HashSet<TileId> = HashSet::with_capacity(desired.len());
-    for (_, terrain, mut transform, _, _, material_handle) in existing.iter_mut() {
+    for (_, terrain, mut transform, _, _, _, mut instance) in existing.iter_mut() {
         let held = held_tiles.contains(&terrain.tile_id);
         if !desired.contains(&terrain.tile_id) && !keep_pending_refresh(terrain.tile_id) && !held {
             // Already scheduled for despawn above -- skip.
@@ -826,28 +770,16 @@ pub fn sync_terrain(
 
         // Refresh the skirt mask every frame: the desired tile set can
         // change as new tiles stream in or as the LOD cascade shifts.
-        // This is a cheap uniform write and keeps whole-edge skirt
+        // This is an instance update and keeps whole-edge skirt
         // suppression in sync without a full respawn.
         if terrain.gpu_displaced {
             let mask = skirt_mask_for_tile(terrain.tile_id, &desired);
-            if let Some(mut material) = materials.get_mut(&material_handle.0) {
-                material.terrain.options.y = (mask & 0xF) as f32;
+            let value = (mask & 0xF) as f32;
+            if instance.terrain.options.y != value {
+                instance.terrain.options.y = value;
             }
-        }
-
-        if origin_changed {
-            if terrain.gpu_displaced {
-                transform.translation = Vec3::ZERO;
-                if let Some(mut material) = materials.get_mut(&material_handle.0) {
-                    material.terrain.scene_origin = scene_origin_uniform(camera_origin, projection);
-                    material.terrain.local_bounds =
-                        local_bounds_for_tile(terrain.tile_id, camera_origin, projection);
-                }
-            } else {
-                let offset = terrain.spawn_origin - camera_origin;
-                transform.translation =
-                    Vec3::new(offset.x as f32, offset.y as f32, offset.z as f32);
-            }
+        } else if origin_changed {
+            transform.translation = (terrain.spawn_origin - camera_origin).as_vec3();
         }
     }
 
@@ -874,7 +806,8 @@ pub fn sync_terrain(
         }
 
         let gpu_displaced = supports_gpu_terrain_path(terrain_mesh, projection);
-        let (mesh_handle, material, transform) = if gpu_displaced {
+        let mut instance = GroundInstance::default();
+        let (mesh_handle, height_texture) = if gpu_displaced {
             let mesh_handle = get_or_create_shared_grid_mesh_handle(
                 &mut meshes,
                 &mut shared_grids,
@@ -886,19 +819,12 @@ pub fn sync_terrain(
                 terrain_mesh,
                 &height_placeholder.0,
             );
-            let material = TileFogMaterial {
-                tile_texture: Some(placeholder.0.clone()),
-                flags: Default::default(),
-                terrain: terrain_uniforms_for_mesh(
-                    terrain_mesh,
-                    camera_origin,
-                    projection,
-                    skirt_mask_for_tile(terrain_mesh.tile, &desired),
-                ),
-                height_texture: height_handle,
-                ..TileFogMaterial::default()
-            };
-            (mesh_handle, material, Transform::IDENTITY)
+            instance.terrain = terrain_params_for_mesh(
+                terrain_mesh,
+                projection,
+                skirt_mask_for_tile(terrain_mesh.tile, &desired),
+            );
+            (mesh_handle, height_handle)
         } else {
             let materialized = materialize_terrain_mesh(
                 terrain_mesh,
@@ -932,20 +858,21 @@ pub fn sync_terrain(
             mesh.insert_indices(Indices::U32(materialized.indices));
 
             let mesh_handle = meshes.add(mesh);
-            let material = TileFogMaterial {
-                tile_texture: Some(placeholder.0.clone()),
-                height_texture: height_placeholder.0.clone(),
-                ..TileFogMaterial::default()
-            };
-            (mesh_handle, material, Transform::IDENTITY)
+            (mesh_handle, height_placeholder.0.clone())
         };
 
-        let material_handle = materials.add(material);
+        let material_handle = materials.add(TileFogMaterial::Blend(
+            crate::tile_fog_material::TileBindings {
+                tile_texture: Some(placeholder.0.clone()),
+                height_texture,
+            },
+        ));
 
         commands.spawn((
             Mesh3d(mesh_handle),
             MeshMaterial3d(material_handle),
-            transform,
+            instance,
+            Transform::IDENTITY,
             Visibility::Hidden,
             NoFrustumCulling,
             TerrainEntity {
@@ -982,20 +909,11 @@ pub fn sync_terrain(
 }
 
 pub(crate) fn sync_terrain_visibility(
-    materials: Res<Assets<TileFogMaterial>>,
-    mut terrain: Query<(
-        &TerrainEntity,
-        &MeshMaterial3d<TileFogMaterial>,
-        &mut Visibility,
-    )>,
+    mut terrain: Query<(&TerrainEntity, &GroundInstance, &mut Visibility)>,
 ) {
     let ready: HashSet<_> = terrain
         .iter()
-        .filter(|(_, handle, _)| {
-            materials
-                .get(&handle.0)
-                .is_some_and(|material| material.flags.has_texture > 0.5)
-        })
+        .filter(|(_, instance, _)| instance.has_texture > 0.5)
         .map(|(entity, _, _)| entity.tile_id)
         .collect();
     for (entity, _, mut visibility) in &mut terrain {
@@ -1062,19 +980,12 @@ mod tests {
         app.update();
         let mark_uploaded = |app: &mut App, tile: TileId| {
             let world = app.world_mut();
-            let mut query = world.query::<(&TerrainEntity, &MeshMaterial3d<TileFogMaterial>)>();
-            let handle = query
-                .iter(world)
+            let mut query = world.query::<(&TerrainEntity, &mut GroundInstance)>();
+            query
+                .iter_mut(world)
                 .find(|(entity, _)| entity.tile_id == tile)
                 .expect("terrain entity")
                 .1
-                 .0
-                .clone();
-            world
-                .resource_mut::<Assets<TileFogMaterial>>()
-                .get_mut(&handle)
-                .expect("terrain material")
-                .flags
                 .has_texture = 1.0;
         };
         mark_uploaded(&mut app, parent);
@@ -1222,8 +1133,11 @@ mod tests {
                 .get_mut(&material_handle)
                 .expect("terrain material should exist");
             material.tile_texture = Some(material.height_texture.clone());
-            material.flags.has_texture = 1.0;
         }
+        app.world_mut()
+            .get_mut::<GroundInstance>(entity)
+            .unwrap()
+            .has_texture = 1.0;
 
         let original_tile_texture = {
             let materials = app.world().resource::<Assets<TileFogMaterial>>();
@@ -1260,11 +1174,14 @@ mod tests {
         assert_eq!(*visibility, Visibility::Inherited);
         assert_eq!(updated_material_handle, material_handle);
 
-        let materials = app.world().resource::<Assets<TileFogMaterial>>();
+        let materials = world.resource::<Assets<TileFogMaterial>>();
         let material = materials
             .get(&updated_material_handle)
             .expect("terrain material should still exist");
-        assert_eq!(material.flags.has_texture, 1.0);
+        assert_eq!(
+            world.get::<GroundInstance>(entity).unwrap().has_texture,
+            1.0
+        );
         assert_eq!(material.tile_texture.as_ref(), Some(&original_tile_texture));
     }
 

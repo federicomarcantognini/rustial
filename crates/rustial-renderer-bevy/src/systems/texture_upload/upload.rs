@@ -15,7 +15,7 @@ use crate::plugin::MapStateResource;
 use crate::systems::tile_sync::{
     entity_render_key, flat_tile_render_key, FlatTileRenderKey, TileEntityPool,
 };
-use crate::tile_fog_material::TileFogMaterial;
+use crate::tile_fog_material::{GroundInstance, TileFogMaterial};
 use bevy::prelude::*;
 use rustial_engine::{TileData, TileId};
 use std::collections::{HashMap, HashSet};
@@ -35,11 +35,13 @@ pub fn upload_textures(
         Query<(
             Entity,
             &mut TileEntity,
+            &mut GroundInstance,
             &MeshMaterial3d<TileFogMaterial>,
             &mut Visibility,
         )>,
         Query<(
             &mut TerrainEntity,
+            &mut GroundInstance,
             &MeshMaterial3d<TileFogMaterial>,
             &mut Visibility,
         )>,
@@ -134,7 +136,8 @@ pub fn upload_textures(
     // -----------------------------------------------------------------
     // Iterate tile entities and upload textures where needed.
     // -----------------------------------------------------------------
-    for (entity, mut tile, material_handle, mut visibility) in queries.p0().iter_mut() {
+    for (entity, mut tile, mut instance, material_handle, mut visibility) in queries.p0().iter_mut()
+    {
         if pool.contains(entity) {
             continue;
         }
@@ -155,16 +158,11 @@ pub fn upload_textures(
             .handles
             .get(&texture_key)
             .filter(|texture| texture.matches(img));
-        let (texture_is_current, current_fade) = {
-            let Some(material) = materials.get(&material_handle.0) else {
-                continue;
-            };
-            (
-                cached
-                    .is_some_and(|texture| material.tile_texture.as_ref() == Some(&texture.handle)),
-                material.flags.fade_opacity,
-            )
+        let Some(material) = materials.get(&material_handle.0) else {
+            continue;
         };
+        let texture_is_current =
+            cached.is_some_and(|texture| material.tile_texture.as_ref() == Some(&texture.handle));
         let needs_crop = actual_id != tile.tile_id;
         let is_exact = !needs_crop;
 
@@ -174,10 +172,8 @@ pub fn upload_textures(
         // stops emitting the fade pair, producing the lighter "stuck"
         // tiles observed mid-flight.
         let desired_fade = fade_by_render_key.get(&render_key).copied().unwrap_or(1.0);
-        if (current_fade - desired_fade).abs() > f32::EPSILON {
-            if let Some(mut material) = materials.get_mut(&material_handle.0) {
-                material.flags.fade_opacity = desired_fade;
-            }
+        if instance.fade_opacity != desired_fade {
+            instance.fade_opacity = desired_fade;
         }
 
         if texture_is_current {
@@ -198,6 +194,7 @@ pub fn upload_textures(
                         tile.tile_id,
                         render_key,
                         &mut tile,
+                        &mut instance,
                         material_handle,
                         &mut visibility,
                         &mut materials,
@@ -231,6 +228,7 @@ pub fn upload_textures(
                         if let Some(mut material) = materials.get_mut(&material_handle.0) {
                             assign_tile_material(
                                 &mut material,
+                                &mut instance,
                                 fallback_handle,
                                 fade_by_render_key.get(&render_key).copied().unwrap_or(1.0),
                                 texture_region_uniform(tile.tile_id, fallback_actual),
@@ -267,6 +265,7 @@ pub fn upload_textures(
         if let Some(mut material) = materials.get_mut(&material_handle.0) {
             assign_tile_material(
                 &mut material,
+                &mut instance,
                 image_handle,
                 fade_by_render_key.get(&render_key).copied().unwrap_or(1.0),
                 texture_region_uniform(tile.tile_id, actual_id),
@@ -278,7 +277,7 @@ pub fn upload_textures(
     }
 
     let mut exact_textured_render_tiles = HashSet::with_capacity(crossfade_render_tiles.len());
-    for (entity, tile, material_handle, visibility) in queries.p0().iter() {
+    for (entity, tile, instance, _, visibility) in queries.p0().iter() {
         if pool.contains(entity) || *visibility == Visibility::Hidden {
             continue;
         }
@@ -290,15 +289,12 @@ pub fn upload_textures(
         {
             continue;
         }
-        let Some(material) = materials.get(&material_handle.0) else {
-            continue;
-        };
-        if material.flags.has_texture > 0.5 {
+        if instance.has_texture > 0.5 {
             exact_textured_render_tiles.insert(render_key.tile_id);
         }
     }
 
-    for (entity, tile, material_handle, mut visibility) in queries.p0().iter_mut() {
+    for (entity, tile, mut instance, _, mut visibility) in queries.p0().iter_mut() {
         if pool.contains(entity) {
             continue;
         }
@@ -324,12 +320,12 @@ pub fn upload_textures(
             };
         }
 
-        if let Some(mut material) = materials.get_mut(&material_handle.0) {
-            material.flags.fade_opacity = 1.0;
+        if instance.fade_opacity != 1.0 {
+            instance.fade_opacity = 1.0;
         }
     }
 
-    for (mut terrain, material_handle, mut visibility) in queries.p1().iter_mut() {
+    for (mut terrain, mut instance, material_handle, mut visibility) in queries.p1().iter_mut() {
         let tile_id = terrain.tile_id;
         let Some((actual_id, img)) =
             find_best_texture_for_tile(tile_id, &by_target, &loaded_by_actual)
@@ -377,6 +373,7 @@ pub fn upload_textures(
         if let Some(mut material) = materials.get_mut(&material_handle.0) {
             assign_tile_material(
                 &mut material,
+                &mut instance,
                 image_handle,
                 1.0,
                 texture_region_uniform(tile_id, actual_id),

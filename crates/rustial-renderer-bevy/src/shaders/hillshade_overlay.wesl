@@ -1,13 +1,16 @@
 // Dedicated hillshade overlay shader for terrain meshes.
 
-import bevy_pbr::render::forward_io::{Vertex, VertexOutput};
-import bevy_pbr::render::mesh_bindings::mesh;
+import bevy_pbr::render::forward_io::Vertex;
 import bevy_pbr::render::mesh_functions;
 import bevy_pbr::render::view_transformations::position_world_to_clip;
 
-const EARTH_RADIUS: f32 = 6378137.0;
-const DEG_TO_RAD: f32 = 0.017453292519943295;
-const PROJECTION_WEB_MERCATOR: f32 = 0.0;
+struct VertexOutput {
+    @builtin(position) position: vec4<f32>,
+    @location(0) world_position: vec4<f32>,
+    @location(1) world_normal: vec3<f32>,
+    @location(2) uv: vec2<f32>,
+    @location(3) @interpolate(flat) slot: u32,
+};
 
 struct FogUniforms {
     fog_color:            vec4<f32>,
@@ -19,14 +22,22 @@ struct FogUniforms {
     hillshade_accent:     vec4<f32>,
     hillshade_light:      vec4<f32>,
     ground_translucency:  vec4<f32>, // (front_opacity, back_opacity, enabled, 0)
+    drape_bounds: vec4<f32>,
+    drape_options: vec4<f32>,
+    origin: vec4<f32>,
+    origin_low: vec4<f32>,
 };
 
-struct TerrainUniforms {
-    local_bounds: vec4<f32>,
-    scene_origin: vec4<f32>,
+struct GroundInstance {
+    bounds: vec4<f32>,
+    bounds_low: vec4<f32>,
     elev_params: vec4<f32>,
     elev_region: vec4<f32>,
     options: vec4<f32>,
+    texture_region: vec4<f32>,
+    fade_opacity: f32,
+    has_texture: f32,
+    _pad: vec2<f32>,
 };
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(0)
@@ -36,15 +47,15 @@ var hillshade_texture: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(2)
 var hillshade_sampler: sampler;
 @group(constants::MATERIAL_BIND_GROUP) @binding(3)
-var<uniform> terrain: TerrainUniforms;
+var<storage, read> instances: array<GroundInstance>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(4)
 var height_texture: texture_2d<f32>;
 
-fn sample_height_bilinear(uv: vec2<f32>) -> f32 {
+fn sample_height_bilinear(uv: vec2<f32>, region: vec4<f32>) -> f32 {
     let dims_u = textureDimensions(height_texture);
     let dims = vec2<f32>(dims_u);
     let max_coord = vec2<i32>(max(vec2<u32>(1u, 1u), dims_u) - vec2<u32>(1u, 1u));
-    let dem_uv = mix(terrain.elev_region.xy, terrain.elev_region.zw, uv);
+    let dem_uv = mix(region.xy, region.zw, uv);
     let clamped_uv = clamp(dem_uv, vec2<f32>(0.0), vec2<f32>(1.0));
     let coord = clamped_uv * max(dims - vec2<f32>(1.0), vec2<f32>(0.0));
     let base = vec2<i32>(floor(coord));
@@ -61,22 +72,11 @@ fn sample_height_bilinear(uv: vec2<f32>) -> f32 {
     return mix(top, bot, frac.y);
 }
 
-fn project_planar(lat_deg: f32, lon_deg: f32, projection_kind: f32) -> vec2<f32> {
-    let lon_rad = lon_deg * DEG_TO_RAD;
-    if projection_kind == PROJECTION_WEB_MERCATOR {
-        let lat_clamped = clamp(lat_deg, -85.05112878, 85.05112878) * DEG_TO_RAD;
-        let x = EARTH_RADIUS * lon_rad;
-        let y = EARTH_RADIUS * log(tan(0.78539816339 + 0.5 * lat_clamped));
-        return vec2<f32>(x, y);
-    }
-
-    let lat_rad = lat_deg * DEG_TO_RAD;
-    return vec2<f32>(EARTH_RADIUS * lon_rad, EARTH_RADIUS * lat_rad);
-}
-
 @vertex
 fn vertex(vertex: Vertex) -> VertexOutput {
     var out: VertexOutput;
+    out.slot = mesh_functions::get_tag(vertex.instance_index);
+    let terrain = instances[out.slot];
     let world_from_local = mesh_functions::get_world_from_local(vertex.instance_index);
 
     if terrain.options.x > 0.5 {
@@ -98,9 +98,10 @@ fn vertex(vertex: Vertex) -> VertexOutput {
         let skirt_mask = u32(round(terrain.options.y));
         let is_skirt = skirt_id > 0u;
         let draw_skirt = is_skirt && (skirt_mask & edge_bit) != 0u;
-        let lon_x = mix(terrain.local_bounds.x, terrain.local_bounds.z, uv.x);
-        let lat_y = mix(terrain.local_bounds.y, terrain.local_bounds.w, uv.y);
-        let sampled_height = sample_height_bilinear(uv) * terrain.elev_params.x;
+        let bounds = (terrain.bounds - fog.origin.xyxy) + (terrain.bounds_low - fog.origin_low.xyxy);
+        let lon_x = mix(bounds.x, bounds.z, uv.x);
+        let lat_y = mix(bounds.y, bounds.w, uv.y);
+        let sampled_height = sample_height_bilinear(uv, terrain.elev_region) * terrain.elev_params.x;
         // Hybrid skirt: drop to min(surface - skirt_depth, scene_floor)
         // so that both same-LOD and cross-LOD adjacent tile seams are
         // hidden. See tile_fog.wesl for the rationale.
@@ -109,7 +110,7 @@ fn vertex(vertex: Vertex) -> VertexOutput {
         let scene_floor = terrain.elev_params.z;
         let skirt_z = min(skirt_anchored_z, scene_floor);
         let world_z = select(surface_z, skirt_z, draw_skirt);
-        let displaced_z = world_z - terrain.scene_origin.z;
+        let displaced_z = (world_z - fog.origin.z) - fog.origin_low.z;
         let local_position = vec3<f32>(
             lon_x,
             lat_y,
@@ -156,9 +157,7 @@ fn hillshade_light_dir(params: vec4<f32>) -> vec3<f32> {
 fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     // Skirts are not real ground; the hillshade overlay must not paint
     // them or they appear as bright vertical fins at the horizon.
-    if in.world_position.w > 0.5 {
-        discard;
-    }
+    let terrain = instances[in.slot];
     let region_valid = all(terrain.elev_region.zw > terrain.elev_region.xy);
     let source_uv = clamp(
         mix(terrain.elev_region.xy, terrain.elev_region.zw, in.uv),
@@ -167,6 +166,9 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     );
     let hillshade_uv = select(in.uv, source_uv, region_valid);
     let encoded = textureSample(hillshade_texture, hillshade_sampler, hillshade_uv);
+    if terrain.options.x > 0.5 && in.world_position.w > 0.5 {
+        discard;
+    }
     let n = decode_normal(encoded.rgb);
     let slope = sqrt(max(1.0 - n.z * n.z, 0.0)) * max(fog.hillshade_light.z, 0.0);
     let opacity = clamp(fog.hillshade_light.w, 0.0, 1.0) * clamp(0.30 + 0.70 * slope, 0.0, 1.0);

@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-12-17
+
+### Fixed
+- Bevy no longer rewrites every cached tile material each frame. Terrain,
+  raster tiles and hillshade share one GPU uniform for camera, atmosphere,
+  lighting and drape parameters. Texture-only materials use mesh instance
+  data for terrain reconstruction, fallback cropping and fades. Camera pans
+  no longer rewrite terrain bounds. Circle batches reuse one material across layers.
+
 ## [0.5.0] - 2026-12-16
 
 ### Added

@@ -181,10 +181,9 @@ impl DeferredAssetDrop {
 /// repositioned cheaply as the camera moves and rebuilt when the active
 /// planar projection changes.
 ///
-/// The `upload_textures`
-/// system later assigns raster imagery as `base_color_texture` on
-/// the tile's [`StandardMaterial`].
+/// `upload_textures` binds imagery and updates the mesh's sampling region.
 #[derive(Component)]
+#[require(crate::tile_fog_material::GroundInstance)]
 pub struct TileEntity {
     /// The slippy-map tile this entity represents (`zoom/x/y`).
     pub tile_id: TileId,
@@ -224,6 +223,7 @@ pub struct TileEntity {
 ///              = world_pos - camera_origin
 /// ```
 #[derive(Component)]
+#[require(crate::tile_fog_material::GroundInstance)]
 pub struct TerrainEntity {
     /// The tile this terrain mesh represents.
     pub tile_id: TileId,
@@ -261,6 +261,7 @@ pub struct TerrainEntity {
 
 /// Marker component for dedicated hillshade overlay entities.
 #[derive(Component)]
+#[require(crate::tile_fog_material::GroundInstance)]
 pub struct HillshadeEntity {
     /// The tile this hillshade overlay represents.
     pub tile_id: TileId,
