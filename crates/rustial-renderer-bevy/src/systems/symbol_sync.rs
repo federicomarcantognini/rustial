@@ -19,9 +19,9 @@
 //! through its `Transform` when the scene origin moves (see
 //! [`SymbolTextEntity`]).
 
-use crate::components::SymbolTextEntity;
+use crate::components::{MapCamera, SymbolTextEntity, SymbolTextOcclusionEntity};
 use crate::materials::symbol::{ATTRIBUTE_SYMBOL_HALO_COLOR, ATTRIBUTE_SYMBOL_PARAMS};
-use crate::materials::VectorSymbolTextMaterial;
+use crate::materials::{VectorSymbolTextMaterial, VectorSymbolTextOcclusionMaterial};
 use crate::plugin::MapStateResource;
 use bevy::asset::RenderAssetUsages;
 use bevy::image::ImageSampler;
@@ -63,13 +63,15 @@ pub struct SymbolSyncState {
     /// `(font_stack, codepoint)` set the current atlas was built from.
     atlas_glyphs: Option<Vec<(String, char)>>,
     material: Option<Handle<VectorSymbolTextMaterial>>,
+    occlusion_material: Option<Handle<VectorSymbolTextOcclusionMaterial>>,
     /// Last symbol list seen; held so `Arc::ptr_eq` cannot alias a freed one.
     last_symbols: Option<Arc<Vec<PlacedSymbol>>>,
     symbols_fingerprint: Option<u64>,
     entity: Option<Entity>,
+    occlusion_entity: Option<Entity>,
 }
 
-/// Synchronise placed text labels to a single glyph-mesh entity.
+/// Synchronise placed text labels and their optional occlusion-fade copies.
 #[allow(clippy::too_many_arguments)]
 pub fn sync_symbol_text(
     mut commands: Commands,
@@ -79,7 +81,13 @@ pub fn sync_symbol_text(
     mut meshes: ResMut<Assets<Mesh>>,
     mut images: ResMut<Assets<Image>>,
     mut materials: ResMut<Assets<VectorSymbolTextMaterial>>,
-    mut existing: Query<(&SymbolTextEntity, &mut Transform)>,
+    mut occlusion_materials: ResMut<Assets<VectorSymbolTextOcclusionMaterial>>,
+    camera: Query<&Transform, (With<MapCamera>, Without<SymbolTextEntity>)>,
+    mut existing: Query<(
+        &SymbolTextEntity,
+        Option<&SymbolTextOcclusionEntity>,
+        &mut Transform,
+    )>,
 ) {
     let _phase_timer = crate::systems::performance::PhaseTimer::start("sync_symbol_text");
     let symbols = state.0.frame_output().symbols;
@@ -99,11 +107,17 @@ pub fn sync_symbol_text(
                 atlas.request_text(font_stack, &codepoint.to_string());
             }
             atlas.load_requested(&*provider.0);
-            sync.material = atlas_image(&atlas).map(|image| {
-                materials.add(VectorSymbolTextMaterial {
-                    atlas: images.add(image),
-                })
-            });
+            if let Some(image) = atlas_image(&atlas) {
+                let atlas = images.add(image);
+                sync.occlusion_material =
+                    Some(occlusion_materials.add(VectorSymbolTextOcclusionMaterial {
+                        atlas: atlas.clone(),
+                    }));
+                sync.material = Some(materials.add(VectorSymbolTextMaterial { atlas }));
+            } else {
+                sync.occlusion_material = None;
+                sync.material = None;
+            }
             sync.atlas = atlas;
             sync.atlas_glyphs = Some(glyphs);
             // Glyph metrics feed layout, so the mesh must be rebuilt.
@@ -114,6 +128,37 @@ pub fn sync_symbol_text(
         if sync.symbols_fingerprint != Some(fingerprint) {
             if let Some(entity) = sync.entity.take() {
                 commands.entity(entity).despawn();
+            }
+            if let Some(entity) = sync.occlusion_entity.take() {
+                commands.entity(entity).despawn();
+            }
+            let occlusion_symbols = symbols_for_occlusion(&symbols);
+            let occlusion_build = sync
+                .occlusion_material
+                .is_some()
+                .then(|| build_symbol_text(&occlusion_symbols, &sync.atlas, camera_origin))
+                .flatten();
+            if let (Some(build), Some(material)) =
+                (occlusion_build, sync.occlusion_material.clone())
+            {
+                let backward = camera
+                    .iter()
+                    .next()
+                    .map(|transform| transform.rotation * Vec3::Z * 0.01)
+                    .unwrap_or_default();
+                let entity = commands
+                    .spawn((
+                        Mesh3d(meshes.add(symbol_text_mesh(build))),
+                        MeshMaterial3d(material),
+                        Transform::from_translation(backward + Vec3::Z * SYMBOL_Z_BIAS),
+                        Visibility::default(),
+                        SymbolTextEntity {
+                            spawn_origin: camera_origin,
+                        },
+                        SymbolTextOcclusionEntity,
+                    ))
+                    .id();
+                sync.occlusion_entity = Some(entity);
             }
             let build = sync
                 .material
@@ -141,13 +186,22 @@ pub fn sync_symbol_text(
         sync.last_symbols = Some(symbols);
     }
 
-    for (label, mut transform) in existing.iter_mut() {
+    let backward = camera
+        .iter()
+        .next()
+        .map(|transform| transform.rotation * Vec3::Z * 0.01)
+        .unwrap_or_default();
+    for (label, occlusion_fallback, mut transform) in existing.iter_mut() {
         let offset = label.spawn_origin - camera_origin;
         transform.translation = Vec3::new(
             offset.x as f32,
             offset.y as f32,
             offset.z as f32 + SYMBOL_Z_BIAS,
-        );
+        ) + if occlusion_fallback.is_some() {
+            backward
+        } else {
+            Vec3::ZERO
+        };
     }
 }
 
@@ -201,8 +255,22 @@ fn symbols_fingerprint(symbols: &[PlacedSymbol]) -> u64 {
         ] {
             value.map(f32::to_bits).hash(&mut hasher);
         }
+        symbol.occluded_opacity.to_bits().hash(&mut hasher);
     }
     hasher.finish()
+}
+
+fn symbols_for_occlusion(symbols: &[PlacedSymbol]) -> Vec<PlacedSymbol> {
+    symbols
+        .iter()
+        .filter(|symbol| symbol.visible && symbol.opacity > 0.0 && symbol.occluded_opacity > 0.0)
+        .cloned()
+        .map(|mut symbol| {
+            symbol.opacity *= symbol.occluded_opacity;
+            symbol.halo_color[3] *= symbol.occluded_opacity;
+            symbol
+        })
+        .collect()
 }
 
 /// Lay out the labels against `atlas` and build camera-relative glyph quads.

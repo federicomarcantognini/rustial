@@ -10,7 +10,8 @@ A scientific-grade precision geospatial library written in pure Rust.
 - **Multiple renderers**: pure WGPU, Bevy Engine, and Scena scene-graph backends
 - **Framework-agnostic engine** � embed in any application, no windowing dependency
 - **Terrain elevation** with displaced mesh rendering, hillshade, and elevation queries
-- **Vector data layers** with GeoJSON parsing, polygon tessellation, and terrain draping
+- **Vector data layers** with GeoJSON parsing, polygon tessellation, terrain draping,
+  host-pinned labels, collision placement, route casings, and direction arrows
 - **Vector uploads** from GeoJSON, GeoPackage, Shapefile parts and ZIPs, with
   EPSG/WKT reprojection, DBF code pages, WGS84 extents, and independent ENU metres
 - **3D model placement** with altitude modes (Absolute, RelativeToGround, ClampToGround)
@@ -38,20 +39,20 @@ enabled through its feature flags and re-exported from it.
 
 ```toml
 [dependencies]
-rustial = { git = "https://github.com/federicomarcantognini/rustial.git", tag = "v0.6.0", features = ["gltf", "obj"] }
+rustial = { git = "https://github.com/federicomarcantognini/rustial.git", tag = "v0.7.0", features = ["gltf", "obj"] }
 
 # Rustial ships fixed wgpu/naga/Bevy crates under `patches/`. Cargo never applies
 # `[patch]` sections declared by dependencies, so applications must repeat this
 # block. Keep every line on the same tag as the `rustial` dependency.
 [patch.crates-io]
-wgpu = { git = "https://github.com/federicomarcantognini/rustial.git", tag = "v0.6.0" }
-naga = { git = "https://github.com/federicomarcantognini/rustial.git", tag = "v0.6.0" }
+wgpu = { git = "https://github.com/federicomarcantognini/rustial.git", tag = "v0.7.0" }
+naga = { git = "https://github.com/federicomarcantognini/rustial.git", tag = "v0.7.0" }
 # Only with the `bevy-renderer` feature (Cargo warns about unused patches otherwise):
-bevy_render  = { git = "https://github.com/federicomarcantognini/rustial.git", tag = "v0.6.0" }
-bevy_pbr     = { git = "https://github.com/federicomarcantognini/rustial.git", tag = "v0.6.0" }
+bevy_render  = { git = "https://github.com/federicomarcantognini/rustial.git", tag = "v0.7.0" }
+bevy_pbr     = { git = "https://github.com/federicomarcantognini/rustial.git", tag = "v0.7.0" }
 # Only when the application itself depends on these crates:
-bevy_egui        = { git = "https://github.com/federicomarcantognini/rustial.git", tag = "v0.6.0" }
-bevy_mod_outline = { git = "https://github.com/federicomarcantognini/rustial.git", tag = "v0.6.0" }
+bevy_egui        = { git = "https://github.com/federicomarcantognini/rustial.git", tag = "v0.7.0" }
+bevy_mod_outline = { git = "https://github.com/federicomarcantognini/rustial.git", tag = "v0.7.0" }
 ```
 
 The repository is private: Cargo must fetch through the system `git` so your
@@ -110,7 +111,9 @@ local-scale maps and set an application-specific HTTP user agent; see
 
 | Document | Description |
 |---|---|
-| [`docs/geographic-host-integration.md`](docs/geographic-host-integration.md) | Metre-authored frames/models, Bevy viewport routing, same-frame picking, and elevated camera targets. |
+| [`docs/geographic-host-integration.md`](docs/geographic-host-integration.md) | Metre-authored frames/models, viewport-local projection, pinned labels, Bevy routing, same-frame picking, and elevated camera targets. |
+| [`docs/route-line-rendering.md`](docs/route-line-rendering.md) | Route-line casings, repeated direction arrows, and depth policies in both renderers. |
+| [`docs/migration-v0.5.1-to-v0.6.0.md`](docs/migration-v0.5.1-to-v0.6.0.md) | Bevy lighting-unit conversion, exposure defaults, and tonemapping. |
 | [`crates/rustial-engine/README.md`](crates/rustial-engine/README.md#vector-dataset-import) | EPSG/WKT imports, uploaded bytes, Shapefile encoding/options, WGS84 extents, and map-independent local metres. |
 | [`docs/attribution-and-tile-sources.md`](docs/attribution-and-tile-sources.md) | Attribution overlay, application user-agent requirements, and the Natural Earth default's zoom-6 limit. |
 | [`docs/roadmap.md`](docs/roadmap.md) | Unified v1.0 roadmap: support contract (source families, formats, projections, camera modes), performance envelope, completed milestones, and open work items. |

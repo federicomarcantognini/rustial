@@ -355,6 +355,8 @@ fn symbol_candidates(count: usize) -> Vec<SymbolCandidate> {
                 allow_overlap: false,
                 ignore_placement: false,
                 sort_key: Some(i as f32),
+                placement_z_index: None,
+                placement_priority: None,
                 radial_offset: None,
                 variable_anchor_offsets: None,
                 text_max_width: Some(10.0),
@@ -371,6 +373,7 @@ fn symbol_candidates(count: usize) -> Vec<SymbolCandidate> {
                 offset_px: [0.0, 0.0],
                 fill_color: [0.0, 0.0, 0.0, 1.0],
                 halo_color: [1.0, 1.0, 1.0, 1.0],
+                occluded_opacity: 0.0,
             }
         })
         .collect()

@@ -10,8 +10,9 @@
 
 use bevy::mesh::{MeshVertexAttribute, VertexFormat};
 use bevy::prelude::*;
-use bevy::render::render_resource::{AsBindGroup, ShaderType};
+use bevy::render::render_resource::{AsBindGroup, CompareFunction, ShaderType};
 use bevy::shader::ShaderRef;
+use rustial_engine::OverlayDepthPolicy;
 
 /// Per-vertex line data `(normal.x, normal.y, line_distance, cap_join)`.
 ///
@@ -53,10 +54,39 @@ impl LineUniforms {
 /// Meshes must carry `ATTRIBUTE_POSITION`, `ATTRIBUTE_COLOR` and
 /// [`ATTRIBUTE_LINE_DATA`].
 #[derive(Asset, AsBindGroup, TypePath, Debug, Clone, Default)]
+#[bind_group_data(LineMaterialKey)]
 pub struct VectorLineMaterial {
     /// Per-layer uniform block bound at slot 0.
     #[uniform(0)]
     pub uniforms: LineUniforms,
+    /// Scene-depth behavior for this line layer.
+    pub depth_policy: OverlayDepthPolicy,
+}
+
+/// Bevy pipeline specialization key for line depth behavior.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct LineMaterialKey {
+    depth_policy: u8,
+}
+
+impl From<&VectorLineMaterial> for LineMaterialKey {
+    fn from(material: &VectorLineMaterial) -> Self {
+        Self {
+            depth_policy: match material.depth_policy {
+                OverlayDepthPolicy::DepthTest => 0,
+                OverlayDepthPolicy::DepthTestWithBias => 1,
+                OverlayDepthPolicy::AlwaysOnTop => 2,
+            },
+        }
+    }
+}
+
+fn line_depth_settings(policy: OverlayDepthPolicy) -> (CompareFunction, i32) {
+    match policy {
+        OverlayDepthPolicy::DepthTest => (CompareFunction::GreaterEqual, 0),
+        OverlayDepthPolicy::DepthTestWithBias => (CompareFunction::GreaterEqual, 1_000),
+        OverlayDepthPolicy::AlwaysOnTop => (CompareFunction::Always, 0),
+    }
 }
 
 impl Material for VectorLineMaterial {
@@ -93,6 +123,47 @@ impl Material for VectorLineMaterial {
         ])?;
         descriptor.vertex.buffers = vec![vertex_layout];
         descriptor.primitive.cull_mode = None;
+        if let Some(depth) = descriptor.depth_stencil.as_mut() {
+            let policy = match _key.bind_group_data.depth_policy {
+                0 => OverlayDepthPolicy::DepthTest,
+                1 => OverlayDepthPolicy::DepthTestWithBias,
+                _ => OverlayDepthPolicy::AlwaysOnTop,
+            };
+            let (depth_compare, depth_bias) = line_depth_settings(policy);
+            depth.depth_write_enabled = Some(false);
+            depth.depth_compare = Some(depth_compare);
+            depth.bias.constant = depth_bias;
+        }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn line_material_pipeline_key_tracks_depth_policy() {
+        let depth_test = VectorLineMaterial {
+            uniforms: LineUniforms::default(),
+            depth_policy: OverlayDepthPolicy::DepthTest,
+        };
+        let on_top = VectorLineMaterial {
+            depth_policy: OverlayDepthPolicy::AlwaysOnTop,
+            ..depth_test.clone()
+        };
+
+        assert_ne!(
+            LineMaterialKey::from(&depth_test),
+            LineMaterialKey::from(&on_top)
+        );
+        assert_eq!(
+            line_depth_settings(OverlayDepthPolicy::AlwaysOnTop).0,
+            CompareFunction::Always
+        );
+        assert_eq!(
+            line_depth_settings(OverlayDepthPolicy::DepthTestWithBias).1,
+            1_000
+        );
     }
 }

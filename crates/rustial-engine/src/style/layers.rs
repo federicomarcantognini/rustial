@@ -18,6 +18,7 @@ use crate::symbols::{
     SymbolWritingMode,
 };
 use crate::tile_manager::TileSelectionConfig;
+use crate::visualization::OverlayDepthPolicy;
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -293,6 +294,16 @@ pub struct LineStyleLayer {
     pub miter_limit: f32,
     /// Optional dash pattern `[dash, gap, …]` in pixels.
     pub dash_array: Option<Vec<f32>>,
+    /// Optional outer casing color; rendered behind the primary line stroke.
+    pub casing_color: Option<[f32; 4]>,
+    /// Additional casing half-width in screen pixels.
+    pub casing_width: f32,
+    /// Repeated direction-arrow spacing in screen pixels; zero disables arrows.
+    pub direction_arrow_spacing: f32,
+    /// Direction-arrow length in screen pixels; zero disables arrows.
+    pub direction_arrow_size: f32,
+    /// Depth behavior for this line layer.
+    pub depth_policy: OverlayDepthPolicy,
     /// Optional colour ramp evaluated along the line's length.
     ///
     /// When set, per-vertex colours are overridden by the gradient
@@ -322,6 +333,11 @@ impl LineStyleLayer {
             line_join: LineJoin::default(),
             miter_limit: 2.0,
             dash_array: None,
+            casing_color: None,
+            casing_width: 0.0,
+            direction_arrow_spacing: 0.0,
+            direction_arrow_size: 0.0,
+            depth_policy: OverlayDepthPolicy::DepthTest,
             line_gradient: None,
             line_pattern: None,
         }
@@ -1363,6 +1379,11 @@ pub(crate) fn vector_style_from_line_layer(
     style.eval_zoom = ctx.zoom;
     style.line_gradient = layer.line_gradient.clone();
     style.line_pattern = layer.line_pattern.clone();
+    style.line_casing_color = layer.casing_color;
+    style.line_casing_width = layer.casing_width;
+    style.line_arrow_spacing = layer.direction_arrow_spacing;
+    style.line_arrow_size = layer.direction_arrow_size;
+    style.line_depth_policy = layer.depth_policy;
     style
 }
 
@@ -1563,6 +1584,11 @@ pub fn line_style_with_state(
     );
     style.line_gradient = layer.line_gradient.clone();
     style.line_pattern = layer.line_pattern.clone();
+    style.line_casing_color = layer.casing_color;
+    style.line_casing_width = layer.casing_width;
+    style.line_arrow_spacing = layer.direction_arrow_spacing;
+    style.line_arrow_size = layer.direction_arrow_size;
+    style.line_depth_policy = layer.depth_policy;
     style
 }
 

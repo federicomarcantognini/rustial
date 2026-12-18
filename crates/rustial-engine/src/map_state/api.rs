@@ -1021,6 +1021,36 @@ impl MapState {
         self.replace_or_push_named_layer(&name, layer);
     }
 
+    /// Insert or replace a named layer of host-submitted map-anchored labels.
+    ///
+    /// Labels are validated atomically before an existing layer is changed.
+    /// Their `priority` controls collision placement order within the layer;
+    /// use [`MapLabelLayer::set_z_index`](crate::MapLabelLayer::set_z_index)
+    /// when constructing a layer directly to order it relative to other
+    /// hosted labels and style symbols.
+    pub fn set_labels(
+        &mut self,
+        name: impl Into<String>,
+        labels: Vec<crate::layers::MapLabel>,
+    ) -> Result<(), crate::layers::MapLabelError> {
+        let name = name.into();
+        if let Some(index) = self.layers.index_of(&name) {
+            if let Some(layer) = self.layers.get_mut(index) {
+                if let Some(existing) = layer
+                    .as_any_mut()
+                    .downcast_mut::<crate::layers::MapLabelLayer>()
+                {
+                    existing.set_labels(labels)?;
+                    self.touch_layers();
+                    return Ok(());
+                }
+            }
+        }
+        let layer = Box::new(crate::layers::MapLabelLayer::new(name.clone(), labels)?);
+        self.replace_or_push_named_layer(&name, layer);
+        Ok(())
+    }
+
     /// Insert or replace a named camera-facing halo visualization layer.
     pub fn set_halos(
         &mut self,

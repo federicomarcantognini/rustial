@@ -699,6 +699,10 @@ pub struct SymbolCandidate {
     /// Lower keys are placed first. `None` means the candidate keeps source
     /// order relative to other unsorted symbols.
     pub sort_key: Option<f32>,
+    /// Optional host-layer z-order for map-anchored labels.
+    pub placement_z_index: Option<i32>,
+    /// Optional host-label priority; lower values are placed first.
+    pub placement_priority: Option<i32>,
     /// Optional radial offset measured in symbol-size units.
     pub radial_offset: Option<f32>,
     /// Explicit per-anchor offsets for variable anchor placement.
@@ -723,6 +727,9 @@ pub struct SymbolCandidate {
     pub fill_color: [f32; 4],
     /// Halo colour used for placeholder rendering.
     pub halo_color: [f32; 4],
+    /// Opacity of a renderer-owned always-on-top copy when the depth-tested
+    /// symbol is occluded. Zero disables the fallback.
+    pub occluded_opacity: f32,
 }
 
 impl SymbolCandidate {
@@ -848,6 +855,9 @@ pub struct PlacedSymbol {
     pub fill_color: [f32; 4],
     /// Placeholder halo colour used by current renderers.
     pub halo_color: [f32; 4],
+    /// Opacity of a renderer-owned always-on-top copy when the depth-tested
+    /// symbol is occluded. Zero means normal depth-tested rendering only.
+    pub occluded_opacity: f32,
     /// Fade opacity in `[0, 1]`.
     pub opacity: f32,
     /// Whether the symbol survived collision placement this frame.
@@ -941,6 +951,8 @@ impl PlacedSymbol {
             allow_overlap: true,
             ignore_placement: false,
             sort_key: None,
+            placement_z_index: None,
+            placement_priority: None,
             radial_offset: self.radial_offset,
             variable_anchor_offsets: None,
             text_max_width: self.text_max_width,
@@ -953,6 +965,7 @@ impl PlacedSymbol {
             offset_px: self.offset_px,
             fill_color: self.fill_color,
             halo_color: self.halo_color,
+            occluded_opacity: self.occluded_opacity,
         }
         .dependencies()
     }
@@ -1013,8 +1026,27 @@ impl SymbolPlacementEngine {
         dt_seconds: f64,
         viewport_bounds: Option<&WorldBounds>,
     ) -> Vec<PlacedSymbol> {
+        self.place_candidate_slices(
+            &[candidates],
+            projection,
+            meters_per_pixel,
+            dt_seconds,
+            viewport_bounds,
+        )
+    }
+
+    /// Place candidates from multiple owned/cache-backed sources without
+    /// copying their symbol data into a temporary combined vector.
+    pub(crate) fn place_candidate_slices(
+        &mut self,
+        candidate_slices: &[&[SymbolCandidate]],
+        projection: CameraProjection,
+        meters_per_pixel: f64,
+        dt_seconds: f64,
+        viewport_bounds: Option<&WorldBounds>,
+    ) -> Vec<PlacedSymbol> {
         let dt = dt_seconds.max(0.0) as f32;
-        let grouped_candidates = Self::group_symbol_candidates(candidates, meters_per_pixel);
+        let grouped_candidates = Self::group_symbol_candidates(candidate_slices, meters_per_pixel);
         let mut result = Vec::new();
         // Uniform-grid spatial index over accepted collision boxes replaces
         // the previous O(n²) brute-force scan. Cell size is tied to
@@ -1165,6 +1197,7 @@ impl SymbolPlacementEngine {
                 size_px: selected_candidate.size_px,
                 fill_color: selected_candidate.fill_color,
                 halo_color: selected_candidate.halo_color,
+                occluded_opacity: selected_candidate.occluded_opacity,
                 opacity,
                 visible,
                 glyph_quads: Vec::new(),
@@ -1185,13 +1218,13 @@ impl SymbolPlacementEngine {
     /// full pair does not fit, while still keeping fade state keyed by the shared
     /// cross-tile placement identity.
     fn group_symbol_candidates<'a>(
-        candidates: &'a [SymbolCandidate],
+        candidate_slices: &[&'a [SymbolCandidate]],
         meters_per_pixel: f64,
     ) -> Vec<(String, Vec<&'a SymbolCandidate>)> {
         let mut grouped: Vec<(String, Vec<&'a SymbolCandidate>)> = Vec::new();
         let mut group_indexes: HashMap<String, usize> = HashMap::new();
 
-        for candidate in candidates {
+        for candidate in candidate_slices.iter().flat_map(|slice| slice.iter()) {
             let placement_id = candidate.dedupe_key(meters_per_pixel);
             let group_key = format!("{}|{}", placement_id, candidate.placement_group_id);
             if let Some(index) = group_indexes.get(&group_key).copied() {
@@ -1207,7 +1240,38 @@ impl SymbolPlacementEngine {
         // variants together while still honoring the requested inter-symbol
         // priority. When no sort keys are present, retain the original source
         // order to preserve the engine's existing behavior.
-        if grouped.iter().any(|(_, variants)| {
+        let has_host_order = grouped.iter().any(|(_, variants)| {
+            variants
+                .first()
+                .is_some_and(|candidate| candidate.placement_z_index.is_some())
+        });
+        if has_host_order {
+            grouped.sort_by(|(_, a_variants), (_, b_variants)| {
+                let a = a_variants.first();
+                let b = b_variants.first();
+                let a_z = a
+                    .and_then(|candidate| candidate.placement_z_index)
+                    .unwrap_or(0);
+                let b_z = b
+                    .and_then(|candidate| candidate.placement_z_index)
+                    .unwrap_or(0);
+                let a_priority = a
+                    .and_then(|candidate| candidate.placement_priority)
+                    .map(f64::from)
+                    .or_else(|| a.and_then(|candidate| candidate.sort_key).map(f64::from))
+                    .unwrap_or(0.0);
+                let b_priority = b
+                    .and_then(|candidate| candidate.placement_priority)
+                    .map(f64::from)
+                    .or_else(|| b.and_then(|candidate| candidate.sort_key).map(f64::from))
+                    .unwrap_or(0.0);
+                a_z.cmp(&b_z).then_with(|| {
+                    a_priority
+                        .partial_cmp(&b_priority)
+                        .unwrap_or(std::cmp::Ordering::Equal)
+                })
+            });
+        } else if grouped.iter().any(|(_, variants)| {
             variants
                 .first()
                 .and_then(|candidate| candidate.sort_key)
@@ -2157,6 +2221,8 @@ mod tests {
             allow_overlap: false,
             ignore_placement: false,
             sort_key: None,
+            placement_z_index: None,
+            placement_priority: None,
             radial_offset: None,
             variable_anchor_offsets: None,
             text_max_width: None,
@@ -2169,6 +2235,7 @@ mod tests {
             offset_px: [0.0, 0.0],
             fill_color: [1.0, 1.0, 1.0, 1.0],
             halo_color: [0.0, 0.0, 0.0, 1.0],
+            occluded_opacity: 0.0,
         }
     }
 
@@ -2517,6 +2584,50 @@ mod tests {
     }
 
     #[test]
+    fn hosted_label_priority_collides_with_style_symbols_and_propagates_occlusion_opacity() {
+        let mut style_symbol = candidate("style", 0.0, "Style");
+        style_symbol.size_px = 24.0;
+        let mut hosted_label =
+            crate::layers::MapLabel::new("host", GeoCoord::from_lat_lon(0.0, 0.0), "Host");
+        hosted_label.priority = -1;
+        hosted_label.occluded_opacity = 0.35;
+        let hosted_layer =
+            crate::layers::MapLabelLayer::new("host-labels", vec![hosted_label]).unwrap();
+        let hosted_candidates = hosted_layer.symbol_candidates();
+        let mut lower_label =
+            crate::layers::MapLabel::new("lower", GeoCoord::from_lat_lon(0.0, 0.0), "Lower");
+        lower_label.priority = i32::MIN;
+        let mut lower_layer =
+            crate::layers::MapLabelLayer::new("lower-labels", vec![lower_label]).unwrap();
+        lower_layer.set_z_index(1);
+        let lower_candidates = lower_layer.symbol_candidates();
+
+        let mut engine = SymbolPlacementEngine::new();
+        let placed = engine.place_candidate_slices(
+            &[
+                std::slice::from_ref(&style_symbol),
+                &hosted_candidates,
+                &lower_candidates,
+            ],
+            CameraProjection::WebMercator,
+            1.0,
+            1.0,
+            None,
+        );
+        let hosted = placed
+            .iter()
+            .find(|symbol| symbol.feature_id == "host")
+            .expect("host label placement");
+        assert!(hosted.visible);
+        assert_eq!(
+            placed.len(),
+            1,
+            "z/priority order should place one winner against style and hosted labels"
+        );
+        assert_eq!(hosted.occluded_opacity, 0.35);
+    }
+
+    #[test]
     fn asset_registry_rebuilds_from_visible_symbols() {
         let mut registry = SymbolAssetRegistry::new();
         let mut engine = SymbolPlacementEngine::new();
@@ -2542,6 +2653,8 @@ mod tests {
                 allow_overlap: true,
                 ignore_placement: false,
                 sort_key: None,
+                placement_z_index: None,
+                placement_priority: None,
                 radial_offset: None,
                 variable_anchor_offsets: None,
                 text_max_width: None,
@@ -2554,6 +2667,7 @@ mod tests {
                 offset_px: [0.0, 0.0],
                 fill_color: [1.0, 1.0, 1.0, 1.0],
                 halo_color: [0.0, 0.0, 0.0, 1.0],
+                occluded_opacity: 0.0,
             }],
             CameraProjection::WebMercator,
             1.0,

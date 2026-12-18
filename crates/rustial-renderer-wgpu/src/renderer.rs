@@ -186,6 +186,21 @@ impl SymbolIconBatchCacheKey {
     }
 }
 
+fn symbols_for_occlusion(
+    symbols: &[rustial_engine::symbols::PlacedSymbol],
+) -> Vec<rustial_engine::symbols::PlacedSymbol> {
+    symbols
+        .iter()
+        .filter(|symbol| symbol.visible && symbol.opacity > 0.0 && symbol.occluded_opacity > 0.0)
+        .cloned()
+        .map(|mut symbol| {
+            symbol.opacity *= symbol.occluded_opacity;
+            symbol.halo_color[3] *= symbol.occluded_opacity;
+            symbol
+        })
+        .collect()
+}
+
 struct SharedTerrainGridMesh {
     vertex_buffer: wgpu::Buffer,
     index_buffer: wgpu::Buffer,
@@ -1129,6 +1144,7 @@ fn hash_placed_symbols(
         hash_f32_slice(&symbol.fill_color, hasher);
         hash_f32_slice(&symbol.halo_color, hasher);
         symbol.opacity.to_bits().hash(hasher);
+        symbol.occluded_opacity.to_bits().hash(hasher);
         symbol.visible.hash(hasher);
     }
 }
@@ -1530,6 +1546,8 @@ pub struct WgpuMapRenderer {
     cached_heatmap_batches: Vec<Option<HeatmapBatchEntry>>,
     /// Cached symbol batch GPU buffers from the previous frame.
     cached_symbol_batch: Option<SymbolBatchEntry>,
+    /// Always-on-top dim copy used beneath occluded labels.
+    cached_occlusion_symbol_batch: Option<SymbolBatchEntry>,
     /// GPU glyph atlas texture and view for the symbol pipeline.
     symbol_atlas_texture: Option<(wgpu::Texture, wgpu::TextureView)>,
     /// Symbol atlas bind group (group 1: texture + sampler).
@@ -1550,6 +1568,8 @@ pub struct WgpuMapRenderer {
     symbol_icon_provider_revision: u64,
     /// Cached textured icon batches.
     cached_symbol_icon_batches: Vec<CachedSymbolIconBatch>,
+    /// Always-on-top dim copies used beneath occluded icons.
+    cached_occlusion_symbol_icon_batches: Vec<CachedSymbolIconBatch>,
     /// GPU textures shared by icon draw batches that reference the same image.
     cached_symbol_icon_textures: HashMap<SymbolIconTextureKey, Arc<CachedSymbolIconTexture>>,
     /// Cache key for the current icon batches.
@@ -2482,6 +2502,7 @@ impl WgpuMapRenderer {
             cached_circle_batches: Vec::new(),
             cached_heatmap_batches: Vec::new(),
             cached_symbol_batch: None,
+            cached_occlusion_symbol_batch: None,
             symbol_atlas_texture: None,
             symbol_atlas_bind_group: None,
             symbol_atlas_cache_key: None,
@@ -2492,6 +2513,7 @@ impl WgpuMapRenderer {
             symbol_icon_provider: SymbolIconProvider::default(),
             symbol_icon_provider_revision: 0,
             cached_symbol_icon_batches: Vec::new(),
+            cached_occlusion_symbol_icon_batches: Vec::new(),
             cached_symbol_icon_textures: HashMap::new(),
             symbol_icon_batch_cache_key: None,
             missing_symbol_icon_ids: std::collections::HashSet::new(),
@@ -2553,6 +2575,7 @@ impl WgpuMapRenderer {
         self.symbol_atlas_texture = None;
         self.symbol_atlas_bind_group = None;
         self.cached_symbol_batch = None;
+        self.cached_occlusion_symbol_batch = None;
         self.symbol_atlas_cache_key = None;
         self.symbol_batch_cache_key = None;
     }
@@ -2565,6 +2588,7 @@ impl WgpuMapRenderer {
         self.symbol_icon_provider = provider;
         self.symbol_icon_provider_revision = self.symbol_icon_provider_revision.wrapping_add(1);
         self.cached_symbol_icon_batches.clear();
+        self.cached_occlusion_symbol_icon_batches.clear();
         self.cached_symbol_icon_textures.clear();
         self.symbol_icon_batch_cache_key = None;
         self.missing_symbol_icon_ids.clear();
@@ -3895,6 +3919,7 @@ impl WgpuMapRenderer {
                 // Keep atlas resources alive for reuse, but drop draw buffers for
                 // this frame because there is no symbol geometry to render.
                 self.cached_symbol_batch = None;
+                self.cached_occlusion_symbol_batch = None;
                 self.symbol_batch_cache_key = None;
             } else {
                 let atlas_cache_key =
@@ -3993,6 +4018,18 @@ impl WgpuMapRenderer {
                     self.cached_symbol_batch = build_symbol_batch(
                         params.device,
                         &laid_out_symbols,
+                        &self.symbol_glyph_atlas,
+                        scene_camera_origin,
+                        self.symbol_glyph_atlas.render_em_px(),
+                    );
+                    let mut occlusion_symbols = symbols_for_occlusion(symbols);
+                    rustial_engine::symbols::layout_symbol_glyphs(
+                        &mut occlusion_symbols,
+                        &self.symbol_glyph_atlas,
+                    );
+                    self.cached_occlusion_symbol_batch = build_symbol_batch(
+                        params.device,
+                        &occlusion_symbols,
                         &self.symbol_glyph_atlas,
                         scene_camera_origin,
                         self.symbol_glyph_atlas.render_em_px(),
@@ -4587,8 +4624,12 @@ impl WgpuMapRenderer {
                             &self.cached_fill_extrusion_batches,
                         );
                     }
-                    self.render_line_batches(&mut pass, &self.cached_line_batches);
-                    self.render_line_pattern_batches(&mut pass, &self.cached_line_pattern_batches);
+                    self.render_line_batches(&mut pass, &self.cached_line_batches, false);
+                    self.render_line_pattern_batches(
+                        &mut pass,
+                        &self.cached_line_pattern_batches,
+                        false,
+                    );
                     self.render_circle_batches(&mut pass, &self.cached_circle_batches);
                     // Heatmap is now rendered in its own two-pass pipeline
                     // (HeatmapAccumulation → HeatmapColormap) rather than
@@ -4597,12 +4638,26 @@ impl WgpuMapRenderer {
                     // Basic markers sit with the symbol family: after the
                     // geometry layers, just before placed text/icon glyphs.
                     self.render_symbol_marker_batches(&mut pass);
-                    self.render_symbol_icon_batches(&mut pass);
-                    self.render_symbol_batch(&mut pass);
 
                     if !ground_translucent && !frame.models.is_empty() {
                         self.render_models(&mut pass, &frame.models);
                     }
+
+                    // Draw each opted-in label's dim fallback first with no
+                    // depth test, then its ordinary depth-tested geometry.
+                    self.render_symbol_icon_batches(&mut pass, true);
+                    self.render_symbol_batch(&mut pass, true);
+                    self.render_symbol_icon_batches(&mut pass, false);
+                    self.render_symbol_batch(&mut pass, false);
+                    // Always-on-top lines are deferred until every scene
+                    // primitive (including models and placed symbols) has
+                    // been drawn, matching the overlay policy's contract.
+                    self.render_line_batches(&mut pass, &self.cached_line_batches, true);
+                    self.render_line_pattern_batches(
+                        &mut pass,
+                        &self.cached_line_pattern_batches,
+                        true,
+                    );
                 }
                 PainterPass::HeatmapAccumulation => {
                     // Pass 1: Render Gaussian-weighted heatmap points into
@@ -5368,14 +5423,18 @@ impl WgpuMapRenderer {
         &'a self,
         pass: &mut wgpu::RenderPass<'a>,
         batches: &'a [Option<LineBatchEntry>],
+        on_top_pass: bool,
     ) {
-        let mut pipeline_set = false;
+        let mut active_policy = None;
 
         for batch in batches.iter().flatten() {
-            if !pipeline_set {
-                pass.set_pipeline(&self.line_pipeline.pipeline);
+            if (batch.depth_policy == OverlayDepthPolicy::AlwaysOnTop) != on_top_pass {
+                continue;
+            }
+            if active_policy != Some(batch.depth_policy) {
+                pass.set_pipeline(self.line_pipeline.pipeline(batch.depth_policy));
                 pass.set_bind_group(0, &self.line_uniform_bind_group, &[]);
-                pipeline_set = true;
+                active_policy = Some(batch.depth_policy);
             }
             // Dash/gap/cap style differs per layer, so group 1 is rebound
             // for every batch.
@@ -5391,9 +5450,13 @@ impl WgpuMapRenderer {
         &'a self,
         pass: &mut wgpu::RenderPass<'a>,
         batches: &'a [Option<LinePatternBatchEntry>],
+        on_top_pass: bool,
     ) {
         for batch in batches.iter().flatten() {
-            pass.set_pipeline(&self.line_pattern_pipeline.pipeline);
+            if (batch.depth_policy == OverlayDepthPolicy::AlwaysOnTop) != on_top_pass {
+                continue;
+            }
+            pass.set_pipeline(self.line_pattern_pipeline.pipeline(batch.depth_policy));
             pass.set_bind_group(0, &batch.uniform_bind_group, &[]);
             pass.set_bind_group(1, &batch.texture_bind_group, &[]);
             pass.set_vertex_buffer(0, batch.vertex_buffer.slice(..));
@@ -5665,6 +5728,29 @@ impl WgpuMapRenderer {
             return;
         }
 
+        let occlusion_symbols = symbols_for_occlusion(symbols);
+        let (normal_batches, mut used_texture_keys) =
+            self.build_symbol_icon_batches_for(device, queue, symbols, camera_origin);
+        let (occlusion_batches, occlusion_texture_keys) =
+            self.build_symbol_icon_batches_for(device, queue, &occlusion_symbols, camera_origin);
+        used_texture_keys.extend(occlusion_texture_keys);
+        self.cached_symbol_icon_textures
+            .retain(|key, _| used_texture_keys.contains(key));
+        self.cached_symbol_icon_batches = normal_batches;
+        self.cached_occlusion_symbol_icon_batches = occlusion_batches;
+        self.symbol_icon_batch_cache_key = Some(cache_key);
+    }
+
+    fn build_symbol_icon_batches_for(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        symbols: &[rustial_engine::symbols::PlacedSymbol],
+        camera_origin: DVec3,
+    ) -> (
+        Vec<CachedSymbolIconBatch>,
+        std::collections::HashSet<SymbolIconTextureKey>,
+    ) {
         let mut groups = Vec::<(
             SymbolIconTextureKey,
             Vec<(&rustial_engine::symbols::PlacedSymbol, &SymbolIconTexture)>,
@@ -5792,19 +5878,30 @@ impl WgpuMapRenderer {
             });
         }
 
-        self.cached_symbol_icon_textures
-            .retain(|key, _| used_texture_keys.contains(key));
-        self.cached_symbol_icon_batches = next_batches;
-        self.symbol_icon_batch_cache_key = Some(cache_key);
+        (next_batches, used_texture_keys)
     }
 
-    fn render_symbol_icon_batches<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>) {
-        if self.cached_symbol_icon_batches.is_empty() {
+    fn render_symbol_icon_batches<'a>(
+        &'a self,
+        pass: &mut wgpu::RenderPass<'a>,
+        occlusion_fallback: bool,
+    ) {
+        let batches = if occlusion_fallback {
+            &self.cached_occlusion_symbol_icon_batches
+        } else {
+            &self.cached_symbol_icon_batches
+        };
+        if batches.is_empty() {
             return;
         }
-        pass.set_pipeline(&self.symbol_icon_pipeline.pipeline);
+        let pipeline = if occlusion_fallback {
+            &self.symbol_icon_pipeline.occlusion_pipeline
+        } else {
+            &self.symbol_icon_pipeline.pipeline
+        };
+        pass.set_pipeline(pipeline);
         pass.set_bind_group(0, &self.symbol_uniform_bind_group, &[]);
-        for batch in &self.cached_symbol_icon_batches {
+        for batch in batches {
             pass.set_bind_group(1, &batch.texture.bind_group, &[]);
             pass.set_vertex_buffer(0, batch.vertex_buffer.slice(..));
             pass.set_index_buffer(batch.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
@@ -5812,8 +5909,16 @@ impl WgpuMapRenderer {
         }
     }
 
-    fn render_symbol_batch<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>) {
-        let batch = match &self.cached_symbol_batch {
+    fn render_symbol_batch<'a>(
+        &'a self,
+        pass: &mut wgpu::RenderPass<'a>,
+        occlusion_fallback: bool,
+    ) {
+        let batch = match if occlusion_fallback {
+            &self.cached_occlusion_symbol_batch
+        } else {
+            &self.cached_symbol_batch
+        } {
             Some(b) => b,
             None => return,
         };
@@ -5822,7 +5927,12 @@ impl WgpuMapRenderer {
             None => return,
         };
 
-        pass.set_pipeline(&self.symbol_pipeline.pipeline);
+        let pipeline = if occlusion_fallback {
+            &self.symbol_pipeline.occlusion_pipeline
+        } else {
+            &self.symbol_pipeline.pipeline
+        };
+        pass.set_pipeline(pipeline);
         pass.set_bind_group(0, &self.symbol_uniform_bind_group, &[]);
         pass.set_bind_group(1, atlas_bg, &[]);
         pass.set_vertex_buffer(0, batch.vertex_buffer.slice(..));
@@ -9292,9 +9402,23 @@ mod tests {
             fill_color: [1.0, 1.0, 1.0, 1.0],
             halo_color: [0.0, 0.0, 0.0, 1.0],
             opacity: 1.0,
+            occluded_opacity: 0.0,
             visible: true,
             glyph_quads: Vec::new(),
         }
+    }
+
+    #[test]
+    fn occlusion_symbol_copy_dims_fill_and_halo() {
+        let mut symbol = test_symbol("harbor", "Harbor", "Noto Sans");
+        symbol.opacity = 0.8;
+        symbol.occluded_opacity = 0.25;
+        symbol.halo_color[3] = 0.6;
+
+        let dimmed = symbols_for_occlusion(&[symbol]);
+        assert_eq!(dimmed.len(), 1);
+        assert!((dimmed[0].opacity - 0.2).abs() < f32::EPSILON);
+        assert!((dimmed[0].halo_color[3] - 0.15).abs() < f32::EPSILON);
     }
 
     fn vector_batch_cache_needs_rebuild(

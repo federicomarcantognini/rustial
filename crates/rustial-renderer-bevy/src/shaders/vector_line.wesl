@@ -64,7 +64,8 @@ fn fragment(in: LineVaryings) -> @location(0) vec4<f32> {
     var alpha = in.color.a;
 
     // Solid lines carry a zero dash cycle.
-    if cycle > 0.0 {
+    // Arrow triangles use cap_join = 2.0 and stay solid even on dashed routes.
+    if cycle > 0.0 && in.cap_join < 1.5 {
         let d = in.line_distance % cycle;
         if d > dash_len {
             discard;
@@ -74,7 +75,7 @@ fn fragment(in: LineVaryings) -> @location(0) vec4<f32> {
     }
 
     let edge_dist = length(in.line_normal);
-    if in.cap_join > 0.5 {
+    if in.cap_join > 0.5 && in.cap_join < 1.5 {
         // Round cap/join fan perimeter vertices sit on a circumscribed
         // polygon (|normal| slightly > 1); clip to the true circle.
         if edge_dist > 1.0 {

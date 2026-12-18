@@ -361,6 +361,7 @@ impl MapState {
                 }
             }
         }
+        let hosted_label_candidates = self.hosted_label_symbol_candidates();
 
         fn tessellate_vector_layer_for_map(
             vector_layer: &VectorLayer,
@@ -395,10 +396,14 @@ impl MapState {
         self.vector_meshes = Arc::new(all_vectors);
 
         // Symbol placement (main thread).
-        if had_symbol_layer && !symbol_candidates.is_empty() {
+        if had_symbol_layer || !symbol_candidates.is_empty() || !hosted_label_candidates.is_empty()
+        {
             let meters_per_pixel = self.camera.meters_per_pixel();
-            let placed = self.symbol_placement.place_candidates(
-                &symbol_candidates,
+            let placed = self.symbol_placement.place_candidate_slices(
+                &[
+                    symbol_candidates.as_slice(),
+                    hosted_label_candidates.as_slice(),
+                ],
                 camera_projection,
                 meters_per_pixel,
                 dt_seconds,
@@ -407,7 +412,7 @@ impl MapState {
             self.symbol_assets.rebuild_from_symbols(&placed);
             self.placed_symbols = Arc::new(placed);
             self.rebuild_symbol_query_payloads();
-        } else if !had_symbol_layer {
+        } else {
             self.placed_symbols = Arc::new(Vec::new());
             self.streamed_symbol_query_payloads.clear();
             self.streamed_symbol_dependency_payloads.clear();
@@ -434,6 +439,19 @@ impl MapState {
 
         self.dirty_streamed_symbol_layers.clear();
         self.dirty_streamed_symbol_tiles.clear();
+    }
+
+    pub(super) fn hosted_label_symbol_candidates(&self) -> Vec<crate::symbols::SymbolCandidate> {
+        self.layers
+            .iter()
+            .filter(|layer| layer.visible())
+            .filter_map(|layer| {
+                layer
+                    .as_any()
+                    .downcast_ref::<crate::layers::MapLabelLayer>()
+            })
+            .flat_map(crate::layers::MapLabelLayer::symbol_candidates)
+            .collect()
     }
 
     pub(super) fn apply_pending_frame_overrides(&mut self) {

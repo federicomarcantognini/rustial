@@ -115,6 +115,7 @@ struct VectorBatchKey {
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct VectorBatchFp {
     data_generation: u64,
+    cache_fingerprint: u64,
     vertex_count: usize,
     index_count: usize,
     render_mode: u8,
@@ -126,6 +127,7 @@ impl VectorBatchFp {
     fn from_mesh(mesh: &VectorMeshData, draped: bool) -> Self {
         Self {
             data_generation: mesh.data_generation,
+            cache_fingerprint: mesh.cache_fingerprint,
             vertex_count: mesh.positions.len().max(mesh.circle_instances.len()),
             index_count: mesh.indices.len(),
             render_mode: mesh.render_mode as u8,
@@ -133,6 +135,12 @@ impl VectorBatchFp {
             draped,
         }
     }
+}
+
+fn should_drape(mesh: &VectorMeshData, drape_enabled: bool) -> bool {
+    let explicit_line_depth = mesh.render_mode == VectorRenderMode::Line
+        && mesh.line_depth_policy != rustial_engine::OverlayDepthPolicy::DepthTest;
+    drape_enabled && mesh.render_mode.is_draped() && !explicit_line_depth
 }
 
 /// Tracks live vector entities by layer batch key.
@@ -219,7 +227,7 @@ pub fn sync_vectors(
 
     let mut desired: HashMap<VectorBatchKey, VectorBatchFp> = HashMap::new();
     for vmesh in vector_data.iter() {
-        let draped = drape_enabled && vmesh.render_mode.is_draped();
+        let draped = should_drape(vmesh, drape_enabled);
         desired.insert(batch_key(vmesh), VectorBatchFp::from_mesh(vmesh, draped));
     }
 
@@ -275,7 +283,7 @@ pub fn sync_vectors(
             continue;
         }
 
-        let draped = drape_enabled && vmesh.render_mode.is_draped();
+        let draped = should_drape(vmesh, drape_enabled);
         let fp = VectorBatchFp::from_mesh(vmesh, draped);
 
         match vmesh.render_mode {
@@ -392,6 +400,7 @@ pub fn sync_vectors(
                 } else {
                     let material_handle = line_materials.add(VectorLineMaterial {
                         uniforms: LineUniforms::from_engine(build.line_params),
+                        depth_policy: vmesh.line_depth_policy,
                     });
                     commands
                         .spawn((
@@ -749,4 +758,62 @@ fn compute_vertex_normals(positions: &[[f32; 3]], indices: &[u32]) -> Vec<[f32; 
             [normal.x, normal.y, normal.z]
         })
         .collect()
+}
+
+#[cfg(test)]
+mod route_line_tests {
+    use super::*;
+
+    #[test]
+    fn line_depth_policy_bypasses_drape_material_when_explicit() {
+        let depth_test = VectorMeshData {
+            render_mode: VectorRenderMode::Line,
+            ..VectorMeshData::default()
+        };
+        assert!(should_drape(&depth_test, true));
+
+        for policy in [
+            rustial_engine::OverlayDepthPolicy::DepthTestWithBias,
+            rustial_engine::OverlayDepthPolicy::AlwaysOnTop,
+        ] {
+            let line = VectorMeshData {
+                render_mode: VectorRenderMode::Line,
+                line_depth_policy: policy,
+                ..VectorMeshData::default()
+            };
+            assert!(
+                !should_drape(&line, true),
+                "{policy:?} must reach VectorLineMaterial's depth pipeline"
+            );
+        }
+    }
+
+    #[test]
+    fn line_batch_fingerprint_covers_depth_and_decorated_geometry() {
+        let mut baseline = VectorMeshData {
+            render_mode: VectorRenderMode::Line,
+            ..VectorMeshData::default()
+        };
+        baseline.refresh_cache_fingerprint();
+        let baseline_fp = VectorBatchFp::from_mesh(&baseline, false);
+
+        let mut depth_changed = baseline.clone();
+        depth_changed.line_depth_policy = rustial_engine::OverlayDepthPolicy::AlwaysOnTop;
+        depth_changed.refresh_cache_fingerprint();
+        assert_ne!(
+            baseline_fp,
+            VectorBatchFp::from_mesh(&depth_changed, false),
+            "depth-only changes must respawn the line material"
+        );
+
+        let mut decorated = baseline.clone();
+        decorated.positions.push([1.0, 0.0, 0.0]);
+        decorated.colors.push([1.0, 1.0, 1.0, 1.0]);
+        decorated.refresh_cache_fingerprint();
+        assert_ne!(
+            baseline_fp,
+            VectorBatchFp::from_mesh(&decorated, false),
+            "casing/arrow mesh changes must invalidate cached line batches"
+        );
+    }
 }

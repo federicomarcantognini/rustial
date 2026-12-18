@@ -42,4 +42,7 @@ pub use generic::VectorGenericMaterial;
 pub use heatmap::VectorHeatmapMaterial;
 pub use line::VectorLineMaterial;
 pub use marker::MapMarkerMaterial;
-pub use symbol::{VectorSymbolIconMaterial, VectorSymbolMaterial, VectorSymbolTextMaterial};
+pub use symbol::{
+    VectorSymbolIconMaterial, VectorSymbolIconOcclusionMaterial, VectorSymbolMaterial,
+    VectorSymbolTextMaterial, VectorSymbolTextOcclusionMaterial,
+};

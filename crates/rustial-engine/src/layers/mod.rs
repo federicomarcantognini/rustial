@@ -4,6 +4,7 @@ mod background_layer;
 mod dynamic_image_overlay_layer;
 mod hillshade_layer;
 mod image_overlay_layer;
+mod map_label;
 mod model_layer;
 mod pick_geometry_layer;
 mod tile_layer;
@@ -15,6 +16,7 @@ pub use dynamic_image_overlay_layer::{
 };
 pub use hillshade_layer::{HillshadeLayer, HillshadeParams};
 pub use image_overlay_layer::{ImageOverlayData, ImageOverlayLayer};
+pub use map_label::{MapLabel, MapLabelError, MapLabelLayer};
 pub use model_layer::ModelLayer;
 pub use pick_geometry_layer::PickGeometryLayer;
 pub use tile_layer::TileLayer;

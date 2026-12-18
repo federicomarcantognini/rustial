@@ -1,7 +1,9 @@
 //! Sync sprite-backed placed symbols to textured Bevy meshes.
 
-use crate::components::{DeferredAssetDrop, SymbolIconEntity};
-use crate::materials::VectorSymbolIconMaterial;
+use crate::components::{
+    DeferredAssetDrop, MapCamera, SymbolIconEntity, SymbolIconOcclusionEntity,
+};
+use crate::materials::{VectorSymbolIconMaterial, VectorSymbolIconOcclusionMaterial};
 use crate::plugin::MapStateResource;
 use bevy::asset::AssetId;
 use bevy::asset::RenderAssetUsages;
@@ -304,6 +306,7 @@ fn chamfer_distance(mask: &[bool], width: usize, height: usize, target: bool) ->
 #[derive(Resource, Default)]
 pub struct SymbolIconSyncState {
     entities: HashMap<String, Entity>,
+    occlusion_entities: HashMap<String, Entity>,
     fingerprint: Option<u64>,
     missing_icon_ids: HashSet<String>,
 }
@@ -318,16 +321,35 @@ pub fn sync_symbol_icons(
     mut deferred: ResMut<DeferredAssetDrop>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<VectorSymbolIconMaterial>>,
-    mut existing: Query<(
-        &SymbolIconEntity,
-        &Mesh3d,
-        &MeshMaterial3d<VectorSymbolIconMaterial>,
-        &mut Transform,
-    )>,
+    mut occlusion_materials: ResMut<Assets<VectorSymbolIconOcclusionMaterial>>,
+    camera: Query<&Transform, (With<MapCamera>, Without<SymbolIconEntity>)>,
+    mut existing: Query<
+        (
+            &SymbolIconEntity,
+            &Mesh3d,
+            &MeshMaterial3d<VectorSymbolIconMaterial>,
+            &mut Transform,
+        ),
+        Without<SymbolIconOcclusionEntity>,
+    >,
+    mut occlusion_existing: Query<
+        (
+            &SymbolIconEntity,
+            &Mesh3d,
+            &MeshMaterial3d<VectorSymbolIconOcclusionMaterial>,
+            &mut Transform,
+        ),
+        With<SymbolIconOcclusionEntity>,
+    >,
 ) {
     let _phase_timer = crate::systems::performance::PhaseTimer::start("sync_symbol_icons");
     let symbols = state.0.frame_output().symbols;
     let camera_origin = state.0.scene_world_origin();
+    let backward = camera
+        .iter()
+        .next()
+        .map(|transform| transform.rotation * Vec3::Z * 0.01)
+        .unwrap_or_default();
     let fingerprint = icon_fingerprint(&symbols, &provider);
 
     if sync.fingerprint != Some(fingerprint) {
@@ -337,11 +359,21 @@ pub fn sync_symbol_icons(
                 deferred.keep_symbol_icon_material(material.0.clone());
             }
         }
+        for (icon, mesh, material, _) in &mut occlusion_existing {
+            if sync.occlusion_entities.contains_key(&icon.image_id) {
+                deferred.keep_mesh(mesh.0.clone());
+                deferred.keep_symbol_icon_occlusion_material(material.0.clone());
+            }
+        }
         for entity in sync.entities.drain().map(|(_, entity)| entity) {
+            commands.entity(entity).despawn();
+        }
+        for entity in sync.occlusion_entities.drain().map(|(_, entity)| entity) {
             commands.entity(entity).despawn();
         }
 
         let mut symbols_by_icon = BTreeMap::<String, Vec<&PlacedSymbol>>::new();
+        let mut occlusion_symbols_by_icon = BTreeMap::<String, Vec<&PlacedSymbol>>::new();
         for symbol in symbols.iter() {
             if !symbol.visible || symbol.opacity <= 0.0 {
                 continue;
@@ -355,6 +387,12 @@ pub fn sync_symbol_icons(
                     .entry(icon_id.to_owned())
                     .or_default()
                     .push(symbol);
+                if symbol.occluded_opacity > 0.0 {
+                    occlusion_symbols_by_icon
+                        .entry(icon_id.to_owned())
+                        .or_default()
+                        .push(symbol);
+                }
             } else if sync.missing_icon_ids.insert(icon_id.to_owned()) {
                 log::warn!(
                     "Placed symbol references unregistered icon image `{icon_id}`; register it with `SymbolIconProvider`"
@@ -366,7 +404,7 @@ pub fn sync_symbol_icons(
             let icon = provider
                 .get(&icon_id)
                 .expect("icon was checked before grouping");
-            let Some(mesh) = build_icon_mesh(&icon_symbols, icon, camera_origin) else {
+            let Some(mesh) = build_icon_mesh(&icon_symbols, icon, camera_origin, false) else {
                 continue;
             };
             let material = materials.add(VectorSymbolIconMaterial {
@@ -387,6 +425,32 @@ pub fn sync_symbol_icons(
                 .id();
             sync.entities.insert(icon_id, entity);
         }
+        for (icon_id, icon_symbols) in occlusion_symbols_by_icon {
+            let icon = provider
+                .get(&icon_id)
+                .expect("icon was checked before grouping");
+            let Some(mesh) = build_icon_mesh(&icon_symbols, icon, camera_origin, true) else {
+                continue;
+            };
+            let material = occlusion_materials.add(VectorSymbolIconOcclusionMaterial {
+                texture: icon.texture.clone(),
+                params: Vec4::new(if icon.sdf { 1.0 } else { 0.0 }, 0.0, 0.0, 0.0),
+            });
+            let entity = commands
+                .spawn((
+                    Mesh3d(meshes.add(mesh)),
+                    MeshMaterial3d(material),
+                    Transform::from_translation(backward + Vec3::Z * SYMBOL_Z_BIAS),
+                    Visibility::default(),
+                    SymbolIconEntity {
+                        spawn_origin: camera_origin,
+                        image_id: icon_id.clone(),
+                    },
+                    SymbolIconOcclusionEntity,
+                ))
+                .id();
+            sync.occlusion_entities.insert(icon_id, entity);
+        }
         sync.fingerprint = Some(fingerprint);
     }
 
@@ -398,6 +462,14 @@ pub fn sync_symbol_icons(
             offset.z as f32 + SYMBOL_Z_BIAS,
         );
     }
+    for (icon, _, _, mut transform) in &mut occlusion_existing {
+        let offset = icon.spawn_origin - camera_origin;
+        transform.translation = Vec3::new(
+            offset.x as f32,
+            offset.y as f32,
+            offset.z as f32 + SYMBOL_Z_BIAS,
+        ) + backward;
+    }
 }
 
 fn icon_fingerprint(symbols: &[PlacedSymbol], provider: &SymbolIconProvider) -> u64 {
@@ -406,6 +478,7 @@ fn icon_fingerprint(symbols: &[PlacedSymbol], provider: &SymbolIconProvider) -> 
         symbol.icon_image.hash(&mut hasher);
         symbol.visible.hash(&mut hasher);
         symbol.opacity.to_bits().hash(&mut hasher);
+        symbol.occluded_opacity.to_bits().hash(&mut hasher);
         symbol.size_px.to_bits().hash(&mut hasher);
         symbol.placement.hash(&mut hasher);
         symbol.rotation_rad.to_bits().hash(&mut hasher);
@@ -452,6 +525,7 @@ fn build_icon_mesh(
     symbols: &[&PlacedSymbol],
     icon: &SymbolIconTexture,
     camera_origin: glam::DVec3,
+    occlusion_fallback: bool,
 ) -> Option<Mesh> {
     let [u0, v0, u1, v1] = icon_uv_rect(icon);
     let mut positions = Vec::<[f32; 3]>::new();
@@ -476,15 +550,21 @@ fn build_icon_mesh(
             (symbol.world_anchor[1] - camera_origin.y) as f32 + anchor_y,
             (symbol.world_anchor[2] - camera_origin.z) as f32,
         ];
+        let opacity = symbol.opacity
+            * if occlusion_fallback {
+                symbol.occluded_opacity
+            } else {
+                1.0
+            };
         let tint = if icon.sdf {
             [
                 symbol.fill_color[0],
                 symbol.fill_color[1],
                 symbol.fill_color[2],
-                symbol.fill_color[3] * symbol.opacity,
+                symbol.fill_color[3] * opacity,
             ]
         } else {
-            [1.0, 1.0, 1.0, symbol.opacity]
+            [1.0, 1.0, 1.0, opacity]
         };
         let base = positions.len() as u32;
         for (x, y, uv) in [

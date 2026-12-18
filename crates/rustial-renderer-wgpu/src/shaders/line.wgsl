@@ -78,7 +78,8 @@ fn fs_main(in: LineVertexOutput) -> @location(0) vec4<f32> {
     var alpha = in.color.a;
 
     // Only apply dash pattern when cycle > 0 (both dash and gap are positive).
-    if cycle > 0.0 {
+    // Arrow triangles use cap_join = 2.0 and stay solid even on dashed routes.
+    if cycle > 0.0 && in.cap_join < 1.5 {
         let d = in.line_distance % cycle;
         if d > dash_len {
             // In the gap portion -- discard.
@@ -94,7 +95,7 @@ fn fs_main(in: LineVertexOutput) -> @location(0) vec4<f32> {
     // --- Edge antialiasing ---
     let edge_dist = length(in.line_normal);
 
-    if in.cap_join > 0.5 {
+    if in.cap_join > 0.5 && in.cap_join < 1.5 {
         // SDF circle AA for round cap/join regions.
         // Fan perimeter vertices have normals with magnitude slightly > 1.0
         // (circumscribed polygon).  The SDF distance = length(normal) traces

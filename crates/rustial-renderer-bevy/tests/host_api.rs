@@ -284,6 +284,8 @@ fn viewport_offset_and_same_frame_ray_match_an_elevated_target_in_update() {
         assert!((hit.alt - target.alt).abs() < 1e-6);
         let pixel = map.geo_to_screen(&target).unwrap();
         assert!((pixel.0 - 500.0).abs() < 0.01 && (pixel.1 - 300.0).abs() < 0.01);
+        let viewport_pixel = map.geo_to_viewport(&target).unwrap();
+        assert!((viewport_pixel.0 - 300.0).abs() < 0.01 && (viewport_pixel.1 - 200.0).abs() < 0.01);
         let direct = map.screen_to_geo(500.0, 300.0).unwrap();
         let picked = map
             .pick_at_screen(500.0, 300.0, rustial_engine::PickOptions::new())

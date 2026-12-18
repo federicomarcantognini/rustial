@@ -521,7 +521,10 @@ fn dashed_line_layer_carries_line_data_and_dash_uniforms() {
     let mut app = test_app();
     {
         let mut state = app.world_mut().resource_mut::<MapStateResource>();
-        let mut style = VectorStyle::line([1.0, 0.0, 0.0, 1.0], 4.0);
+        let mut style = VectorStyle::line([1.0, 0.0, 0.0, 1.0], 4.0)
+            .with_line_casing([0.0, 0.0, 0.0, 1.0], 2.0)
+            .with_direction_arrows(60.0, 10.0)
+            .with_depth_policy(rustial_engine::OverlayDepthPolicy::AlwaysOnTop);
         style.dash_array = Some(vec![10.0, 5.0]);
         state.0.push_layer(Box::new(VectorLayer::new(
             "dashed",
@@ -568,6 +571,18 @@ fn dashed_line_layer_carries_line_data_and_dash_uniforms() {
         .uniforms
         .params;
     assert_eq!((params.x, params.y), (10.0, 5.0));
+    let material = world
+        .resource::<Assets<VectorLineMaterial>>()
+        .get(material)
+        .expect("line material");
+    assert_eq!(
+        material.depth_policy,
+        rustial_engine::OverlayDepthPolicy::AlwaysOnTop
+    );
+    assert!(
+        line_data.len() > 4,
+        "casing and arrows join the shared mesh"
+    );
 }
 
 #[test]
@@ -655,6 +670,177 @@ fn placed_text_labels_spawn_sdf_text_entity() {
     app.update();
     app.update();
     assert!(label_entities(&mut app).is_empty());
+}
+
+#[test]
+fn occluded_host_labels_spawn_dim_text_and_icon_fallbacks() {
+    use crate::components::{
+        SymbolIconEntity, SymbolIconOcclusionEntity, SymbolTextEntity, SymbolTextOcclusionEntity,
+    };
+    use crate::materials::symbol::{ATTRIBUTE_SYMBOL_HALO_COLOR, ATTRIBUTE_SYMBOL_PARAMS};
+    use crate::materials::{
+        VectorSymbolIconMaterial, VectorSymbolIconOcclusionMaterial, VectorSymbolTextMaterial,
+        VectorSymbolTextOcclusionMaterial,
+    };
+    use crate::{SymbolIconProvider, SymbolIconTexture};
+    use bevy::asset::RenderAssetUsages;
+    use bevy::render::mesh::VertexAttributeValues;
+    use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
+    use rustial_engine::layers::{MapLabel, MapLabelLayer};
+
+    let mut app = test_app();
+    let image = Image::new(
+        Extent3d {
+            width: 4,
+            height: 4,
+            depth_or_array_layers: 1,
+        },
+        TextureDimension::D2,
+        vec![255; 4 * 4 * 4],
+        TextureFormat::Rgba8UnormSrgb,
+        RenderAssetUsages::default(),
+    );
+    let texture = app.world_mut().resource_mut::<Assets<Image>>().add(image);
+    app.world_mut()
+        .resource_mut::<SymbolIconProvider>()
+        .register(
+            "harbor-icon",
+            SymbolIconTexture::standalone(texture, UVec2::splat(4), false)
+                .expect("valid icon texture"),
+        );
+
+    let mut label = MapLabel::new("harbor-7", GeoCoord::from_lat_lon(10.0, 20.0), "Harbor");
+    label.icon_image = Some("harbor-icon".into());
+    label.color = [0.8, 0.7, 0.6, 0.8];
+    label.halo_color = [1.0, 1.0, 1.0, 0.6];
+    label.occluded_opacity = 0.25;
+    let mut labels = MapLabelLayer::new("host-labels", vec![label]).expect("valid label layer");
+    labels.set_z_index(10);
+    app.world_mut()
+        .resource_mut::<MapStateResource>()
+        .0
+        .push_layer(Box::new(labels));
+
+    app.update();
+
+    let (text_mesh, text_transform, text_material) = {
+        let world = app.world_mut();
+        let mut query = world.query_filtered::<(
+            &Mesh3d,
+            &Transform,
+            &MeshMaterial3d<VectorSymbolTextMaterial>,
+        ), (With<SymbolTextEntity>, Without<SymbolTextOcclusionEntity>)>(
+        );
+        let (mesh, transform, material) = query.single(world).expect("normal text label");
+        (mesh.0.clone(), transform.translation, material.0.clone())
+    };
+    let (dim_text_mesh, dim_text_transform, dim_text_material) = {
+        let world = app.world_mut();
+        let mut query = world.query_filtered::<(
+            &Mesh3d,
+            &Transform,
+            &MeshMaterial3d<VectorSymbolTextOcclusionMaterial>,
+        ), With<SymbolTextOcclusionEntity>>();
+        let (mesh, transform, material) = query.single(world).expect("dim text fallback");
+        (mesh.0.clone(), transform.translation, material.0.clone())
+    };
+    {
+        let world = app.world();
+        let normal_text = world
+            .resource::<Assets<Mesh>>()
+            .get(&text_mesh)
+            .expect("normal text mesh");
+        let dim_text = world
+            .resource::<Assets<Mesh>>()
+            .get(&dim_text_mesh)
+            .expect("dim text mesh");
+        assert!(normal_text.attribute(ATTRIBUTE_SYMBOL_PARAMS).is_some());
+        let Some(VertexAttributeValues::Float32x4(normal_fill)) =
+            normal_text.attribute(Mesh::ATTRIBUTE_COLOR)
+        else {
+            panic!("normal text must have RGBA fill vertices");
+        };
+        let Some(VertexAttributeValues::Float32x4(dim_fill)) =
+            dim_text.attribute(Mesh::ATTRIBUTE_COLOR)
+        else {
+            panic!("dim text must have RGBA fill vertices");
+        };
+        assert!((dim_fill[0][3] - normal_fill[0][3] * 0.25).abs() < 0.001);
+        let Some(VertexAttributeValues::Float32x4(dim_halo)) =
+            dim_text.attribute(ATTRIBUTE_SYMBOL_HALO_COLOR)
+        else {
+            panic!("dim text must have RGBA halo vertices");
+        };
+        assert!((dim_halo[0][3] - 0.15).abs() < 0.001);
+        assert!(world
+            .resource::<Assets<VectorSymbolTextMaterial>>()
+            .get(&text_material)
+            .is_some());
+        assert!(world
+            .resource::<Assets<VectorSymbolTextOcclusionMaterial>>()
+            .get(&dim_text_material)
+            .is_some());
+    }
+    assert!(
+        (dim_text_transform - text_transform).length() > 0.001,
+        "the dim text copy sorts behind the normal label"
+    );
+
+    let (icon_mesh, icon_material, icon_transform) = {
+        let world = app.world_mut();
+        let mut query = world.query_filtered::<(
+            &Mesh3d,
+            &Transform,
+            &MeshMaterial3d<VectorSymbolIconMaterial>,
+        ), (With<SymbolIconEntity>, Without<SymbolIconOcclusionEntity>)>(
+        );
+        let (mesh, transform, material) = query.single(world).expect("normal icon");
+        (mesh.0.clone(), material.0.clone(), transform.translation)
+    };
+    let (dim_icon_mesh, dim_icon_transform, dim_icon_material) = {
+        let world = app.world_mut();
+        let mut query = world.query_filtered::<(
+            &Mesh3d,
+            &Transform,
+            &MeshMaterial3d<VectorSymbolIconOcclusionMaterial>,
+        ), With<SymbolIconOcclusionEntity>>();
+        let (mesh, transform, material) = query.single(world).expect("dim icon fallback");
+        (mesh.0.clone(), transform.translation, material.0.clone())
+    };
+    {
+        let world = app.world();
+        let normal_icon = world
+            .resource::<Assets<Mesh>>()
+            .get(&icon_mesh)
+            .expect("normal icon mesh");
+        let dim_icon = world
+            .resource::<Assets<Mesh>>()
+            .get(&dim_icon_mesh)
+            .expect("dim icon mesh");
+        let Some(VertexAttributeValues::Float32x4(normal_colors)) =
+            normal_icon.attribute(Mesh::ATTRIBUTE_COLOR)
+        else {
+            panic!("normal icon must have RGBA vertex colours");
+        };
+        let Some(VertexAttributeValues::Float32x4(icon_colors)) =
+            dim_icon.attribute(Mesh::ATTRIBUTE_COLOR)
+        else {
+            panic!("dim icon must have RGBA vertex colours");
+        };
+        assert!((icon_colors[0][3] - normal_colors[0][3] * 0.25).abs() < 0.001);
+        assert!(world
+            .resource::<Assets<VectorSymbolIconMaterial>>()
+            .get(&icon_material)
+            .is_some());
+        assert!(world
+            .resource::<Assets<VectorSymbolIconOcclusionMaterial>>()
+            .get(&dim_icon_material)
+            .is_some());
+    }
+    assert!(
+        (dim_icon_transform - icon_transform).length() > 0.001,
+        "the dim icon copy sorts behind the normal icon"
+    );
 }
 
 #[test]

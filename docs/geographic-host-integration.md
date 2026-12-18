@@ -76,7 +76,10 @@ and explicit-size targets are supported; unchanged dimensions do not call
 **render-target logical pixels**. Its `screen_ray`, `screen_to_geo`,
 `screen_to_geo_on_terrain`, `geo_to_screen`, screen picking, and rendered
 feature query helpers use that same coordinate system, including offset.
-Engine-only `MapState` screen methods remain viewport-local.
+Use `geo_to_viewport` when a projected point is needed in logical pixels
+relative to the map viewport's top-left; `geo_to_screen` remains
+render-target-relative. Engine-only `MapState` screen methods remain
+viewport-local.
 
 `screen_ray(position)` is available after `RustialSet::PostEngine`, including
 in `Update`. It uses the current Bevy camera transform and projection, with
@@ -89,6 +92,38 @@ positions outside the viewport return no ray.
 Built-in pointer input only handles the target window and ignores positions
 outside the viewport. Offscreen hosts should disable built-in input with
 `MapInputEnabled(false)` and route their widget input explicitly.
+
+## Host labels pinned to map coordinates
+
+Use `MapLabel` for screen-sized text and an optional renderer-registered icon
+anchored to a geographic coordinate. Host labels share Rustial's symbol
+placement and collision handling with style labels in both update paths:
+
+```rust
+use rustial::engine::{MapLabel, MapLabelLayer};
+use rustial::map::MapState;
+use rustial::math::GeoCoord;
+
+let mut map = MapState::new();
+let mut label = MapLabel::new(
+    "harbor-7",
+    GeoCoord::from_lat_lon(51.5, -0.12),
+    "Harbor",
+);
+label.icon_image = Some("harbor-icon".into());
+label.size_px = 18.0;
+label.occluded_opacity = 0.25;
+
+let mut labels = MapLabelLayer::new("host-labels", vec![label])?;
+labels.set_z_index(10);
+map.push_layer(Box::new(labels));
+```
+
+The icon ID must be resolved by the active renderer. For routine updates,
+`MapState::set_labels(name, labels)` replaces the labels in a named host-label
+layer; a newly created layer has z-index 0. Use `MapLabelLayer` directly when
+you need a custom z-index. `occluded_opacity` sets the dimmed opacity used when
+3D geometry hides the label; zero disables that fallback.
 
 ## Camera animation and elevated targets
 

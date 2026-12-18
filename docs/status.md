@@ -10,22 +10,24 @@ records style parsing and resolution coverage.
 
 | Area | State | Notes |
 |---|---|---|
-| Workspace | Rustial 0.6.0 | Rust 1.97.1, Bevy 0.20.1, WGPU 30.0.2. |
+| Workspace | Rustial 0.7.0 | Rust 1.97.1, Bevy 0.20.1, WGPU 30.0.2. |
 | Engine boundary | Stable | `rustial-engine` owns geospatial state and frame output; it has no Bevy/WGPU dependency. |
 | Renderers | Separate | Bevy and WGPU consume engine output; Scena is a separate optional backend. |
 | Engine source layout | Grouped | `camera/`, `formats/`, `geometry/`, `interaction/`, `tiles/`, and `contracts/` group related modules; `layers/`, `map_state/`, `math/`, `models/`, `style/`, `symbols/`, `terrain/`, and `visualization/` remain dedicated domains. |
 | Tile pipeline | Stable | Selection, source I/O, cache, retries, retained output, and predictive prefetch. |
-| Renderer parity | Partial | Placed text, dashed lines, and sprite icons render in Bevy and WGPU. Hosts still load/register sprite images; other renderer-specific gaps remain. |
+| Renderer parity | Partial | Both renderers draw placed and host-pinned labels, collision placement, dashed/cased/directional lines, and depth policies. Hosts still load/register sprite images; other renderer-specific gaps remain. |
 | Default raster source | Limited | Natural Earth is only source zoom 0–6; detailed maps need a host-configured provider. |
 | Vector ingestion | Implemented | EPSG/WKT/PROJ reprojection, byte/parts/ZIP imports, CRS and DBF encoding overrides, and WGS84 metadata extent estimates. |
 | Independent local metres | Implemented | WGS84 ECEF/ENU `LocalMetricFrame`; no map or renderer dependency. |
 
 ## Symbol icon integration
 
-The engine parses icon style fields, places symbols, and tracks sprite metadata.
-Both renderers draw host-registered RGBA and SDF sprite crops. Bevy accepts
-loaded texture handles; WGPU accepts decoded RGBA images. Hosts remain
-responsible for loading style sprite assets and registering their resolved IDs.
+The engine parses icon style fields, places style and host-submitted symbols,
+and tracks sprite metadata. Both renderers draw host-registered RGBA and SDF
+sprite crops and support optional dim copies when scene depth occludes a pinned
+label. Bevy accepts loaded texture handles; WGPU accepts decoded RGBA images.
+Hosts remain responsible for loading style sprite assets and registering their
+resolved IDs.
 
 The root `patches/` directory is intentional:
 
@@ -41,6 +43,16 @@ The root `patches/` directory is intentional:
 Record the exact targeted commands and results for each change here or in its
 pull request. Do not mark renderer parity complete based only on successful
 compilation; require draw-path tests for the relevant renderer and feature.
+
+Latest release validation for Rustial 0.7.0 (Windows):
+
+- `.\scripts\release.ps1 -Stage Validate -Version 0.7.0` — passed the full
+  build, test, Clippy (`-D warnings`), formatting, documentation, MSRV,
+  cross-parity compile and WebAssembly gates. The release evidence is under
+  `target/release-evidence/`.
+- `cargo audit` passed with two configured allowlisted unmaintained-dependency
+  warnings: `rustybuzz` (`RUSTSEC-2026-0206`) and `ttf-parser`
+  (`RUSTSEC-2026-0192`). No compiler or Clippy warnings were emitted.
 
 Latest Bevy visualization-update validation:
 

@@ -2556,10 +2556,10 @@ fn vector_fill_pipeline_renders_non_trivial_output() {
 #[test]
 fn vector_line_pipeline_renders_non_trivial_output() {
     let features = make_line_features();
-    let style = VectorStyle::line(
-        [0.0, 0.0, 1.0, 1.0], // blue
-        4.0,
-    );
+    let style = VectorStyle::line([0.0, 0.0, 1.0, 1.0], 4.0)
+        .with_line_casing([0.0, 0.0, 0.0, 1.0], 2.0)
+        .with_direction_arrows(60.0, 10.0)
+        .with_depth_policy(rustial_engine::OverlayDepthPolicy::AlwaysOnTop);
     let layer = VectorLayer::new("test-line", features, style);
     let Some(pixels) = render_vector_frame(vec![Box::new(layer)]) else {
         eprintln!("Skipping line pipeline test: no suitable adapter");

@@ -32,7 +32,7 @@ use crate::symbols::{
 };
 use crate::terrain::TerrainManager;
 use crate::tessellator;
-use crate::visualization::ColorRamp;
+use crate::visualization::{ColorRamp, OverlayDepthPolicy};
 use rustial_math::{GeoBounds, GeoCoord, TileId, WorldCoord};
 use std::any::Any;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -234,6 +234,17 @@ pub struct VectorStyle {
     pub miter_limit: f32,
     /// Optional dash pattern `[dash_length, gap_length, …]` in pixels.
     pub dash_array: Option<Vec<f32>>,
+    /// Optional outer line casing color. The casing is tessellated behind the
+    /// main stroke using the same cap, join, and dash settings.
+    pub line_casing_color: Option<[f32; 4]>,
+    /// Additional casing half-width in pixels, beyond the main stroke.
+    pub line_casing_width: f32,
+    /// Spacing between direction arrowheads in pixels; zero disables them.
+    pub line_arrow_spacing: f32,
+    /// Direction arrowhead length in pixels; zero disables them.
+    pub line_arrow_size: f32,
+    /// Depth behavior for line geometry in renderer integrations.
+    pub line_depth_policy: OverlayDepthPolicy,
     /// Heatmap radius in pixels.
     pub heatmap_radius: f32,
     /// Heatmap intensity multiplier.
@@ -421,6 +432,11 @@ impl Default for VectorStyle {
             line_join: LineJoin::Miter,
             miter_limit: 2.0,
             dash_array: None,
+            line_casing_color: None,
+            line_casing_width: 0.0,
+            line_arrow_spacing: 0.0,
+            line_arrow_size: 0.0,
+            line_depth_policy: OverlayDepthPolicy::DepthTest,
             heatmap_radius: 18.0,
             heatmap_intensity: 1.0,
             extrusion_base: 0.0,
@@ -473,6 +489,31 @@ impl Default for VectorStyle {
 }
 
 impl VectorStyle {
+    /// Return a copy with an outer casing drawn behind the line stroke.
+    ///
+    /// `additional_width_pixels` is added on each side of the main stroke.
+    pub fn with_line_casing(mut self, color: [f32; 4], additional_width_pixels: f32) -> Self {
+        self.line_casing_color = Some(color);
+        self.line_casing_width = additional_width_pixels.max(0.0);
+        self
+    }
+
+    /// Return a copy with repeated arrowheads following line direction.
+    ///
+    /// Both spacing and size are screen pixels and are converted using the
+    /// active view's metres-per-pixel value during engine tessellation.
+    pub fn with_direction_arrows(mut self, spacing_pixels: f32, size_pixels: f32) -> Self {
+        self.line_arrow_spacing = spacing_pixels.max(0.0);
+        self.line_arrow_size = size_pixels.max(0.0);
+        self
+    }
+
+    /// Set how this line layer interacts with scene depth.
+    pub fn with_depth_policy(mut self, policy: OverlayDepthPolicy) -> Self {
+        self.line_depth_policy = policy;
+        self
+    }
+
     /// Return a copy of this style with a ground-relative elevation offset in meters.
     pub fn with_elevation_offset(mut self, offset_meters: f32) -> Self {
         self.elevation_offset = offset_meters;
@@ -1098,6 +1139,8 @@ pub struct VectorMeshData {
     /// Uniform across all vertices in a single mesh.  `cap_round` is 1.0
     /// for round caps and 0.0 for butt caps.
     pub line_params: [f32; 4],
+    /// Depth policy copied from the owning line style for renderers.
+    pub line_depth_policy: OverlayDepthPolicy,
 
     // -- Circle-specific data ---------------------------------------------
     /// Per-instance circle data: `[center_x, center_y, center_z, radius]`
@@ -1189,6 +1232,7 @@ impl VectorMeshData {
         self.normals.extend_from_slice(&other.normals);
         self.line_distances.extend_from_slice(&other.line_distances);
         self.line_normals.extend_from_slice(&other.line_normals);
+        self.line_cap_joins.extend_from_slice(&other.line_cap_joins);
         self.fill_pattern_uvs
             .extend_from_slice(&other.fill_pattern_uvs);
         self.line_pattern_uvs
@@ -1208,6 +1252,7 @@ impl VectorMeshData {
         self.normals.clear();
         self.line_distances.clear();
         self.line_normals.clear();
+        self.line_cap_joins.clear();
         self.indices.clear();
         self.circle_instances.clear();
         self.heatmap_points.clear();
@@ -1219,6 +1264,7 @@ impl VectorMeshData {
         self.fill_pattern_uvs.clear();
         self.line_pattern = None;
         self.line_pattern_uvs.clear();
+        self.line_depth_policy = OverlayDepthPolicy::DepthTest;
         self.refresh_cache_fingerprint();
     }
 
@@ -1240,6 +1286,7 @@ impl VectorMeshData {
         hash_f32_array_slice(&self.line_normals, &mut hasher);
         hash_f32_slice(&self.line_cap_joins, &mut hasher);
         self.line_params.map(f32::to_bits).hash(&mut hasher);
+        (self.line_depth_policy as u8).hash(&mut hasher);
         self.circle_instances.len().hash(&mut hasher);
         for circle in &self.circle_instances {
             circle.center.map(f64::to_bits).hash(&mut hasher);
@@ -1279,6 +1326,7 @@ impl Default for VectorMeshData {
             line_normals: Vec::new(),
             line_cap_joins: Vec::new(),
             line_params: [0.0; 4],
+            line_depth_policy: OverlayDepthPolicy::DepthTest,
             circle_instances: Vec::new(),
             heatmap_points: Vec::new(),
             heatmap_intensity: 0.0,
@@ -2071,6 +2119,7 @@ impl VectorLayer {
             data_generation: self.data_generation,
             batch_index: 0,
             render_mode: self.style.render_mode,
+            line_depth_policy: self.style.line_depth_policy,
             ..VectorMeshData::default()
         };
 
@@ -2589,6 +2638,8 @@ fn make_symbol_candidate(
         allow_overlap: effective_symbol_overlap(style, has_text, has_icon),
         ignore_placement: effective_symbol_ignore_placement(style, has_text, has_icon),
         sort_key: style.symbol_sort_key,
+        placement_z_index: None,
+        placement_priority: None,
         radial_offset: style.symbol_text_radial_offset,
         variable_anchor_offsets: style.symbol_variable_anchor_offsets.clone(),
         text_max_width: style.symbol_text_max_width,
@@ -2609,6 +2660,7 @@ fn make_symbol_candidate(
         offset_px: style.symbol_offset,
         fill_color: style.fill_color,
         halo_color: style.symbol_halo_color,
+        occluded_opacity: 0.0,
     }
 }
 
@@ -3097,9 +3149,14 @@ fn tessellate_geometry(
         VectorRenderMode::Fill => {
             tessellate_fill_geometry(geometry, style, projection, meters_per_pixel, mesh)
         }
-        VectorRenderMode::Line => {
-            tessellate_line_geometry(geometry, style, projection, half_width, mesh)
-        }
+        VectorRenderMode::Line => tessellate_line_geometry(
+            geometry,
+            style,
+            projection,
+            half_width,
+            meters_per_pixel,
+            mesh,
+        ),
         VectorRenderMode::Circle => {
             tessellate_circle_geometry(geometry, style, projection, meters_per_pixel, mesh)
         }
@@ -3280,6 +3337,7 @@ fn tessellate_line_geometry(
     style: &VectorStyle,
     projection: CameraProjection,
     half_width: f64,
+    meters_per_pixel: f64,
     mesh: &mut VectorMeshData,
 ) {
     // Carry the pattern image to the mesh so the renderer can access it.
@@ -3288,32 +3346,25 @@ fn tessellate_line_geometry(
     }
 
     match geometry {
-        Geometry::LineString(ls) => append_stroked_line(
+        Geometry::LineString(ls) => append_styled_line(
             mesh,
             &ls.coords,
             projection,
             half_width,
-            style.stroke_color,
+            meters_per_pixel,
             style,
         ),
         Geometry::Polygon(poly) => {
-            append_stroked_line(
+            append_styled_line(
                 mesh,
                 &poly.exterior,
                 projection,
                 half_width,
-                style.stroke_color,
+                meters_per_pixel,
                 style,
             );
             for hole in &poly.interiors {
-                append_stroked_line(
-                    mesh,
-                    hole,
-                    projection,
-                    half_width,
-                    style.stroke_color,
-                    style,
-                );
+                append_styled_line(mesh, hole, projection, half_width, meters_per_pixel, style);
             }
         }
         Geometry::MultiLineString(mls) => {
@@ -3323,6 +3374,7 @@ fn tessellate_line_geometry(
                     style,
                     projection,
                     half_width,
+                    meters_per_pixel,
                     mesh,
                 );
             }
@@ -3334,13 +3386,14 @@ fn tessellate_line_geometry(
                     style,
                     projection,
                     half_width,
+                    meters_per_pixel,
                     mesh,
                 );
             }
         }
         Geometry::GeometryCollection(geoms) => {
             for g in geoms {
-                tessellate_line_geometry(g, style, projection, half_width, mesh);
+                tessellate_line_geometry(g, style, projection, half_width, meters_per_pixel, mesh);
             }
         }
         _ => {}
@@ -3626,6 +3679,158 @@ fn append_stroked_line(
     }
     for idx in &result.indices {
         mesh.indices.push(base + idx);
+    }
+}
+
+fn append_styled_line(
+    mesh: &mut VectorMeshData,
+    coords: &[GeoCoord],
+    projection: CameraProjection,
+    stroke_width: f64,
+    meters_per_pixel: f64,
+    style: &VectorStyle,
+) {
+    if let Some(casing_color) = style.line_casing_color {
+        let casing_width = style.line_casing_width;
+        if casing_width.is_finite() && casing_width > 0.0 {
+            let mut casing_style = style.clone();
+            casing_style.line_gradient = None;
+            append_stroked_line(
+                mesh,
+                coords,
+                projection,
+                stroke_width + casing_width as f64 * meters_per_pixel / METERS_PER_DEGREE,
+                casing_color,
+                &casing_style,
+            );
+        }
+    }
+
+    append_stroked_line(
+        mesh,
+        coords,
+        projection,
+        stroke_width,
+        style.stroke_color,
+        style,
+    );
+    append_direction_arrowheads(mesh, coords, projection, meters_per_pixel, style);
+}
+
+/// Append pixel-spaced, line-following arrow triangles to the shared line
+/// mesh. This keeps placement in the engine and uses the same world-space
+/// projection as the line stroke.
+fn append_direction_arrowheads(
+    mesh: &mut VectorMeshData,
+    coords: &[GeoCoord],
+    projection: CameraProjection,
+    meters_per_pixel: f64,
+    style: &VectorStyle,
+) {
+    let spacing = style.line_arrow_spacing as f64 * meters_per_pixel;
+    let size = style.line_arrow_size as f64 * meters_per_pixel;
+    if !spacing.is_finite()
+        || !size.is_finite()
+        || spacing <= 0.0
+        || size <= 0.0
+        || coords.len() < 2
+        || !meters_per_pixel.is_finite()
+        || meters_per_pixel <= 0.0
+    {
+        return;
+    }
+
+    let projected: Vec<_> = coords
+        .iter()
+        .map(|coord| {
+            let point = projection.project(coord);
+            [point.position.x, point.position.y, point.position.z]
+        })
+        .collect();
+    let segment_lengths: Vec<f64> = projected
+        .windows(2)
+        .map(|pair| {
+            let dx = pair[1][0] - pair[0][0];
+            let dy = pair[1][1] - pair[0][1];
+            (dx * dx + dy * dy).sqrt()
+        })
+        .collect();
+    let total_length: f64 = segment_lengths.iter().sum();
+    if !total_length.is_finite() || total_length <= size {
+        return;
+    }
+
+    let pattern_width = style
+        .line_pattern
+        .as_ref()
+        .map_or(1.0, |pattern| pattern.width.max(1) as f32);
+    let mut distance = spacing * 0.5;
+    while distance < total_length {
+        let mut segment_start = 0.0;
+        let mut located = None;
+        for (index, segment_length) in segment_lengths.iter().copied().enumerate() {
+            if segment_length > 0.0 && distance <= segment_start + segment_length {
+                let t = (distance - segment_start) / segment_length;
+                let start = projected[index];
+                let end = projected[index + 1];
+                let tangent = [
+                    (end[0] - start[0]) / segment_length,
+                    (end[1] - start[1]) / segment_length,
+                ];
+                located = Some((
+                    [
+                        start[0] + (end[0] - start[0]) * t,
+                        start[1] + (end[1] - start[1]) * t,
+                        start[2] + (end[2] - start[2]) * t,
+                    ],
+                    tangent,
+                ));
+                break;
+            }
+            segment_start += segment_length;
+        }
+
+        if let Some((tip, tangent)) = located {
+            let base_center = [tip[0] - tangent[0] * size, tip[1] - tangent[1] * size];
+            let half_width = size * 0.55;
+            let normal = [-tangent[1], tangent[0]];
+            let base = mesh.positions.len() as u32;
+            let vertices = [
+                tip,
+                [
+                    base_center[0] + normal[0] * half_width,
+                    base_center[1] + normal[1] * half_width,
+                    tip[2],
+                ],
+                [
+                    base_center[0] - normal[0] * half_width,
+                    base_center[1] - normal[1] * half_width,
+                    tip[2],
+                ],
+            ];
+            let gradient_color = style
+                .line_gradient
+                .as_ref()
+                .map_or(style.stroke_color, |ramp| {
+                    ramp.evaluate((distance / total_length) as f32)
+                });
+            for position in vertices {
+                mesh.positions.push(position);
+                mesh.colors.push(gradient_color);
+                mesh.line_normals.push([0.0, 0.0]);
+                // 2.0 marks arrow triangles so line shaders can keep them
+                // solid even when the route stroke uses a dash pattern.
+                mesh.line_distances.push(0.0);
+                mesh.line_cap_joins.push(2.0);
+                if style.line_pattern.is_some() {
+                    mesh.line_pattern_uvs
+                        .push([distance as f32 / pattern_width, 0.5]);
+                }
+            }
+            mesh.indices.extend_from_slice(&[base, base + 1, base + 2]);
+        }
+
+        distance += spacing;
     }
 }
 
@@ -6271,6 +6476,48 @@ mod tests {
         assert_eq!(mesh.line_params[0], 10.0, "dash_length");
         assert_eq!(mesh.line_params[1], 5.0, "gap_length");
         assert_eq!(mesh.line_params[2], 1.0, "cap_round flag");
+    }
+
+    #[test]
+    fn line_casing_arrows_and_depth_policy_share_engine_tessellation() {
+        let features = make_layer(Geometry::LineString(two_point_line())).features;
+        let base = VectorLayer::new(
+            "base",
+            features.clone(),
+            VectorStyle::line([0.1, 0.2, 0.3, 1.0], 4.0),
+        )
+        .tessellate(CameraProjection::WebMercator, 1.0);
+        let casing = VectorLayer::new(
+            "casing",
+            features.clone(),
+            VectorStyle::line([0.1, 0.2, 0.3, 1.0], 4.0)
+                .with_line_casing([0.0, 0.0, 0.0, 1.0], 3.0),
+        )
+        .tessellate(CameraProjection::WebMercator, 1.0);
+        let mut arrow_style = VectorStyle::line([0.1, 0.2, 0.3, 1.0], 4.0)
+            .with_direction_arrows(40.0, 8.0)
+            .with_depth_policy(OverlayDepthPolicy::AlwaysOnTop);
+        arrow_style.dash_array = Some(vec![10.0, 5.0]);
+        let arrows = VectorLayer::new("arrows", features, arrow_style)
+            .tessellate(CameraProjection::WebMercator, 1.0);
+
+        assert!(casing.positions.len() > base.positions.len());
+        assert!(casing.colors.contains(&[0.0, 0.0, 0.0, 1.0]));
+        let arrow_vertices = arrows.positions.len() - base.positions.len();
+        assert!(arrow_vertices > 0);
+        assert_eq!(arrow_vertices % 3, 0, "arrows are independent triangles");
+        assert!(arrows.line_params[0] > 0.0, "the route stroke is dashed");
+        assert!(
+            arrows.line_cap_joins[arrows.line_cap_joins.len() - arrow_vertices..]
+                .iter()
+                .all(|flag| *flag == 2.0),
+            "arrows carry the solid-marker flag through line upload"
+        );
+        assert_eq!(arrows.line_depth_policy, OverlayDepthPolicy::AlwaysOnTop);
+        assert!(arrows
+            .indices
+            .iter()
+            .all(|index| *index < arrows.positions.len() as u32));
     }
 
     #[test]

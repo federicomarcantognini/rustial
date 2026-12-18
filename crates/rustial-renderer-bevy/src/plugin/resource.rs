@@ -159,6 +159,18 @@ impl MapStateResource {
         ))
     }
 
+    /// Project to logical pixels relative to the map viewport's top-left.
+    ///
+    /// Unlike [`Self::geo_to_screen`], the result does not include the
+    /// viewport's offset within its render target.
+    pub fn geo_to_viewport(&self, geo: &GeoCoord) -> Option<(f64, f64)> {
+        let (screen_x, screen_y) = self.geo_to_screen(geo)?;
+        Some((
+            screen_x - self.1.rect.min.x as f64,
+            screen_y - self.1.rect.min.y as f64,
+        ))
+    }
+
     /// Pick screen queries in render-target logical pixels using the current camera.
     pub fn pick(&self, query: PickQuery, options: PickOptions) -> PickResult {
         let query = match query {

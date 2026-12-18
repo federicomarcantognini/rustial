@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-18
+
+### Added
+- Host-authored `MapLabel` layers for map-anchored, screen-sized labels with
+  optional renderer-registered icons, shared symbol collision placement,
+  z-order and configurable dim copies when scene geometry occludes them.
+- Route-line casing, repeated direction arrows and explicit depth policies.
+  Engine tessellation is shared by Bevy and WGPU, including arrows on dashed
+  lines and always-on-top rendering.
+- `MapStateResource::geo_to_viewport` for map-viewport-local logical pixels;
+  `geo_to_screen` continues to use render-target-relative logical pixels.
+- A Bevy lighting-unit migration note covering the 0.6.0 intensity change,
+  exposure default and tonemapping.
+
+### Changed
+- **BREAKING:** public `PlacedSymbol`, `VectorStyle`, `VectorMeshData` and
+  `LineStyleLayer` struct literals must account for the new symbol-occlusion
+  and route-line fields. Existing constructor calls remain unchanged; use
+  `..Default::default()` for struct literals where the type supports it.
+
 ## [0.6.0] - 2026-12-18
 
 ### Added

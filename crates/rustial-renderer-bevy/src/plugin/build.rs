@@ -106,7 +106,13 @@ pub(crate) fn register(app: &mut App) {
         >::default());
         app.add_plugins(MaterialPlugin::<crate::materials::VectorSymbolMaterial>::default());
         app.add_plugins(MaterialPlugin::<crate::materials::VectorSymbolTextMaterial>::default());
+        app.add_plugins(MaterialPlugin::<
+            crate::materials::VectorSymbolTextOcclusionMaterial,
+        >::default());
         app.add_plugins(MaterialPlugin::<crate::materials::VectorSymbolIconMaterial>::default());
+        app.add_plugins(MaterialPlugin::<
+            crate::materials::VectorSymbolIconOcclusionMaterial,
+        >::default());
         app.add_plugins(MaterialPlugin::<crate::materials::MapMarkerMaterial>::default());
         app.add_plugins(MaterialPlugin::<crate::materials::ConstructionGridMaterial>::default());
         app.add_plugins(MaterialPlugin::<crate::materials::DrapeMaterial>::default());
@@ -161,7 +167,9 @@ pub(crate) fn register(app: &mut App) {
         app.init_resource::<Assets<crate::materials::VectorFillExtrusionMaterial>>();
         app.init_resource::<Assets<crate::materials::VectorSymbolMaterial>>();
         app.init_resource::<Assets<crate::materials::VectorSymbolTextMaterial>>();
+        app.init_resource::<Assets<crate::materials::VectorSymbolTextOcclusionMaterial>>();
         app.init_resource::<Assets<crate::materials::VectorSymbolIconMaterial>>();
+        app.init_resource::<Assets<crate::materials::VectorSymbolIconOcclusionMaterial>>();
         app.init_resource::<Assets<crate::materials::MapMarkerMaterial>>();
         app.init_resource::<Assets<crate::materials::ConstructionGridMaterial>>();
         app.init_resource::<Assets<crate::materials::DrapeMaterial>>();

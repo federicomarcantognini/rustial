@@ -1,4 +1,4 @@
-use super::layers::vector_style_from_fill_layer;
+use super::layers::{vector_style_from_fill_layer, vector_style_from_line_layer};
 use super::transition::ease_cubic_in_out;
 use super::*;
 use crate::cluster::ClusterOptions;
@@ -299,6 +299,26 @@ fn line_layer_resolves_with_feature_state() {
     let ctx = StyleEvalContext::new(10.0).with_feature_state(&state);
     let style = line_style_with_state(&layer, &ctx);
     assert!((style.stroke_width - 6.0).abs() < f32::EPSILON);
+}
+
+#[test]
+fn line_layer_maps_casing_arrows_and_depth_policy_to_vector_style() {
+    let mut layer = LineStyleLayer::new("roads", "source");
+    layer.casing_color = Some([0.0, 0.0, 0.0, 1.0]);
+    layer.casing_width = 2.5;
+    layer.direction_arrow_spacing = 72.0;
+    layer.direction_arrow_size = 9.0;
+    layer.depth_policy = crate::OverlayDepthPolicy::AlwaysOnTop;
+
+    let style = vector_style_from_line_layer(&layer, StyleEvalContext::new(10.0));
+    assert_eq!(style.line_casing_color, layer.casing_color);
+    assert_eq!(style.line_casing_width, 2.5);
+    assert_eq!(style.line_arrow_spacing, 72.0);
+    assert_eq!(style.line_arrow_size, 9.0);
+    assert_eq!(
+        style.line_depth_policy,
+        crate::OverlayDepthPolicy::AlwaysOnTop
+    );
 }
 
 #[test]

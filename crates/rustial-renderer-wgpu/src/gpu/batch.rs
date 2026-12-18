@@ -59,7 +59,8 @@ use crate::gpu::vertex::TileVertex;
 use crate::pipeline::line_pipeline::LineStyleUniform;
 use glam::DVec3;
 use rustial_engine::{
-    CameraProjection, PreparedHillshadeRaster, TerrainMeshData, TileId, VectorMeshData, VisibleTile,
+    CameraProjection, OverlayDepthPolicy, PreparedHillshadeRaster, TerrainMeshData, TileId,
+    VectorMeshData, VisibleTile,
 };
 use wgpu::util::DeviceExt;
 
@@ -901,6 +902,8 @@ pub struct LineBatchEntry {
     pub index_buffer: wgpu::Buffer,
     /// Total number of indices to draw.
     pub index_count: u32,
+    /// Scene-depth behavior for the owning line layer.
+    pub depth_policy: OverlayDepthPolicy,
     /// Bind group 1: this layer's [`LineStyleUniform`].
     pub style_bind_group: wgpu::BindGroup,
     /// Retained style buffer (must outlive the bind group).
@@ -955,6 +958,7 @@ pub fn build_line_batch(
         vertex_buffer,
         index_buffer,
         index_count: build.indices.len() as u32,
+        depth_policy: mesh.line_depth_policy,
         style_bind_group,
         _style_buffer: style_buffer,
     })
@@ -972,6 +976,8 @@ pub struct LinePatternBatchEntry {
     pub index_buffer: wgpu::Buffer,
     /// Total number of indices to draw.
     pub index_count: u32,
+    /// Scene-depth behavior for the owning line layer.
+    pub depth_policy: OverlayDepthPolicy,
     /// Bind group 0: frame-global view-proj uniform.
     pub uniform_bind_group: wgpu::BindGroup,
     /// Bind group 1: pattern texture (binding 0) + sampler (binding 1) +
@@ -1083,6 +1089,7 @@ pub fn build_line_pattern_batch(
         vertex_buffer,
         index_buffer,
         index_count: build.indices.len() as u32,
+        depth_policy: mesh.line_depth_policy,
         uniform_bind_group,
         texture_bind_group,
         _pattern_texture: pattern_texture,

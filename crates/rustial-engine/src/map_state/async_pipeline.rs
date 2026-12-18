@@ -969,15 +969,20 @@ impl MapState {
             }
             Arc::clone(&self.vector_symbol_candidates)
         };
+        let hosted_label_candidates = self.hosted_label_symbol_candidates();
         self.pending_engine_update_breakdown_ms.cache_vector +=
             vector_collect_start.elapsed().as_secs_f32() * 1000.0;
 
         // Step 4: Symbol placement on the main thread.
         let symbol_start = web_time::Instant::now();
-        if had_symbol_layer && !symbol_candidates.is_empty() {
+        if had_symbol_layer || !symbol_candidates.is_empty() || !hosted_label_candidates.is_empty()
+        {
             let meters_per_pixel = self.camera.meters_per_pixel();
-            let placed = self.symbol_placement.place_candidates(
-                &symbol_candidates,
+            let placed = self.symbol_placement.place_candidate_slices(
+                &[
+                    symbol_candidates.as_ref().as_slice(),
+                    hosted_label_candidates.as_slice(),
+                ],
                 camera_projection,
                 meters_per_pixel,
                 dt_seconds,
@@ -986,7 +991,7 @@ impl MapState {
             self.symbol_assets.rebuild_from_symbols(&placed);
             self.placed_symbols = Arc::new(placed);
             self.rebuild_symbol_query_payloads();
-        } else if !had_symbol_layer {
+        } else {
             self.placed_symbols = Arc::new(Vec::new());
             self.streamed_symbol_query_payloads.clear();
             self.streamed_symbol_dependency_payloads.clear();

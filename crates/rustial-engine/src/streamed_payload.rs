@@ -1137,6 +1137,7 @@ mod tests {
             size_px: 16.0,
             fill_color: [1.0, 1.0, 1.0, 1.0],
             halo_color: [0.0, 0.0, 0.0, 1.0],
+            occluded_opacity: 0.0,
             opacity: 1.0,
             visible,
             glyph_quads: Vec::new(),

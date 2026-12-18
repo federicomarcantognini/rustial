@@ -277,10 +277,11 @@ pub use layers::{
     BackgroundLayer, CallbackFrameProvider, CircleInstanceData, DynamicImageOverlayLayer,
     FrameData, FrameProvider, FrameProviderFactory, HillshadeLayer, HillshadeParams,
     ImageOverlayData, ImageOverlayLayer, LayerStack, LineCap, LineJoin,
-    LineLabelMetricsCacheDiagnostics, ModelLayer, PatternImage, PickGeometryLayer, TileLayer,
-    VectorEditBatch, VectorEditBatchResult, VectorEditTransactionResult, VectorElevationMode,
-    VectorFeatureEdit, VectorFeatureEditError, VectorFeatureEditSummary, VectorLayer,
-    VectorLayerSnapshot, VectorLayerSnapshotError, VectorMeshData, VectorRenderMode, VectorStyle,
+    LineLabelMetricsCacheDiagnostics, MapLabel, MapLabelError, MapLabelLayer, ModelLayer,
+    PatternImage, PickGeometryLayer, TileLayer, VectorEditBatch, VectorEditBatchResult,
+    VectorEditTransactionResult, VectorElevationMode, VectorFeatureEdit, VectorFeatureEditError,
+    VectorFeatureEditSummary, VectorLayer, VectorLayerSnapshot, VectorLayerSnapshotError,
+    VectorMeshData, VectorRenderMode, VectorStyle,
 };
 pub use style::{
     atmospheric_clear_color,

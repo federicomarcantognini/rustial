@@ -11,8 +11,8 @@ mod tests {
     use crate::expression::{BoolExpression, Expression};
     use crate::geometry::{Feature, FeatureCollection, Geometry, LineString, Point, PropertyValue};
     use crate::layers::{
-        BackgroundLayer, ModelLayer, TileLayer, VectorEditBatch, VectorFeatureEdit, VectorLayer,
-        VectorStyle,
+        BackgroundLayer, MapLabel, ModelLayer, TileLayer, VectorEditBatch, VectorFeatureEdit,
+        VectorLayer, VectorStyle,
     };
     use crate::models::{
         ModelAsset, ModelGeometry, ModelGeometryId, ModelMaterialId, ModelNode, ModelNodeId,
@@ -31,6 +31,75 @@ mod tests {
 
     fn approx_eq(a: f64, b: f64) {
         assert!((a - b).abs() <= 1e-6, "expected {a} ~= {b}");
+    }
+
+    #[test]
+    fn hosted_labels_are_placed_by_sync_and_async_updates() {
+        fn label() -> MapLabel {
+            let mut label = MapLabel::new("pin-1", GeoCoord::from_lat_lon(51.5, -0.12), "Pinned");
+            label.occluded_opacity = 0.4;
+            label
+        }
+
+        let mut sync_state = MapState::new();
+        sync_state.set_viewport(800, 600);
+        sync_state.set_camera_target(GeoCoord::from_lat_lon(51.5, -0.12));
+        sync_state.set_camera_distance(2_000.0);
+        sync_state.set_labels("host-labels", vec![label()]).unwrap();
+        sync_state.update_with_dt(1.0 / 60.0);
+        let sync_symbol = sync_state
+            .placed_symbols()
+            .iter()
+            .find(|symbol| symbol.feature_id == "pin-1")
+            .expect("sync update should place the host label");
+        assert_eq!(sync_symbol.occluded_opacity, 0.4);
+
+        let mut async_state = MapState::new();
+        async_state.set_task_pool(Arc::new(ThreadDataTaskPool::new()));
+        async_state.set_viewport(800, 600);
+        async_state.set_camera_target(GeoCoord::from_lat_lon(51.5, -0.12));
+        async_state.set_camera_distance(2_000.0);
+        async_state
+            .set_labels("host-labels", vec![label()])
+            .unwrap();
+        for _ in 0..8 {
+            async_state.update_with_dt(1.0 / 60.0);
+            if async_state
+                .placed_symbols()
+                .iter()
+                .any(|symbol| symbol.feature_id == "pin-1")
+            {
+                break;
+            }
+        }
+        let async_symbol = async_state
+            .placed_symbols()
+            .iter()
+            .find(|symbol| symbol.feature_id == "pin-1")
+            .expect("async update should place the host label");
+        assert_eq!(async_symbol.occluded_opacity, 0.4);
+    }
+
+    #[test]
+    fn invalid_host_label_update_does_not_replace_valid_layer() {
+        let anchor = GeoCoord::from_lat_lon(51.5, -0.12);
+        let mut state = MapState::new();
+        state
+            .set_labels("host-labels", vec![MapLabel::new("pin", anchor, "Pinned")])
+            .unwrap();
+        let mut invalid = MapLabel::new("pin", anchor, "Invalid");
+        invalid.occluded_opacity = 1.1;
+        assert!(state.set_labels("host-labels", vec![invalid]).is_err());
+        let layer = state
+            .layers()
+            .iter()
+            .find_map(|layer| {
+                layer
+                    .as_any()
+                    .downcast_ref::<crate::layers::MapLabelLayer>()
+            })
+            .expect("original host label layer");
+        assert_eq!(layer.labels()[0].text, "Pinned");
     }
 
     #[test]
@@ -1032,6 +1101,7 @@ mod tests {
             size_px: 16.0,
             fill_color: [1.0, 1.0, 1.0, 1.0],
             halo_color: [0.0, 0.0, 0.0, 1.0],
+            occluded_opacity: 0.0,
             opacity: 1.0,
             visible: true,
             glyph_quads: Vec::new(),

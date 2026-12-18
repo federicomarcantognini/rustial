@@ -46,9 +46,11 @@ Rustial has strong foundations in the areas that are hardest to change later:
 - interaction manager with hover, click, selection, and feature state
 
 The runtime integration work is now complete (Phases 0–3 `DONE`).
-Phase 4 (renderer and feature parity) remains `PARTIAL`: sprite-icon rendering
-is host-driven in both Bevy and WGPU; several renderer capabilities still need
-per-backend verification.
+Phase 4 (renderer and feature parity) remains `PARTIAL`: host-pinned labels,
+shared collision placement, and route-line casing/arrows/depth policies now
+have Bevy and WGPU paths with focused tests. Sprite-icon loading remains
+host-driven, and other renderer capabilities still need per-backend
+verification.
 Phase 5 (visualization hardening and public-facing polish) is also `DONE`.
 Phase 6 (release automation and documented execution flow) is also `DONE`.
 Publication claims must still be checked against the current manifest version,
@@ -61,7 +63,7 @@ documentation synchronized before any future release is declared complete.
 
 In short:
 
-1. Rustial is at workspace version `0.6.0`. Public publication/tag state must be
+1. Rustial is at workspace version `0.7.0`. Public publication/tag state must be
   checked separately during release preparation.
 2. All dedicated vector-layer GPU pipelines (line, fill, circle, heatmap,
    fill-extrusion, symbol) are complete in WGPU, including line-pattern and
@@ -209,9 +211,9 @@ transforms, and survey-grade national transformations are not claimed.
 
 | Area | Current code status | Why it is still roadmap work |
 |---|---|---|
-| Symbol rendering | Engine has `GlyphAtlas` with SDF distance transform, `GlyphProvider` trait, `PlacedSymbol`, variable anchors, collision boxes. | GPU symbol pipeline wired in WGPU (SDF shader + halo + fog). `ShapedGlyphProvider` for font-based text via `text-shaping` feature. |
+| Symbol rendering | Engine has `GlyphAtlas` with SDF distance transform, `GlyphProvider` trait, `PlacedSymbol`, variable anchors, collision boxes, and host-submitted `MapLabelLayer` candidates sharing symbol collision placement. | WGPU and Bevy render text and host-registered icons. Both support dim occlusion fallbacks for host labels; `ShapedGlyphProvider` supplies font-based text with `text-shaping`. |
 | Heatmap rendering | `HeatmapStyleLayer` evaluates to runtime layer. | Full two-pass GPU pipeline (R16Float accumulation + colourmap composite) in WGPU; headless pipeline validation test. |
-| Line layer GPU | `LineStyleLayer` with color/width; dedicated `line.wgsl` shader with dash, SDF cap/join AA, gradient, and `line_pattern.wgsl` for pattern textures. | Fully wired in WGPU (solid + pattern pipelines); Bevy uses a dedicated line material with dash and cap/join AA (no pattern textures). |
+| Line layer GPU | `LineStyleLayer` with color/width, casing, repeated direction arrows and depth policy; engine tessellation shares decorated geometry across renderers. | WGPU and Bevy support dashed route strokes, casing, direction arrows and depth-aware/on-top rendering; WGPU also supports line pattern textures. |
 | Fill layer GPU | `FillStyleLayer` with fill_color/outline; dedicated `fill.wgsl` and `fill_pattern.wgsl` shaders. | Fully wired in WGPU (solid + pattern pipelines); Bevy uses StandardMaterial. |
 | Circle layer GPU | `CircleStyleLayer` with color/radius; SDF quad pipeline with `CircleInstanceData`. | Dedicated SDF circle pipeline in WGPU with blur, stroke, fog; headless pixel-diff validation test. |
 | Point clustering | Not implemented. | MapLibre/Mapbox core feature required for real-world point datasets. |
@@ -345,11 +347,12 @@ MapLibre / Mapbox feature envelope.
 | Item | Engine | Renderer | Status |
 |------|--------|----------|--------|
 | SDF glyph/text rendering | `GlyphAtlas` with SDF distance transform (Felzenszwalb & Huttenlocher), `GlyphProvider` trait with `render_em_pixels()`, `ProceduralGlyphProvider`, `PlacedSymbol`, variable anchors, collision boxes. SDF buffer = 3px padding per glyph. | WGPU: symbol GPU pipeline wired end-to-end (SDF shader with halo + fog, atlas upload, batch builder with dynamic scale from `render_em_px`, `Box<dyn GlyphProvider>`, `set_glyph_provider()` API). Bevy: SDF text material sampling the same `GlyphAtlas` (fill + halo, replaceable `SymbolGlyphProvider` resource). 10 SDF/EDT unit tests. | `DONE` — real SDF atlas; font-based rendering via `ShapedGlyphProvider` when `text-shaping` enabled |
+| Host-pinned map labels | `MapLabelLayer` submits fixed-screen-size geographic labels into shared symbol collision placement; supports icons, priority, z-order and occlusion opacity. | Bevy and WGPU render the placed labels with dim depth-independent fallbacks when opted-in labels are hidden by scene geometry. | `DONE` — shared engine placement and renderer draw paths |
 | Sprite symbol icons | `SpriteSheet` metadata and `icon-image` placement inputs exist; sprite decoding remains host-owned. | Bevy: textured icon meshes from host-registered handles. WGPU: textured batches from host-registered decoded images. Both support sprite crops and SDF tinting. | `PARTIAL` — hosts own sprite loading |
 | Text shaping / RTL | `text_shaper` module: `rustybuzz` (HarfBuzz port) for shaping, `ttf-parser` for font loading, `unicode-bidi` for BiDi reordering. `FontRegistry`, `ShapedGlyphProvider`, `shape_text()` pipeline, line wrapping with badness DP, anchor alignment. Feature-gated (`text-shaping`). | `ShapedGlyphProvider` implements `GlyphProvider` trait → drops into existing atlas/renderer pipeline | `DONE` — full pipeline, 17 tests |
 | GPU heatmap | `HeatmapStyleLayer` evaluates to runtime layer | WGPU: full two-pass pipeline — accumulation (R16Float off-screen) + colourmap fullscreen composite with default colour ramp. Bevy: additive-blend `StandardMaterial` for heat accumulation. | `DONE` |
 | 3D fill-extrusion | `FillExtrusionStyleLayer` evaluates to runtime layer; per-face normals in tessellation | Dedicated lit pipeline in WGPU (shader + vertex format + batch routing) and lit Bevy material | `DONE` |
-| Dedicated line GPU pipeline | `LineStyleLayer` with color/width; dedicated `line.wgsl` shader with dash patterns, fog, SDF cap/join AA, line gradient. `line_pattern` field with dedicated `line_pattern.wgsl` shader. | WGPU: solid line pipeline + line-pattern pipeline (dedicated shader, `LinePatternVertex`, batch builder, texture upload, repeat sampler). Bevy: dedicated line material with dash patterns and cap/join AA. Data-driven per-feature width/colour. Cap/join SDF AA. Line gradient via per-vertex `ColorRamp`. Line pattern via per-vertex UV mapping (U along centreline, V across width). 5 line-pattern tests + 4 gradient tests + 3 cap/join tests. | `DONE` |
+| Dedicated line GPU pipeline | `LineStyleLayer` with dash, casing, repeated arrowheads and `OverlayDepthPolicy`; casing and arrow geometry is appended during engine tessellation. | WGPU: solid and line-pattern pipelines. Bevy: policy-aware line material; explicit depth policies bypass terrain draping where needed. Both draw shared casing/arrow geometry and on-top lines. | `DONE` — engine tessellation and renderer parity tests |
 | Dedicated fill GPU pipeline | `FillStyleLayer` with fill_color/outline; dedicated `fill.wgsl` shader. `fill_pattern` field with dedicated `fill_pattern.wgsl` shader. | WGPU: solid fill pipeline + fill-pattern pipeline (dedicated shader, texture upload, repeat sampler). Bevy: mode-aware unlit `StandardMaterial` with `fill_opacity` applied. | `DONE` |
 | Dedicated circle GPU pipeline | `CircleStyleLayer` with color/radius; `CircleInstanceData` | WGPU: SDF quad pipeline with blur, stroke, fog. Bevy: mode-aware unlit `StandardMaterial`. | `DONE` |
 | Point clustering | `PointCluster` with grid-based spatial index, supercluster-equivalent API. `GeoJsonSource::with_clustering()` wires clustering into the style evaluation pipeline; `features_at_zoom()` resolves zoom-appropriate clustered features. | Clustered features flow through existing circle/vector render paths in both WGPU and Bevy. | `DONE` — engine (10 tests) + style integration (3 tests) |
@@ -476,7 +479,7 @@ The release execution has been completed:
 
 ### Current publication status
 
-The checked-in workspace declares `0.6.0`. Treat crates.io publication as
+The checked-in workspace declares `0.7.0`. Treat crates.io publication as
 unverified for roadmap purposes until a release validation log, git tag,
 workspace manifest version, changelog entry, and crates.io state all match.
 

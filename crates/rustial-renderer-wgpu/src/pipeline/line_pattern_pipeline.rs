@@ -3,8 +3,9 @@
 use crate::gpu::depth::DEPTH_FORMAT;
 use crate::gpu::line_pattern_vertex::LinePatternVertex;
 use crate::gpu::VertexLayout;
-use crate::pipeline::line_pipeline::LineStyleUniform;
+use crate::pipeline::line_pipeline::{line_depth_settings, LineStyleUniform};
 use crate::pipeline::uniforms::ViewProjUniform;
+use rustial_engine::OverlayDepthPolicy;
 
 /// The line-pattern rendering pipeline.
 ///
@@ -13,8 +14,9 @@ use crate::pipeline::uniforms::ViewProjUniform;
 /// - Group 1: pattern texture (binding 0) + sampler (binding 1) +
 ///   per-batch [`LineStyleUniform`] (binding 2)
 pub struct LinePatternPipeline {
-    /// Render pipeline configured for patterned line rendering.
-    pub pipeline: wgpu::RenderPipeline,
+    depth_test: wgpu::RenderPipeline,
+    depth_bias: wgpu::RenderPipeline,
+    always_on_top: wgpu::RenderPipeline,
     /// Bind group layout (group 0) for the frame-global view-projection uniform.
     pub uniform_bind_group_layout: wgpu::BindGroupLayout,
     /// Bind group layout (group 1) for per-batch pattern texture, sampler
@@ -94,47 +96,93 @@ impl LinePatternPipeline {
             immediate_size: 0,
         });
 
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("line_pattern_pipeline"),
-            layout: Some(&pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_main"),
-                buffers: &[Some(LinePatternVertex::layout())],
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_main"),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: surface_format,
-                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-            }),
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::TriangleList,
-                front_face: wgpu::FrontFace::Ccw,
-                cull_mode: None,
-                ..Default::default()
-            },
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: DEPTH_FORMAT,
-                depth_write_enabled: Some(true),
-                depth_compare: Some(wgpu::CompareFunction::Less),
-                stencil: wgpu::StencilState::default(),
-                bias: wgpu::DepthBiasState::default(),
-            }),
-            multisample: wgpu::MultisampleState::default(),
-            multiview_mask: None,
-            cache: None,
-        });
+        let depth_test = create_line_pattern_pipeline(
+            device,
+            surface_format,
+            &shader,
+            &pipeline_layout,
+            "line_pattern_pipeline",
+            OverlayDepthPolicy::DepthTest,
+        );
+        let depth_bias = create_line_pattern_pipeline(
+            device,
+            surface_format,
+            &shader,
+            &pipeline_layout,
+            "line_pattern_depth_bias_pipeline",
+            OverlayDepthPolicy::DepthTestWithBias,
+        );
+        let always_on_top = create_line_pattern_pipeline(
+            device,
+            surface_format,
+            &shader,
+            &pipeline_layout,
+            "line_pattern_always_on_top_pipeline",
+            OverlayDepthPolicy::AlwaysOnTop,
+        );
 
         Self {
-            pipeline,
+            depth_test,
+            depth_bias,
+            always_on_top,
             uniform_bind_group_layout,
             texture_bind_group_layout,
         }
     }
+
+    /// Render pipeline selected for the requested overlay depth policy.
+    pub fn pipeline(&self, policy: OverlayDepthPolicy) -> &wgpu::RenderPipeline {
+        match policy {
+            OverlayDepthPolicy::DepthTest => &self.depth_test,
+            OverlayDepthPolicy::DepthTestWithBias => &self.depth_bias,
+            OverlayDepthPolicy::AlwaysOnTop => &self.always_on_top,
+        }
+    }
+}
+
+fn create_line_pattern_pipeline(
+    device: &wgpu::Device,
+    surface_format: wgpu::TextureFormat,
+    shader: &wgpu::ShaderModule,
+    pipeline_layout: &wgpu::PipelineLayout,
+    label: &'static str,
+    policy: OverlayDepthPolicy,
+) -> wgpu::RenderPipeline {
+    let (depth_compare, bias) = line_depth_settings(policy);
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some(label),
+        layout: Some(pipeline_layout),
+        vertex: wgpu::VertexState {
+            module: shader,
+            entry_point: Some("vs_main"),
+            buffers: &[Some(LinePatternVertex::layout())],
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: shader,
+            entry_point: Some("fs_main"),
+            targets: &[Some(wgpu::ColorTargetState {
+                format: surface_format,
+                blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+        }),
+        primitive: wgpu::PrimitiveState {
+            topology: wgpu::PrimitiveTopology::TriangleList,
+            front_face: wgpu::FrontFace::Ccw,
+            cull_mode: None,
+            ..Default::default()
+        },
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: DEPTH_FORMAT,
+            depth_write_enabled: Some(false),
+            depth_compare: Some(depth_compare),
+            stencil: wgpu::StencilState::default(),
+            bias,
+        }),
+        multisample: wgpu::MultisampleState::default(),
+        multiview_mask: None,
+        cache: None,
+    })
 }
