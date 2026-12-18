@@ -75,6 +75,7 @@ pub use painter::{PainterSet, TerrainInteractionBuffersResource};
 pub use plugin::{DebugConfig, MapStateResource, RustialBevyConfig, RustialBevyPlugin};
 pub use rustial_engine::AltitudeMode;
 pub use schedule::RustialSet;
+pub use systems::light_sync::{RustialDirectionalLight, RustialFillLight};
 pub use systems::map_input::{
     CooperativeGestureStatus, CooperativeGestures, CooperativePromptKind, MapInputEnabled,
 };
@@ -95,8 +96,8 @@ pub mod prelude {
         DebugConfig, GeoAltitudeMode, GeoFrame, GeoFrameAxes, GeoTransform, HillshadeEntity,
         IndoorFloorPicker, MapCamera, MapEntity, MapInputEnabled, MapStateResource, PainterSet,
         PerformanceTraceSnapshot, PerformanceTraceState, PlaceholderEntity, RustialBevyConfig,
-        RustialBevyPlugin, RustialSet, SymbolIconProvider, SymbolIconTexture,
-        SymbolIconTextureError, TerrainEntity, TileEntity,
+        RustialBevyPlugin, RustialDirectionalLight, RustialFillLight, RustialSet,
+        SymbolIconProvider, SymbolIconTexture, SymbolIconTextureError, TerrainEntity, TileEntity,
     };
 
     #[cfg(feature = "http-tiles")]

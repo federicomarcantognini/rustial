@@ -3990,3 +3990,171 @@ fn drape_terrain_differs_from_terrain_only() {
         "drape vs terrain-only pixel diff: {total_diff}"
     );
 }
+
+fn render_state_pixels(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    format: wgpu::TextureFormat,
+    state: &MapState,
+) -> Vec<u8> {
+    let color_tex = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("state_color"),
+        size: wgpu::Extent3d {
+            width: WIDTH,
+            height: HEIGHT,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+    });
+    let color_view = color_tex.create_view(&wgpu::TextureViewDescriptor::default());
+    let mut renderer = WgpuMapRenderer::new(device, queue, format, WIDTH, HEIGHT);
+    renderer.render_full(&RenderParams {
+        state,
+        device,
+        queue,
+        color_view: &color_view,
+        visible_tiles: state.visible_tiles(),
+        vector_meshes: state.vector_meshes(),
+        clear_color: [0.86, 0.91, 0.98, 1.0],
+    });
+
+    let bytes_per_row = WIDTH * 4;
+    let readback = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("state_readback"),
+        size: (bytes_per_row * HEIGHT) as wgpu::BufferAddress,
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+        label: Some("state_copy_encoder"),
+    });
+    encoder.copy_texture_to_buffer(
+        wgpu::TexelCopyTextureInfo {
+            texture: &color_tex,
+            mip_level: 0,
+            origin: wgpu::Origin3d::ZERO,
+            aspect: wgpu::TextureAspect::All,
+        },
+        wgpu::TexelCopyBufferInfo {
+            buffer: &readback,
+            layout: wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(bytes_per_row),
+                rows_per_image: Some(HEIGHT),
+            },
+        },
+        wgpu::Extent3d {
+            width: WIDTH,
+            height: HEIGHT,
+            depth_or_array_layers: 1,
+        },
+    );
+    queue.submit(std::iter::once(encoder.finish()));
+    let slice = readback.slice(..);
+    let (tx, rx) = std::sync::mpsc::channel();
+    slice.map_async(wgpu::MapMode::Read, move |res| {
+        let _ = tx.send(res);
+    });
+    let _ = device.poll(wgpu::PollType::wait_indefinitely());
+    rx.recv().ok().and_then(Result::ok).expect("state readback");
+    let data = slice
+        .get_mapped_range()
+        .expect("map readback buffer")
+        .to_vec();
+    readback.unmap();
+    data
+}
+
+/// The construction grid draws its red X axis along the anchor's east line
+/// and its green Y axis along the north line in a top-down view.
+#[test]
+fn construction_grid_draws_axes_through_the_anchor() {
+    let Some((device, queue, format)) = create_device() else {
+        eprintln!("Skipping construction grid test: no suitable adapter");
+        return;
+    };
+    let anchor = rustial_math::GeoCoord::from_lat_lon(0.0, 0.0);
+    let mut state = MapState::new();
+    state.set_viewport(WIDTH, HEIGHT);
+    state.set_camera_target(anchor);
+    state.set_camera_distance(100.0);
+    state.set_camera_pitch(0.0);
+    state.update_camera(1.0 / 60.0);
+    state.update();
+    let empty = render_state_pixels(&device, &queue, format, &state);
+
+    let mut grid =
+        rustial_engine::ConstructionGrid::new(anchor, 0.0, rustial_engine::AltitudeMode::Absolute);
+    grid.line_width_px = 3.0;
+    grid.colors.axis_x = [1.0, 0.0, 0.0, 1.0];
+    grid.colors.axis_y = [0.0, 1.0, 0.0, 1.0];
+    state.try_set_construction_grid("grid", grid).unwrap();
+    state.update();
+    let drawn = render_state_pixels(&device, &queue, format, &state);
+    assert_ne!(empty, drawn);
+
+    let pixel = |x: u32, y: u32| {
+        let i = ((y * WIDTH + x) * 4) as usize;
+        (drawn[i], drawn[i + 1], drawn[i + 2])
+    };
+    let mid = WIDTH / 2;
+    let near_mid = || (mid - 2)..=(mid + 1);
+    assert!(
+        near_mid().any(|y| matches!(pixel(WIDTH / 4, y), (r, g, _) if r > 150 && g < 120)),
+        "red X axis missing on the anchor row"
+    );
+    assert!(
+        near_mid().any(|x| matches!(pixel(x, HEIGHT / 4), (r, g, _) if g > 150 && r < 120)),
+        "green Y axis missing on the anchor column"
+    );
+}
+
+#[test]
+fn construction_grid_draws_in_orthographic_and_subsurface_views() {
+    let Some((device, queue, format)) = create_device() else {
+        eprintln!("Skipping construction grid view test: no suitable adapter");
+        return;
+    };
+    let render_grid = |orthographic: bool, pitch: f64, include_grid: bool| {
+        let anchor = rustial_math::GeoCoord::from_lat_lon(0.0, 0.0);
+        let mut state = MapState::new();
+        state.set_viewport(WIDTH, HEIGHT);
+        state.set_camera_target(anchor);
+        state.set_camera_distance(300.0);
+        state.set_max_pitch(std::f64::consts::PI);
+        state.set_camera_pitch(pitch);
+        if orthographic {
+            state.set_camera_mode(rustial_engine::CameraMode::Orthographic);
+        }
+        if pitch > std::f64::consts::FRAC_PI_2 {
+            state.set_ground_translucency(Some(
+                rustial_engine::GroundTranslucency::try_new(0.3, 0.3).unwrap(),
+            ));
+        }
+        if include_grid {
+            let mut grid = rustial_engine::ConstructionGrid::new(
+                anchor,
+                0.0,
+                rustial_engine::AltitudeMode::Absolute,
+            );
+            grid.line_width_px = 3.0;
+            grid.colors.minor = [1.0, 0.8, 0.1, 0.9];
+            state.try_set_construction_grid("grid", grid).unwrap();
+        }
+        state.update_camera(1.0 / 60.0);
+        state.update();
+        render_state_pixels(&device, &queue, format, &state)
+    };
+
+    let orthographic_baseline = render_grid(true, 0.0, false);
+    let orthographic = render_grid(true, 0.0, true);
+    let subsurface_baseline = render_grid(false, 125_f64.to_radians(), false);
+    let subsurface = render_grid(false, 125_f64.to_radians(), true);
+    assert_ne!(orthographic, orthographic_baseline);
+    assert_ne!(subsurface, subsurface_baseline);
+}

@@ -6,7 +6,7 @@ use crate::components::DeferredAssetDrop;
 use crate::components::MapCamera;
 use crate::systems::debug_hud;
 use crate::systems::performance::PerformanceTraceState;
-use bevy::core_pipeline::tonemapping::{DebandDither, Tonemapping};
+use bevy::core_pipeline::tonemapping::DebandDither;
 use bevy::prelude::*;
 use bevy::render::view::NoIndirectDrawing;
 use rustial_engine::{GeoCoord, MAX_ZOOM};
@@ -188,7 +188,8 @@ pub(crate) fn setup_from_config(
             ..default()
         },
         Transform::default(),
-        Tonemapping::None,
+        config.tonemapping,
+        config.exposure,
         // Map colours are written untonemapped; Bevy 0.20 warns when the
         // `Camera3d`-required `DebandDither::Enabled` is paired with
         // `Tonemapping::None` because dithering then has no effect.

@@ -30,4 +30,5 @@ pub(crate) fn register(app: &mut App) {
     embedded_asset!(app, "shaders/vector_symbol_text.wesl");
     embedded_asset!(app, "shaders/vector_symbol_icon.wesl");
     embedded_asset!(app, "shaders/map_marker.wesl");
+    embedded_asset!(app, "shaders/construction_grid.wesl");
 }

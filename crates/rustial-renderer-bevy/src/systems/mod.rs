@@ -3,6 +3,7 @@
 pub mod agent_sync;
 pub mod camera_sync;
 pub mod column_sync;
+pub mod construction_grid_sync;
 pub mod debug_hud;
 pub mod distance_fog;
 pub mod frame_change_detection;

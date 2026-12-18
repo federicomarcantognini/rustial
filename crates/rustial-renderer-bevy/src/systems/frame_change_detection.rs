@@ -259,6 +259,11 @@ fn compute_frame_fingerprint(state: &rustial_engine::MapState) -> u64 {
                 hash_u64(&mut h, halos.halos.len() as u64);
                 hash_u64(&mut h, halo_set_fingerprint(halos));
             }
+            // Grid sync compares its exact uniforms every frame instead.
+            rustial_engine::VisualizationOverlay::ConstructionGrid { layer_id, .. } => {
+                hash_u64(&mut h, 17);
+                hash_u64(&mut h, layer_id.as_u64());
+            }
         }
     }
 

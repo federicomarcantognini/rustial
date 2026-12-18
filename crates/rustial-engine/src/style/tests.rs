@@ -591,6 +591,30 @@ fn compute_lighting_direction_north_overhead() {
     assert!(lit.directional_dir[1].abs() < 0.01);
 }
 
+#[test]
+fn compute_lighting_includes_directional_fill_lights() {
+    let config = LightConfig {
+        fills: vec![DirectionalLight {
+            direction: [40.0, 20.0],
+            color: [0.5, 1.0, 0.25],
+            intensity: 0.4,
+            cast_shadows: true,
+        }],
+        ..Default::default()
+    };
+    let lighting = compute_lighting(&config);
+    assert_eq!(lighting.fills.len(), 1);
+    assert!((lighting.fills[0].color[0] - 0.2).abs() < 1e-6);
+    assert!((lighting.fills[0].color[1] - 0.4).abs() < 1e-6);
+    assert!(lighting.fills[0].cast_shadows);
+
+    let flat = LightConfig {
+        mode: LightingMode::Flat,
+        ..config
+    };
+    assert!(!compute_lighting(&flat).fills[0].cast_shadows);
+}
+
 // ---------------------------------------------------------------
 // Sky / atmosphere
 // ---------------------------------------------------------------
@@ -833,6 +857,19 @@ fn shadow_config_defaults() {
     assert_eq!(cfg.map_resolution, 2048);
     assert!((cfg.intensity - 0.8).abs() < 1e-6);
     assert!((cfg.normal_offset - 3.0).abs() < 1e-6);
+    assert!((cfg.maximum_distance_m - 10_000.0).abs() < 1e-6);
+}
+
+#[test]
+fn shadow_cascade_distance_is_capped_by_configuration() {
+    let config = ShadowConfig {
+        cascade_count: 2,
+        maximum_distance_m: 100.0,
+        ..Default::default()
+    };
+    let shadow = compute_shadow_cascades(&glam::DMat4::IDENTITY, [0.0, 0.0, 1.0], 1_000.0, &config);
+    assert_eq!(shadow.maximum_distance_m, 100.0);
+    assert_eq!(shadow.cascade_split, 50.0);
 }
 
 #[test]

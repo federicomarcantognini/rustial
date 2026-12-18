@@ -371,6 +371,127 @@ fn bevy_vector_materials_draw_and_dashed_lines_differ_from_solid() {
     assert_pixels_differ("dashed vs solid line", dashed, solid);
 }
 
+#[test]
+fn bevy_construction_grid_draws_axes_through_the_anchor() {
+    let _guard = GPU_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+    let Some(baseline) = render_headless_pixels(vector_test_scene(None)) else {
+        eprintln!("Skipping Bevy construction grid test: no GPU readback");
+        return;
+    };
+    let anchor = rustial_math::GeoCoord::from_lat_lon(0.0, 0.0);
+    let mut state = vector_test_scene(None);
+    state.set_camera_distance(100.0);
+    state.update_camera(1.0 / 60.0);
+    let mut grid =
+        rustial_engine::ConstructionGrid::new(anchor, 0.0, rustial_engine::AltitudeMode::Absolute);
+    grid.line_width_px = 3.0;
+    grid.colors.axis_x = [1.0, 0.0, 0.0, 1.0];
+    grid.colors.axis_y = [0.0, 1.0, 0.0, 1.0];
+    state.try_set_construction_grid("grid", grid).unwrap();
+    state.update();
+    let drawn = render_headless_pixels(state).expect("construction grid readback");
+    assert_pixels_differ("construction grid", &drawn, &baseline);
+
+    let pixel = |x: u32, y: u32| {
+        let i = ((y * WIDTH + x) * 4) as usize;
+        (drawn[i], drawn[i + 1])
+    };
+    let near_mid = || (HEIGHT / 2 - 3)..=(HEIGHT / 2 + 2);
+    assert!(
+        near_mid().any(|y| matches!(pixel(WIDTH / 4, y), (r, g) if r > 150 && g < 120)),
+        "red X axis missing on the anchor row"
+    );
+    assert!(
+        near_mid().any(|x| matches!(pixel(x, HEIGHT / 4), (r, g) if g > 150 && r < 120)),
+        "green Y axis missing on the anchor column"
+    );
+}
+
+#[test]
+fn bevy_construction_grid_supports_orthographic_and_subsurface_views() {
+    let _guard = GPU_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+    let render_grid = |orthographic: bool, pitch: f64, include_grid: bool| {
+        let anchor = rustial_math::GeoCoord::from_lat_lon(0.0, 0.0);
+        let mut state = vector_test_scene(None);
+        state.set_camera_distance(300.0);
+        state.set_max_pitch(std::f64::consts::PI);
+        state.set_camera_pitch(pitch);
+        if orthographic {
+            state.set_camera_mode(rustial_engine::CameraMode::Orthographic);
+        }
+        if pitch > std::f64::consts::FRAC_PI_2 {
+            state.set_ground_translucency(Some(
+                rustial_engine::GroundTranslucency::try_new(0.3, 0.3).unwrap(),
+            ));
+        }
+        if include_grid {
+            let mut grid = rustial_engine::ConstructionGrid::new(
+                anchor,
+                0.0,
+                rustial_engine::AltitudeMode::Absolute,
+            );
+            grid.line_width_px = 3.0;
+            grid.colors.minor = [1.0, 0.8, 0.1, 0.9];
+            state.try_set_construction_grid("grid", grid).unwrap();
+        }
+        state.update();
+        render_headless_pixels(state)
+    };
+
+    let Some(orthographic_baseline) = render_grid(true, 0.0, false) else {
+        eprintln!("Skipping orthographic construction grid test: no GPU readback");
+        return;
+    };
+    let orthographic =
+        render_grid(true, 0.0, true).expect("orthographic construction grid readback");
+    let subsurface_baseline = render_grid(false, 125_f64.to_radians(), false)
+        .expect("subsurface ground baseline readback");
+    let subsurface = render_grid(false, 125_f64.to_radians(), true)
+        .expect("subsurface construction grid readback");
+    assert_pixels_differ(
+        "orthographic grid vs baseline",
+        &orthographic,
+        &orthographic_baseline,
+    );
+    assert_pixels_differ(
+        "subsurface grid vs baseline",
+        &subsurface,
+        &subsurface_baseline,
+    );
+}
+
+#[test]
+fn bevy_default_lighting_keeps_white_material_faces_distinct_and_unclipped() {
+    let _guard = GPU_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+    let mut state = vector_test_scene(None);
+    state.set_camera_distance(120.0);
+    state.set_camera_pitch(50_f64.to_radians());
+    state.set_camera_yaw(30_f64.to_radians());
+    state.update_camera(1.0 / 60.0);
+    let mut app = build_headless_app(state);
+    app.add_systems(PostStartup, spawn_lit_white_box);
+    let pixels = render_headless_app(&mut app).expect("lit box readback");
+
+    let shades: std::collections::BTreeSet<_> = pixels
+        .chunks_exact(4)
+        .filter(|pixel| {
+            pixel[0] > 15
+                && pixel[0] < 250
+                && pixel[1] > 15
+                && pixel[1] < 250
+                && pixel[2] > 15
+                && pixel[2] < 250
+                && pixel[0].abs_diff(pixel[1]) < 8
+                && pixel[1].abs_diff(pixel[2]) < 8
+        })
+        .map(|pixel| pixel[0] / 8)
+        .collect();
+    assert!(
+        shades.len() >= 3,
+        "expected at least three distinct unclipped neutral face shades, got {shades:?}"
+    );
+}
+
 #[derive(Resource, Clone)]
 struct CanonicalSceneTiles {
     tiles: Vec<VisibleTile>,
@@ -570,6 +691,10 @@ fn build_headless_app(state: MapState) -> App {
 /// the latest rendered frame (early readbacks may predate full scene setup).
 fn render_headless_pixels(state: MapState) -> Option<Vec<u8>> {
     let mut app = build_headless_app(state);
+    render_headless_app(&mut app)
+}
+
+fn render_headless_app(app: &mut App) -> Option<Vec<u8>> {
     let mut latest: Option<Vec<u8>> = None;
 
     for _ in 0..MAX_FRAMES {
@@ -582,6 +707,22 @@ fn render_headless_pixels(state: MapState) -> Option<Vec<u8>> {
     }
     require_gpu_readback(&latest);
     latest
+}
+
+fn spawn_lit_white_box(
+    mut commands: Commands,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+) {
+    commands.spawn((
+        Mesh3d(meshes.add(Cuboid::new(40.0, 40.0, 40.0))),
+        MeshMaterial3d(materials.add(StandardMaterial {
+            base_color: Color::WHITE,
+            perceptual_roughness: 1.0,
+            ..default()
+        })),
+        Transform::from_xyz(0.0, 0.0, 20.0),
+    ));
 }
 
 fn require_gpu_readback(pixels: &Option<Vec<u8>>) {
@@ -725,11 +866,27 @@ fn bevy_headless_produces_non_trivial_output() {
 
 #[test]
 fn subsurface_orbit_renders_ground_underside_and_translucency() {
-    fn render_below(translucency: Option<rustial_engine::GroundTranslucency>) -> Option<Vec<u8>> {
+    fn render_below(
+        translucency: Option<rustial_engine::GroundTranslucency>,
+        include_grid: bool,
+    ) -> Option<Vec<u8>> {
         let (mut state, tiles) = build_canonical_scene().expect("canonical terrain scene");
         state.set_max_pitch(std::f64::consts::PI);
         state.set_camera_pitch(125_f64.to_radians());
         state.set_ground_translucency(translucency);
+        if include_grid {
+            let mut grid = rustial_engine::ConstructionGrid::new(
+                *state.camera().target(),
+                0.0,
+                rustial_engine::AltitudeMode::ClampToGround,
+            );
+            grid.line_width_px = 3.0;
+            grid.horizon_fade = false;
+            grid.colors.minor = [1.0, 0.75, 0.05, 0.95];
+            state
+                .try_set_construction_grid("ground-grid", grid)
+                .unwrap();
+        }
         state.update_camera(1.0 / 60.0);
         let terrain = state.terrain_meshes().to_vec();
         let mut app = build_headless_app(state);
@@ -746,7 +903,7 @@ fn subsurface_orbit_renders_ground_underside_and_translucency() {
     }
 
     let _guard = GPU_LOCK.lock().unwrap_or_else(|error| error.into_inner());
-    let Some(opaque) = render_below(None) else {
+    let Some(opaque) = render_below(None, false) else {
         eprintln!("Skipping Bevy subsurface test: no GPU readback");
         return;
     };
@@ -754,11 +911,17 @@ fn subsurface_orbit_renders_ground_underside_and_translucency() {
         opaque.chunks_exact(4).any(|pixel| pixel != &opaque[..4]),
         "ground underside must render when viewed from below"
     );
-    let translucent = render_below(Some(
-        rustial_engine::GroundTranslucency::try_new(0.3, 0.3).unwrap(),
-    ))
-    .expect("translucent subsurface scene produced no GPU readback");
+    let translucency = Some(rustial_engine::GroundTranslucency::try_new(0.3, 0.3).unwrap());
+    let translucent = render_below(translucency, false)
+        .expect("translucent subsurface scene produced no GPU readback");
     assert_pixels_differ("translucent vs opaque ground", &translucent, &opaque);
+    let translucent_grid = render_below(translucency, true)
+        .expect("ground grid subsurface scene produced no GPU readback");
+    assert_pixels_differ(
+        "ground grid vs translucent terrain",
+        &translucent_grid,
+        &translucent,
+    );
 }
 
 #[test]

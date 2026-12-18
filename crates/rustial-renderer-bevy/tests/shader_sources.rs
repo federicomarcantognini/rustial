@@ -1,4 +1,4 @@
-const EMBEDDED_SHADERS: [(&str, &str); 17] = [
+const EMBEDDED_SHADERS: [(&str, &str); 18] = [
     ("drape.wesl", include_str!("../src/shaders/drape.wesl")),
     (
         "hillshade_overlay.wesl",
@@ -51,6 +51,10 @@ const EMBEDDED_SHADERS: [(&str, &str); 17] = [
     (
         "map_marker.wesl",
         include_str!("../src/shaders/map_marker.wesl"),
+    ),
+    (
+        "construction_grid.wesl",
+        include_str!("../src/shaders/construction_grid.wesl"),
     ),
     (
         "instanced_bars.wesl",

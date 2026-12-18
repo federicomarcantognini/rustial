@@ -1,7 +1,7 @@
 //! Host-facing map state resource.
 
 use bevy::prelude::*;
-use glam::{DMat4, DVec3, DVec4};
+use glam::{DMat4, DVec2, DVec3, DVec4};
 use rustial_engine::{
     GeoCoord, MapState, PickOptions, PickQuery, PickResult, QueriedFeature, QueryOptions,
 };
@@ -99,6 +99,48 @@ impl MapStateResource {
     pub fn screen_to_geo_on_terrain(&self, x: f64, y: f64) -> Option<GeoCoord> {
         let (origin, direction) = self.screen_ray(Vec2::new(x as f32, y as f32))?;
         self.0.ray_to_geo_on_terrain(origin, direction)
+    }
+
+    /// Where the viewport pixel meets terrain (or flat ground when terrain is
+    /// disabled or unavailable). Coordinates use render-target logical pixels.
+    pub fn ground_point(&self, viewport: Vec2) -> Option<GeoCoord> {
+        self.screen_to_geo_on_terrain(viewport.x as f64, viewport.y as f64)
+    }
+
+    /// Camera viewport pixels per local horizontal metre at a geographic point.
+    ///
+    /// Returns `None` when the point is behind the camera, the viewport has not
+    /// been synchronized, or the local projection frame is invalid.
+    pub fn pixels_per_metre(&self, at: GeoCoord) -> Option<f32> {
+        let frame = self
+            .0
+            .try_local_frame(at, 0.0, rustial_engine::AltitudeMode::Absolute)
+            .ok()?;
+        let origin = frame.translation;
+        let east = frame.transform_point3(DVec3::X);
+        let north = frame.transform_point3(DVec3::Y);
+        let screen_origin = self.project_scene_point(origin)?;
+        let screen_east = self.project_scene_point(east)?;
+        let screen_north = self.project_scene_point(north)?;
+        let pixels = (screen_east - screen_origin)
+            .length()
+            .max((screen_north - screen_origin).length());
+        let pixels = pixels as f32;
+        (pixels.is_finite() && pixels > 0.0).then_some(pixels)
+    }
+
+    fn project_scene_point(&self, scene: DVec3) -> Option<DVec2> {
+        let clip_from_scene = self.1.scene_from_clip?.inverse();
+        let clip = clip_from_scene * scene.extend(1.0);
+        if !clip.is_finite() || clip.w <= 0.0 {
+            return None;
+        }
+        let ndc = clip.truncate() / clip.w;
+        let rect = self.1.rect;
+        Some(DVec2::new(
+            rect.min.x as f64 + (ndc.x + 1.0) * 0.5 * rect.width() as f64,
+            rect.min.y as f64 + (1.0 - ndc.y) * 0.5 * rect.height() as f64,
+        ))
     }
 
     /// Project to render-target logical pixels, including viewport offset.
@@ -203,5 +245,26 @@ impl std::ops::DerefMut for MapStateResource {
     #[inline]
     fn deref_mut(&mut self) -> &mut Self::Target {
         &mut self.0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn camera_ground_and_metre_scale_helpers_use_synced_viewport() {
+        let mut map = MapStateResource::new(MapState::new());
+        map.0.set_viewport(64, 64);
+        map.1.rect = Rect::from_corners(Vec2::ZERO, Vec2::splat(64.0));
+        map.1.scene_from_clip = Some(DMat4::IDENTITY);
+
+        let ground = map.ground_point(Vec2::splat(32.0)).expect("ground hit");
+        assert!(ground.lat.abs() < 1e-8);
+        assert!(ground.lon.abs() < 1e-8);
+        let scale = map
+            .pixels_per_metre(GeoCoord::from_lat_lon(0.0, 0.0))
+            .expect("projected metre scale");
+        assert!(scale.is_finite() && scale > 0.0);
     }
 }

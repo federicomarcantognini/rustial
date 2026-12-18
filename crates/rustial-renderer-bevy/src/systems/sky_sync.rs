@@ -24,6 +24,7 @@ use crate::MapStateResource;
 /// directional-light entity already exists.
 pub fn sync_sky(
     map: Res<MapStateResource>,
+    mut last_direction: Local<Option<[u32; 3]>>,
     mut q_light: Query<&mut Transform, With<RustialDirectionalLight>>,
 ) {
     let _phase_timer = crate::systems::performance::PhaseTimer::start("sync_sky");
@@ -38,10 +39,15 @@ pub fn sync_sky(
     if incoming.length_squared() < 1e-6 {
         return;
     }
+    let key = dir.map(f32::to_bits);
+    if *last_direction == Some(key) {
+        return;
+    }
 
     let rotation = Transform::default().looking_to(incoming, Vec3::Z).rotation;
 
     for mut transform in &mut q_light {
         transform.rotation = rotation;
     }
+    *last_direction = Some(key);
 }

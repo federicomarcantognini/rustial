@@ -453,8 +453,8 @@ impl MapState {
     /// Collect visualization overlays from the layer stack.
     pub(super) fn collect_visualization_overlays(&mut self) {
         use crate::visualization::{
-            AgentInstanceLayer, GridExtrusionLayer, GridScalarLayer, HaloLayer,
-            InstancedColumnLayer, MapMarkerLayer, PointCloudLayer, VisualizationOverlay,
+            AgentInstanceLayer, ConstructionGridLayer, GridExtrusionLayer, GridScalarLayer,
+            HaloLayer, InstancedColumnLayer, MapMarkerLayer, PointCloudLayer, VisualizationOverlay,
         };
 
         let mut overlays = Vec::new();
@@ -536,6 +536,20 @@ impl MapState {
                 overlays.push(VisualizationOverlay::Halos {
                     layer_id: halo_layer.id(),
                     halos: halo_layer.halos.clone(),
+                });
+            } else if let Some(grid_layer) = layer.as_any().downcast_ref::<ConstructionGridLayer>()
+            {
+                if let Err(error) = grid_layer.grid.validate() {
+                    log::warn!(
+                        "construction grid layer '{}' skipped: {error}",
+                        grid_layer.name()
+                    );
+                    continue;
+                }
+                overlays.push(VisualizationOverlay::ConstructionGrid {
+                    layer_id: grid_layer.id(),
+                    grid: grid_layer.grid.clone(),
+                    opacity: grid_layer.opacity(),
                 });
             }
         }

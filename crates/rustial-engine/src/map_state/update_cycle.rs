@@ -45,7 +45,7 @@ impl MapState {
         self.compute_view_fingerprint().hash(&mut hasher);
         self.auto_fog_enabled.hash(&mut hasher);
         self.fog_config.is_some().hash(&mut hasher);
-        self.light_config.is_some().hash(&mut hasher);
+        Self::hash_light_config(self.light_config.as_ref(), &mut hasher);
         self.sky_config.is_some().hash(&mut hasher);
         self.rain_config.is_some().hash(&mut hasher);
         self.snow_config.is_some().hash(&mut hasher);
@@ -54,7 +54,7 @@ impl MapState {
         if let Some(style) = &self.style {
             std::ptr::from_ref(style).hash(&mut hasher);
             style.document().fog().is_some().hash(&mut hasher);
-            style.document().lights().is_some().hash(&mut hasher);
+            Self::hash_light_config(style.document().lights(), &mut hasher);
             style.document().sky().is_some().hash(&mut hasher);
             style.document().rain().is_some().hash(&mut hasher);
             style.document().snow().is_some().hash(&mut hasher);
@@ -65,6 +65,40 @@ impl MapState {
     pub(super) fn overlay_inputs_changed(&self) -> bool {
         self.layers_revision != self.last_overlay_layers_revision
             || self.feature_state_generation != self.last_overlay_feature_state_generation
+    }
+
+    fn hash_light_config(config: Option<&crate::style::LightConfig>, hasher: &mut impl Hasher) {
+        let Some(config) = config else {
+            false.hash(hasher);
+            return;
+        };
+        true.hash(hasher);
+        config.mode.hash(hasher);
+        for value in config.ambient.color {
+            value.to_bits().hash(hasher);
+        }
+        config.ambient.intensity.to_bits().hash(hasher);
+        Self::hash_directional_light(&config.directional, hasher);
+        config.fills.len().hash(hasher);
+        for fill in &config.fills {
+            Self::hash_directional_light(fill, hasher);
+        }
+        config.shadow.cascade_count.hash(hasher);
+        config.shadow.map_resolution.hash(hasher);
+        config.shadow.intensity.to_bits().hash(hasher);
+        config.shadow.normal_offset.to_bits().hash(hasher);
+        config.shadow.maximum_distance_m.to_bits().hash(hasher);
+    }
+
+    fn hash_directional_light(light: &crate::style::DirectionalLight, hasher: &mut impl Hasher) {
+        for value in light.direction {
+            value.to_bits().hash(hasher);
+        }
+        for value in light.color {
+            value.to_bits().hash(hasher);
+        }
+        light.intensity.to_bits().hash(hasher);
+        light.cast_shadows.hash(hasher);
     }
 
     pub(super) fn style_runtime_needs_sync(&self) -> bool {

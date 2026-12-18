@@ -1044,6 +1044,38 @@ impl MapState {
         self.replace_or_push_named_layer(&name, layer);
     }
 
+    /// Insert or replace a named construction grid layer.
+    ///
+    /// The grid is validated first; on error the layer stack is unchanged.
+    /// Hosts decide which floor, colours, and visibility the grid has; use
+    /// [`Self::construction_grid_spacing_at`] to snap to the visible spacing.
+    pub fn try_set_construction_grid(
+        &mut self,
+        name: impl Into<String>,
+        grid: crate::visualization::ConstructionGrid,
+    ) -> Result<(), RobustnessError> {
+        grid.validate()?;
+        let name = name.into();
+        if let Some(index) = self.layers.index_of(&name) {
+            if let Some(layer) = self.layers.get_mut(index) {
+                if let Some(existing) = layer
+                    .as_any_mut()
+                    .downcast_mut::<crate::visualization::ConstructionGridLayer>(
+                ) {
+                    existing.set_grid(grid);
+                    self.touch_layers();
+                    return Ok(());
+                }
+            }
+        }
+        let layer = Box::new(crate::visualization::ConstructionGridLayer::new(
+            name.clone(),
+            grid,
+        ));
+        self.replace_or_push_named_layer(&name, layer);
+        Ok(())
+    }
+
     /// Insert or replace a named mobile-agent visualization layer.
     ///
     /// Designed for per-tick simulation updates at very large instance

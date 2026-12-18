@@ -554,6 +554,100 @@ pub struct GeoFrame {
     pub axes: GeoFrameAxes,
 }
 
+impl GeoFrame {
+    fn camera_relative_frame(&self, state: &crate::MapStateResource) -> Option<glam::DAffine3> {
+        let mut frame = state
+            .try_local_frame(self.anchor, self.heading_rad, self.altitude_mode)
+            .ok()?;
+        if self.axes == GeoFrameAxes::YUp {
+            frame *= glam::DAffine3::from_quat(glam::DQuat::from_rotation_x(
+                std::f64::consts::FRAC_PI_2,
+            ));
+        }
+        Some(frame)
+    }
+
+    /// Transform a frame-local metre position to camera-relative scene space.
+    ///
+    /// Use in `RustialSet::PostEngine` or later so the map camera and frame are
+    /// synchronized for the current frame.
+    pub fn to_world(&self, local: Vec3, state: &crate::MapStateResource) -> Option<Vec3> {
+        if !local.is_finite() {
+            return None;
+        }
+        let world = self
+            .camera_relative_frame(state)?
+            .transform_point3(local.as_dvec3())
+            .as_vec3();
+        world.is_finite().then_some(world)
+    }
+
+    /// Transform a camera-relative scene position to frame-local metres.
+    pub fn to_local(&self, world: Vec3, state: &crate::MapStateResource) -> Option<Vec3> {
+        if !world.is_finite() {
+            return None;
+        }
+        let local = self
+            .camera_relative_frame(state)?
+            .inverse()
+            .transform_point3(world.as_dvec3())
+            .as_vec3();
+        local.is_finite().then_some(local)
+    }
+
+    /// Transform a camera-relative ray to frame-local coordinates.
+    ///
+    /// Direction magnitude is preserved, so ray parameters remain unchanged.
+    pub fn ray_to_local(
+        &self,
+        origin: glam::DVec3,
+        direction: glam::DVec3,
+        state: &crate::MapStateResource,
+    ) -> Option<(glam::DVec3, glam::DVec3)> {
+        if !origin.is_finite() || !direction.is_finite() || direction.length_squared() == 0.0 {
+            return None;
+        }
+        let inverse = self.camera_relative_frame(state)?.inverse();
+        let local_origin = inverse.transform_point3(origin);
+        let local_direction = inverse.transform_vector3(direction);
+        (local_origin.is_finite() && local_direction.is_finite())
+            .then_some((local_origin, local_direction))
+    }
+}
+
+#[cfg(test)]
+mod geo_frame_conversion_tests {
+    use super::*;
+
+    #[test]
+    fn geo_frame_world_local_and_ray_conversions_round_trip() {
+        let mut map = crate::MapStateResource::new(rustial_engine::MapState::new());
+        map.0.set_viewport(128, 128);
+        map.0.set_camera_target(GeoCoord::from_lat_lon(51.5, -0.12));
+        let frame = GeoFrame {
+            anchor: GeoCoord::from_lat_lon(51.5, -0.12),
+            heading_rad: 0.4,
+            altitude_mode: rustial_engine::AltitudeMode::Absolute,
+            axes: GeoFrameAxes::ZUp,
+        };
+        let local = Vec3::new(12.0, -8.0, 3.0);
+        let world = frame.to_world(local, &map).expect("frame to world");
+        let round_trip = frame.to_local(world, &map).expect("world to frame");
+        assert!((round_trip - local).length() < 1e-4);
+
+        let local_direction = glam::DVec3::new(1.0, 0.5, 0.25);
+        let frame_affine = map
+            .try_local_frame(frame.anchor, frame.heading_rad, frame.altitude_mode)
+            .expect("local frame");
+        let world_direction = frame_affine.transform_vector3(local_direction);
+        let (origin, direction) = frame
+            .ray_to_local(world.as_dvec3(), world_direction, &map)
+            .expect("ray to frame");
+        assert!((origin.as_vec3() - local).length() < 1e-4);
+        assert!((direction - local_direction).length() < 1e-8);
+    }
+}
+
 /// How a [`GeoTransform`] entity's altitude is resolved.
 ///
 /// Used by `sync_geo_entities`

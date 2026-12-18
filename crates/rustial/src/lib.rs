@@ -182,22 +182,24 @@ pub mod indoor {
 pub mod visualization {
     pub use rustial_engine::{
         AgentInstance, AgentInstanceLayer, AgentInstanceSet, AgentKind, AltitudeMode, ColorRamp,
-        ColorStop, ColumnInstance, ColumnInstanceSet, ExtrusionParams, GeoGrid, GridExtrusionLayer,
-        GridScalarLayer, HaloInstance, HaloInstanceSet, HaloLayer, InstancedColumnLayer,
-        LabeledStop, LegendSpec, MapMarkerInstance, MapMarkerInstanceSet, MapMarkerLayer,
-        MarkerAlignment, MarkerGlyph, MarkerSizeMode, NormalizationMode, OverlayDepthPolicy,
-        PointCloudLayer, PointInstance, PointInstanceSet, ScalarField2D, VisualizationOverlay,
+        ColorStop, ColumnInstance, ColumnInstanceSet, ConstructionGrid, ConstructionGridColors,
+        ConstructionGridLayer, ConstructionGridPlacement, ConstructionGridSpacing, ExtrusionParams,
+        GeoGrid, GridExtrusionLayer, GridScalarLayer, HaloInstance, HaloInstanceSet, HaloLayer,
+        InstancedColumnLayer, LabeledStop, LegendSpec, MapMarkerInstance, MapMarkerInstanceSet,
+        MapMarkerLayer, MarkerAlignment, MarkerGlyph, MarkerSizeMode, NormalizationMode,
+        OverlayDepthPolicy, PointCloudLayer, PointInstance, PointInstanceSet, ScalarField2D,
+        VisualizationOverlay,
     };
 }
 
 /// Style document types (MapLibre-inspired runtime).
 pub mod style {
     pub use rustial_engine::{
-        AmbientLight, BackgroundStyleLayer, CircleStyleLayer, ComputedLighting, ComputedSky,
-        DirectionalLight, FillExtrusionStyleLayer, FillStyleLayer, GroundTranslucency,
-        HeatmapStyleLayer, HillshadeStyleLayer, LightConfig, LineStyleLayer, MapStyle,
-        RasterStyleLayer, SkyConfig, StyleDocument, StyleError, StyleLayer, StyleSource,
-        SymbolStyleLayer, VectorStyleLayer,
+        AmbientLight, BackgroundStyleLayer, CircleStyleLayer, ComputedDirectionalLight,
+        ComputedLighting, ComputedSky, DirectionalLight, FillExtrusionStyleLayer, FillStyleLayer,
+        GroundTranslucency, HeatmapStyleLayer, HillshadeStyleLayer, LightConfig, LineStyleLayer,
+        MapStyle, RasterStyleLayer, ShadowConfig, SkyConfig, StyleDocument, StyleError, StyleLayer,
+        StyleSource, SymbolStyleLayer, VectorStyleLayer,
     };
 
     #[cfg(feature = "style-json")]
@@ -228,10 +230,10 @@ pub mod bevy {
         painter, schedule, AttributionOverlay, AttributionPlugin, AttributionSources, DebugConfig,
         GeoAltitudeMode, GeoFrame, GeoFrameAxes, GeoTransform, HillshadeEntity, MapCamera,
         MapEntity, MapInputEnabled, MapStateResource, PainterSet, PerformanceTraceState,
-        PlaceholderEntity, RustialBevyConfig, RustialBevyPlugin, RustialSet,
-        SharedHttpClientResource, SymbolGlyphProvider, SymbolIconProvider, SymbolIconTexture,
-        SymbolIconTextureError, TerrainEntity, TerrainInteractionBuffersResource, TileEntity,
-        TileFetchConfig,
+        PlaceholderEntity, RustialBevyConfig, RustialBevyPlugin, RustialDirectionalLight,
+        RustialFillLight, RustialSet, SharedHttpClientResource, SymbolGlyphProvider,
+        SymbolIconProvider, SymbolIconTexture, SymbolIconTextureError, TerrainEntity,
+        TerrainInteractionBuffersResource, TileEntity, TileFetchConfig,
     };
 
     /// Re-export of the Bevy renderer prelude.

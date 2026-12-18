@@ -12,13 +12,22 @@
 pub struct ShadowConfig {
     /// Number of shadow cascades (1–4).  Default: `2`.
     pub cascade_count: u32,
-    /// Shadow map resolution per cascade (pixels).  Default: `2048`.
+    /// Shadow map resolution per cascade (pixels). Default: `2048`.
+    ///
+    /// Bevy's `DirectionalLightShadowMap` resolution is global, so this setting
+    /// also changes the shadow-map resolution used by other directional lights.
     pub map_resolution: u32,
-    /// Shadow intensity in `[0, 1]`.  `0` = no shadow, `1` = fully dark.
-    /// Default: `0.8`.
+    /// Shadow intensity in `[0, 1]`. `0` = no shadow, `1` = fully dark.
+    /// Default: `0.8`. Bevy's standard shadow path has no fractional-opacity
+    /// control: zero disables shadows and any nonzero value enables native
+    /// fully occluding shadows.
     pub intensity: f32,
-    /// Normal-offset scale to reduce shadow acne (meters).  Default: `3.0`.
+    /// Normal-offset scale to reduce shadow acne (metres for WGPU; Bevy maps
+    /// it to `DirectionalLight::shadow_normal_bias`). Default: `3.0`.
     pub normal_offset: f32,
+    /// Maximum distance from the camera that receives shadows, in metres.
+    /// Default: `10_000.0`.
+    pub maximum_distance_m: f32,
 }
 
 impl Default for ShadowConfig {
@@ -28,6 +37,7 @@ impl Default for ShadowConfig {
             map_resolution: 2048,
             intensity: 0.8,
             normal_offset: 3.0,
+            maximum_distance_m: 10_000.0,
         }
     }
 }
@@ -49,7 +59,8 @@ pub struct ComputedShadow {
     pub cascade_count: u32,
     /// Shadow map resolution per cascade.
     pub map_resolution: u32,
-    /// Shadow intensity `[0, 1]`.
+    /// Shadow intensity `[0, 1]`. Bevy's standard shadow pipeline does not
+    /// expose per-light shadow opacity and uses its native fully-occluding shadows.
     pub intensity: f32,
     /// Texel size = `1.0 / map_resolution`.
     pub texel_size: f32,
@@ -57,6 +68,8 @@ pub struct ComputedShadow {
     pub normal_offset: f32,
     /// Far distance of cascade 0 (used for cascade selection in shaders).
     pub cascade_split: f32,
+    /// Maximum distance from the camera that receives shadows, in metres.
+    pub maximum_distance_m: f32,
 }
 
 impl Default for ComputedShadow {
@@ -70,6 +83,7 @@ impl Default for ComputedShadow {
             texel_size: 1.0 / 2048.0,
             normal_offset: 3.0,
             cascade_split: 0.0,
+            maximum_distance_m: 10_000.0,
         }
     }
 }
@@ -101,10 +115,13 @@ pub fn compute_shadow_cascades(
     let cascade_count = config.cascade_count.clamp(1, 4) as usize;
     let resolution = config.map_resolution.max(256);
 
-    // Cascade split distances.  Mapbox uses 1.5× camera distance for
-    // cascade 0, 3× for cascade 1.
-    let split0 = camera_distance * 1.5;
-    let splits: [f64; 4] = [split0, split0 * 2.0, split0 * 4.0, split0 * 8.0];
+    // Keep the existing camera-distance expansion, capped by the shared
+    // maximum-distance setting used by the Bevy shadow configuration.
+    let old_far = camera_distance * 1.5 * 2.0_f64.powi(cascade_count as i32 - 1);
+    let max_distance = config.maximum_distance_m.max(1.0) as f64;
+    let far = old_far.min(max_distance);
+    let split0 = far / 2.0_f64.powi(cascade_count as i32 - 1);
+    let splits = [split0, split0 * 2.0, split0 * 4.0, split0 * 8.0];
 
     // Inverse VP to unproject frustum corners.
     let inv_vp = view_proj.inverse();
@@ -146,6 +163,7 @@ pub fn compute_shadow_cascades(
         texel_size: 1.0 / resolution as f32,
         normal_offset: config.normal_offset,
         cascade_split: splits[0] as f32,
+        maximum_distance_m: max_distance as f32,
     };
 
     // NDC cube corners (near z = 0 in WGPU's [0,1] depth convention).

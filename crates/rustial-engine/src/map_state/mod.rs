@@ -111,6 +111,7 @@ use std::sync::Arc;
 
 mod api;
 mod async_pipeline;
+mod construction_grid;
 mod fit_bounds;
 mod heavy_layers;
 pub(crate) mod local_frame;

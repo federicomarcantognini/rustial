@@ -88,6 +88,9 @@ use crate::painter::{PainterPass, PainterPlan};
 use crate::pipeline::agent_pipeline::AgentPipeline;
 use crate::pipeline::circle_pipeline::CirclePipeline;
 use crate::pipeline::column_pipeline::ColumnPipeline;
+use crate::pipeline::construction_grid_pipeline::{
+    ConstructionGridPipeline, CONSTRUCTION_GRID_UNIFORM_SIZE,
+};
 use crate::pipeline::fill_extrusion_pipeline::FillExtrusionPipeline;
 use crate::pipeline::fill_pattern_pipeline::FillPatternPipeline;
 use crate::pipeline::fill_pipeline::FillPipeline;
@@ -391,6 +394,12 @@ impl HaloInstanceBuckets {
 struct CachedHaloBucket {
     instance_buffer: wgpu::Buffer,
     instance_count: u32,
+}
+
+struct CachedConstructionGrid {
+    uniform_buffer: wgpu::Buffer,
+    bind_group: wgpu::BindGroup,
+    depth: OverlayDepthPolicy,
 }
 
 struct CachedHaloOverlay {
@@ -1249,6 +1258,7 @@ pub struct WgpuMapRenderer {
     circle_pipeline: CirclePipeline,
     marker_pipeline: MarkerPipeline,
     halo_pipeline: HaloPipeline,
+    construction_grid_pipeline: ConstructionGridPipeline,
     heatmap_pipeline: HeatmapPipeline,
     /// Heatmap colour-mapping pipeline (Pass 2: fullscreen ramp composite).
     heatmap_colormap_pipeline: HeatmapColormapPipeline,
@@ -1294,6 +1304,8 @@ pub struct WgpuMapRenderer {
     marker_uniform_bind_group: wgpu::BindGroup,
     /// Halo pipeline's uniform bind group (group 0).
     halo_uniform_bind_group: wgpu::BindGroup,
+    /// Construction grid pipeline's uniform bind group (group 0).
+    construction_grid_view_bind_group: wgpu::BindGroup,
     /// Heatmap pipeline's uniform bind group (group 0).
     heatmap_uniform_bind_group: wgpu::BindGroup,
     /// Heatmap colormap pipeline's uniform bind group (group 0).
@@ -1486,6 +1498,8 @@ pub struct WgpuMapRenderer {
     shared_halo_mesh: Option<SharedHaloMesh>,
     /// Cached per-layer instanced halo GPU state.
     halo_overlay_cache: std::collections::HashMap<LayerId, CachedHaloOverlay>,
+    /// Per-layer construction grid uniform buffers, rewritten every frame.
+    construction_grid_cache: std::collections::HashMap<LayerId, CachedConstructionGrid>,
     /// Cached per-layer marker overlay GPU state.
     marker_overlay_cache: std::collections::HashMap<LayerId, CachedMarkerOverlay>,
 
@@ -1705,6 +1719,7 @@ impl WgpuMapRenderer {
         let circle_pipeline = CirclePipeline::new(device, format);
         let marker_pipeline = MarkerPipeline::new(device, format);
         let halo_pipeline = HaloPipeline::new(device, format);
+        let construction_grid_pipeline = ConstructionGridPipeline::new(device, format);
         let heatmap_pipeline = HeatmapPipeline::new(device);
         let heatmap_colormap_pipeline = HeatmapColormapPipeline::new(device, format);
         let symbol_pipeline = SymbolPipeline::new(device, format);
@@ -1854,6 +1869,16 @@ impl WgpuMapRenderer {
                 resource: uniform_buffer.as_entire_binding(),
             }],
         });
+
+        let construction_grid_view_bind_group =
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("rustial_construction_grid_view_bg"),
+                layout: &construction_grid_pipeline.view_bind_group_layout,
+                entries: &[wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: uniform_buffer.as_entire_binding(),
+                }],
+            });
 
         let heatmap_uniform_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("rustial_heatmap_uniform_bg"),
@@ -2331,6 +2356,7 @@ impl WgpuMapRenderer {
             circle_pipeline,
             marker_pipeline,
             halo_pipeline,
+            construction_grid_pipeline,
             heatmap_pipeline,
             heatmap_colormap_pipeline,
             symbol_pipeline,
@@ -2354,6 +2380,7 @@ impl WgpuMapRenderer {
             circle_uniform_bind_group,
             marker_uniform_bind_group,
             halo_uniform_bind_group,
+            construction_grid_view_bind_group,
             heatmap_uniform_bind_group,
             heatmap_colormap_uniform_bind_group,
             heatmap_accum_texture,
@@ -2440,6 +2467,7 @@ impl WgpuMapRenderer {
             agent_overlay_cache: std::collections::HashMap::new(),
             shared_halo_mesh: None,
             halo_overlay_cache: std::collections::HashMap::new(),
+            construction_grid_cache: std::collections::HashMap::new(),
             marker_overlay_cache: std::collections::HashMap::new(),
             cached_tile_batches: Vec::new(),
             tile_batch_cache_key: None,
@@ -4172,6 +4200,12 @@ impl WgpuMapRenderer {
                 );
             }
         }
+        let construction_grids = self.prepare_construction_grids(
+            params.device,
+            params.queue,
+            visualization,
+            params.state,
+        );
         if !visible_grid_extrusion_overlays.is_empty() {
             for overlay in &visible_grid_extrusion_overlays {
                 self.get_or_create_grid_extrusion_overlay(
@@ -4807,6 +4841,39 @@ impl WgpuMapRenderer {
             }
         }
 
+        if !construction_grids.is_empty() {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("rustial_pass_construction_grid"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: params.color_view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &self.depth_view,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    }),
+                    stencil_ops: None,
+                }),
+                ..Default::default()
+            });
+            pass.set_bind_group(0, &self.construction_grid_view_bind_group, &[]);
+            for layer_id in &construction_grids {
+                let Some(cached) = self.construction_grid_cache.get(layer_id) else {
+                    continue;
+                };
+                pass.set_pipeline(self.construction_grid_pipeline.pipeline(cached.depth));
+                pass.set_bind_group(1, &cached.bind_group, &[]);
+                pass.draw(0..6, 0..1);
+            }
+        }
+
         if !visible_halo_overlays.is_empty() {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("rustial_pass_halo_overlay"),
@@ -4845,6 +4912,14 @@ impl WgpuMapRenderer {
         self.prune_marker_overlay_cache(&marker_overlays);
         self.prune_agent_overlay_cache(&agent_overlays);
         self.prune_halo_overlay_cache(&halo_overlays);
+        self.construction_grid_cache.retain(|layer_id, _| {
+            visualization.iter().any(|overlay| {
+                matches!(
+                    overlay,
+                    VisualizationOverlay::ConstructionGrid { layer_id: id, .. } if id == layer_id
+                )
+            })
+        });
         self.prune_model_cache_to_budget();
 
         // ?? 8. Atlas end-of-frame eviction ??????????????????????????????
@@ -6841,6 +6916,66 @@ impl WgpuMapRenderer {
             .retain(|layer_id, _| live.contains(layer_id));
     }
 
+    /// Write this frame's placement of every construction grid and return
+    /// the layers to draw, in layer-stack order.
+    fn prepare_construction_grids(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        visualization: &[VisualizationOverlay],
+        state: &MapState,
+    ) -> Vec<LayerId> {
+        let pixel_ratio = self.height as f32 / state.camera().viewport_height().max(1) as f32;
+        let mut drawn = Vec::new();
+        for overlay in visualization {
+            let VisualizationOverlay::ConstructionGrid {
+                layer_id,
+                grid,
+                opacity,
+            } = overlay
+            else {
+                continue;
+            };
+            let placement = match state.construction_grid_placement(grid) {
+                Ok(placement) => placement,
+                Err(error) => {
+                    log::debug!("construction grid {layer_id} not drawn: {error}");
+                    continue;
+                }
+            };
+            let params = placement.shader_params(grid, *opacity, pixel_ratio);
+            let layout = &self.construction_grid_pipeline.grid_bind_group_layout;
+            let cached = self
+                .construction_grid_cache
+                .entry(*layer_id)
+                .or_insert_with(|| {
+                    let uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+                        label: Some("construction_grid_uniform"),
+                        size: CONSTRUCTION_GRID_UNIFORM_SIZE,
+                        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                        mapped_at_creation: false,
+                    });
+                    let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                        label: Some("construction_grid_bg"),
+                        layout,
+                        entries: &[wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: uniform_buffer.as_entire_binding(),
+                        }],
+                    });
+                    CachedConstructionGrid {
+                        uniform_buffer,
+                        bind_group,
+                        depth: grid.depth,
+                    }
+                });
+            cached.depth = grid.depth;
+            queue.write_buffer(&cached.uniform_buffer, 0, bytemuck::cast_slice(&params));
+            drawn.push(*layer_id);
+        }
+        drawn
+    }
+
     fn prune_point_cloud_overlay_cache(&mut self, overlays: &[&VisualizationOverlay]) {
         let live: std::collections::HashSet<LayerId> = overlays
             .iter()
@@ -8391,6 +8526,9 @@ fn visualization_overlay_world_bounds(
         }
         VisualizationOverlay::Agents { agents, .. } => agent_world_bounds(agents, state),
         VisualizationOverlay::Halos { halos, .. } => halo_world_bounds(halos, state, scene_origin),
+        // Construction grids are centred below the eye and reach the far
+        // plane, so they are drawn without bounds culling.
+        VisualizationOverlay::ConstructionGrid { .. } => None,
     }
 }
 

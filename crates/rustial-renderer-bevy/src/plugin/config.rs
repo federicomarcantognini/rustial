@@ -1,5 +1,7 @@
 //! Plugin configuration resources.
 
+use bevy::camera::Exposure;
+use bevy::core_pipeline::tonemapping::Tonemapping;
 use bevy::prelude::*;
 
 /// Debug output switches for the Bevy renderer.
@@ -116,6 +118,13 @@ pub struct RustialBevyConfig {
     /// [`FogConfig`](rustial_engine::FogConfig) override. When `false`,
     /// the renderer draws no fog at all (zero density, no horizon tint).
     pub fog: bool,
+    /// Tone mapping applied by the map camera.
+    /// Tone mapping applied by the map camera. Defaults to `None` to preserve
+    /// authored map colours; set a Bevy tone mapper for high-dynamic-range scenes.
+    pub tonemapping: Tonemapping,
+    /// EV100 exposure applied by the map camera. Defaults to Bevy's calibrated
+    /// default exposure.
+    pub exposure: Exposure,
 }
 
 impl Default for RustialBevyConfig {
@@ -130,6 +139,8 @@ impl Default for RustialBevyConfig {
             debug: DebugConfig::default(),
             auto_size_tile_budget: false,
             fog: true,
+            tonemapping: Tonemapping::None,
+            exposure: Exposure::default(),
         }
     }
 }
@@ -146,6 +157,8 @@ impl std::fmt::Debug for RustialBevyConfig {
             .field("debug", &self.debug)
             .field("auto_size_tile_budget", &self.auto_size_tile_budget)
             .field("fog", &self.fog)
+            .field("tonemapping", &self.tonemapping)
+            .field("exposure", &self.exposure.ev100)
             .finish()
     }
 }

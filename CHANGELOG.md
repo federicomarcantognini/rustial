@@ -7,6 +7,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-18
+
+### Added
+- Construction grid for CAD content on the map. `ConstructionGrid` describes a
+  shader-drawn plane grid anchored at a `GeoCoord` with a heading and an
+  `AltitudeMode`. You set its unit, subdivisions, minimum on-screen spacing,
+  line width, minor/major/axis colours, horizon fade and depth policy.
+  `MapState::try_set_construction_grid` adds or updates it as a named layer.
+  Levels fade in and out per pixel from screen-space derivatives, so the grid
+  looks endless, does not shimmer, and costs the same at any zoom. The grid
+  works from below the ground in subsurface orbit. The WGPU and Bevy renderers
+  draw it identically. `MapState::construction_grid_spacing_at` returns the
+  spacing visible under a screen pixel, plus a snapped local position, using
+  the shaders' level rule, so snapping can match the drawn lines.
+  `Camera::far_distance` exposes the far plane distance.
+- Bevy lighting defaults now provide stronger ambient fill and calibrated
+  directional illuminance so lit white geometry retains distinct face shades.
+  `RustialBevyConfig` exposes camera exposure and tone mapping. Engine lighting
+  supports configured directional fill lights, and the public
+  `RustialDirectionalLight` marker identifies Rustial's sun.
+- Bevy applies `ShadowConfig` cascade count, map resolution, normal bias and
+  maximum distance to Rustial's sun. Bevy's standard shadow path has no
+  per-light fractional shadow opacity, so `ShadowConfig::intensity` can only
+  disable shadows at zero; nonzero values use Bevy's native shadow strength.
+- The Bevy host API now provides `MapStateResource::ground_point` and
+  `pixels_per_metre`, plus `GeoFrame` local/world and ray conversions based on
+  the current camera-relative scene frame.
+
 ## [0.5.1] - 2026-12-17
 
 ### Fixed

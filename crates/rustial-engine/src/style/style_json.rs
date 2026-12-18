@@ -789,6 +789,7 @@ fn resolve_lights(lights: &[StyleSpecLight]) -> LightConfig {
     use crate::style::{AmbientLight, DirectionalLight, LightingMode};
 
     let mut config = LightConfig::default();
+    let mut has_primary_directional = false;
 
     for light in lights {
         let color = light
@@ -806,12 +807,18 @@ fn resolve_lights(lights: &[StyleSpecLight]) -> LightConfig {
                 };
             }
             StyleSpecLightType::Directional => {
-                config.directional = DirectionalLight {
+                let directional = DirectionalLight {
                     direction: light.properties.direction.unwrap_or([210.0, 45.0]),
                     color,
                     intensity: light.properties.intensity.unwrap_or(0.5),
                     cast_shadows: light.properties.cast_shadows.unwrap_or(false),
                 };
+                if has_primary_directional {
+                    config.fills.push(directional);
+                } else {
+                    config.directional = directional;
+                    has_primary_directional = true;
+                }
             }
             StyleSpecLightType::Flat => {
                 config.mode = LightingMode::Flat;
@@ -4463,6 +4470,32 @@ mod tests {
         let registry = StyleSourceRegistry::new();
         let document = spec.resolve(&registry).expect("resolve");
         assert_eq!(document.projection(), StyleProjection::VerticalPerspective);
+    }
+
+    #[test]
+    fn resolves_additional_directional_lights_as_fills() {
+        let lights = [
+            StyleSpecLight {
+                light_type: StyleSpecLightType::Directional,
+                properties: StyleSpecLightProperties {
+                    direction: Some([210.0, 45.0]),
+                    ..Default::default()
+                },
+            },
+            StyleSpecLight {
+                light_type: StyleSpecLightType::Directional,
+                properties: StyleSpecLightProperties {
+                    direction: Some([40.0, 20.0]),
+                    intensity: Some(0.25),
+                    ..Default::default()
+                },
+            },
+        ];
+        let config = resolve_lights(&lights);
+        assert_eq!(config.directional.direction, [210.0, 45.0]);
+        assert_eq!(config.fills.len(), 1);
+        assert_eq!(config.fills[0].direction, [40.0, 20.0]);
+        assert_eq!(config.fills[0].intensity, 0.25);
     }
 
     #[test]

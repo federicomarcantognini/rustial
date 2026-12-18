@@ -303,6 +303,7 @@ pub use style::{
     BackgroundStyleLayer,
     CanvasSource,
     CircleStyleLayer,
+    ComputedDirectionalLight,
     ComputedFog,
     ComputedLighting,
     ComputedPrecipitation,
@@ -530,11 +531,13 @@ pub use picking::{
 
 pub use visualization::{
     AgentInstance, AgentInstanceLayer, AgentInstanceSet, AgentKind, ColorRamp, ColorStop,
-    ColumnInstance, ColumnInstanceSet, ExtrusionParams, GeoGrid, GridExtrusionLayer,
-    GridScalarLayer, HaloInstance, HaloInstanceSet, HaloLayer, InstancedColumnLayer, LabeledStop,
-    LegendSpec, MapMarkerInstance, MapMarkerInstanceSet, MapMarkerLayer, MarkerAlignment,
-    MarkerGlyph, MarkerSizeMode, NormalizationMode, OverlayDepthPolicy, PointCloudLayer,
-    PointInstance, PointInstanceSet, ScalarField2D, VisualizationOverlay,
+    ColumnInstance, ColumnInstanceSet, ConstructionGrid, ConstructionGridColors,
+    ConstructionGridLayer, ConstructionGridPlacement, ConstructionGridSpacing, ExtrusionParams,
+    GeoGrid, GridExtrusionLayer, GridScalarLayer, HaloInstance, HaloInstanceSet, HaloLayer,
+    InstancedColumnLayer, LabeledStop, LegendSpec, MapMarkerInstance, MapMarkerInstanceSet,
+    MapMarkerLayer, MarkerAlignment, MarkerGlyph, MarkerSizeMode, NormalizationMode,
+    OverlayDepthPolicy, PointCloudLayer, PointInstance, PointInstanceSet, ScalarField2D,
+    VisualizationOverlay, CONSTRUCTION_GRID_SHADER_PARAM_ROWS,
 };
 
 // ---------------------------------------------------------------------------

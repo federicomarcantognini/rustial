@@ -487,14 +487,33 @@ impl Camera {
     pub fn perspective_matrix(&self) -> DMat4 {
         let aspect = self.viewport_width as f64 / self.viewport_height.max(1) as f64;
         let near = self.distance * 0.001;
+        glam::dcamera::rh::proj::directx::perspective(
+            self.fov_y,
+            aspect,
+            near,
+            self.perspective_far_distance(),
+        )
+    }
+
+    fn perspective_far_distance(&self) -> f64 {
         let ground_pitch = self.ground_pitch();
         let pitch_far_scale = if ground_pitch > 0.01 {
             (1.0 / ground_pitch.cos().abs().max(0.05)).min(100.0)
         } else {
             1.0
         };
-        let far = self.distance * 10.0 * pitch_far_scale;
-        glam::dcamera::rh::proj::directx::perspective(self.fov_y, aspect, near, far)
+        self.distance * 10.0 * pitch_far_scale
+    }
+
+    /// Distance from the eye to the far clipping plane in world units.
+    ///
+    /// Matches the far plane of [`projection_matrix`](Self::projection_matrix)
+    /// for the current [`mode`](Self::mode).
+    pub fn far_distance(&self) -> f64 {
+        match self.mode {
+            CameraMode::Perspective => self.perspective_far_distance(),
+            CameraMode::Orthographic => self.distance * 100.0,
+        }
     }
 
     /// Build an orthographic projection matrix (right-handed).

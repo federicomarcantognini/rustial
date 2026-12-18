@@ -40,7 +40,8 @@ pub use layers::{
     VectorStyleLayer,
 };
 pub use lighting::{
-    compute_lighting, AmbientLight, ComputedLighting, DirectionalLight, LightConfig, LightingMode,
+    compute_lighting, AmbientLight, ComputedDirectionalLight, ComputedLighting, DirectionalLight,
+    LightConfig, LightingMode,
 };
 pub use shadow::{compute_shadow_cascades, ComputedShadow, ShadowConfig};
 pub use sky::{compute_sky, ComputedSky, SkyConfig, SkyType};

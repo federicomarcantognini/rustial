@@ -18,6 +18,7 @@ use crate::schedule::RustialSet;
 use crate::systems::agent_sync::{sync_agents, AgentSyncState};
 use crate::systems::camera_sync::sync_camera;
 use crate::systems::column_sync::{sync_columns, CachedColumnAssets, ColumnSyncState};
+use crate::systems::construction_grid_sync::{sync_construction_grids, ConstructionGridSyncState};
 use crate::systems::debug_hud;
 use crate::systems::distance_fog::sync_horizon_fade;
 use crate::systems::frame_change_detection::{update_frame_change_detection, FrameChangeDetection};
@@ -27,7 +28,7 @@ use crate::systems::grid_scalar_sync::{sync_grid_scalars, GridScalarSyncState};
 use crate::systems::halo_sync::{sync_halos, HaloSyncState};
 use crate::systems::hillshade_sync::sync_hillshade;
 use crate::systems::image_overlay_sync::{sync_image_overlays, ImageOverlaySyncState};
-use crate::systems::light_sync;
+use crate::systems::light_sync::{self, LightSyncState};
 use crate::systems::map_input;
 use crate::systems::marker_sync::{sync_markers, CachedMarkerAssets, MarkerSyncState};
 use crate::systems::model_sync::{finalize_model_transforms, sync_models, CachedModelAssets};
@@ -107,6 +108,7 @@ pub(crate) fn register(app: &mut App) {
         app.add_plugins(MaterialPlugin::<crate::materials::VectorSymbolTextMaterial>::default());
         app.add_plugins(MaterialPlugin::<crate::materials::VectorSymbolIconMaterial>::default());
         app.add_plugins(MaterialPlugin::<crate::materials::MapMarkerMaterial>::default());
+        app.add_plugins(MaterialPlugin::<crate::materials::ConstructionGridMaterial>::default());
         app.add_plugins(MaterialPlugin::<crate::materials::DrapeMaterial>::default());
 
         // Built-in instanced overlays (e.g. GPU-instanced bars).
@@ -161,6 +163,7 @@ pub(crate) fn register(app: &mut App) {
         app.init_resource::<Assets<crate::materials::VectorSymbolTextMaterial>>();
         app.init_resource::<Assets<crate::materials::VectorSymbolIconMaterial>>();
         app.init_resource::<Assets<crate::materials::MapMarkerMaterial>>();
+        app.init_resource::<Assets<crate::materials::ConstructionGridMaterial>>();
         app.init_resource::<Assets<crate::materials::DrapeMaterial>>();
     }
 
@@ -231,6 +234,7 @@ pub(crate) fn register(app: &mut App) {
         .init_resource::<CachedModelAssets>()
         .init_resource::<CachedColumnAssets>()
         .init_resource::<CachedPointCloudAssets>()
+        .init_resource::<LightSyncState>()
         .init_resource::<CachedMarkerAssets>()
         .init_resource::<ColumnSyncState>()
         .init_resource::<PointCloudSyncState>()
@@ -246,6 +250,7 @@ pub(crate) fn register(app: &mut App) {
         .init_resource::<ImageOverlaySyncState>()
         .init_resource::<GridExtrusionSyncState>()
         .init_resource::<GridScalarSyncState>()
+        .init_resource::<ConstructionGridSyncState>()
         .init_resource::<debug_hud::DebugHudState>()
         .init_resource::<debug_hud::DebugFileTxtState>()
         .init_resource::<debug_hud::DebugFileCsvState>()
@@ -398,6 +403,10 @@ pub(crate) fn register(app: &mut App) {
         .add_systems(Update, sync_symbol_icons.in_set(PainterSet::OpaqueScene))
         .add_systems(Update, sync_grid_extrusions.in_set(PainterSet::OpaqueScene))
         .add_systems(Update, sync_grid_scalars.in_set(PainterSet::OpaqueScene))
+        .add_systems(
+            Update,
+            sync_construction_grids.in_set(PainterSet::OpaqueScene),
+        )
         .add_systems(Update, sync_columns.in_set(PainterSet::OpaqueScene))
         .add_systems(Update, sync_point_clouds.in_set(PainterSet::OpaqueScene))
         .add_systems(Update, sync_markers.in_set(PainterSet::OpaqueScene))

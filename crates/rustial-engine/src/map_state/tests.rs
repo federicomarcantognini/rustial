@@ -19,8 +19,8 @@ mod tests {
         ModelPlacement, ModelPrimitive, ModelScene, ModelSceneId, PbrMaterial,
     };
     use crate::style::{
-        CircleStyleLayer, FillStyleLayer, GeoJsonSource, MapStyle, StyleDocument, StyleLayer,
-        StyleSource, SymbolStyleLayer, VectorTileSource,
+        CircleStyleLayer, FillStyleLayer, GeoJsonSource, LightConfig, MapStyle, StyleDocument,
+        StyleLayer, StyleSource, SymbolStyleLayer, VectorTileSource,
     };
     use crate::tile_manager::TileSelectionConfig;
     use crate::tile_source::{TileData, TileError, TileResponse, TileSource, VectorTileData};
@@ -65,6 +65,19 @@ mod tests {
         assert_eq!(map.camera().distance(), 1.0);
         assert!(!map.is_animating());
         assert!(map.prefetch_route().is_none());
+    }
+
+    #[test]
+    fn computed_lighting_refreshes_when_an_existing_override_changes() {
+        let mut map = MapState::new();
+        map.update();
+        let mut lights = LightConfig::default();
+        lights.directional.intensity = 0.25;
+        map.set_lights(Some(lights));
+        map.update();
+
+        assert_eq!(map.computed_lighting().directional_intensity, 0.25);
+        assert!((map.computed_lighting().directional_color[0] - 0.25).abs() < 1e-6);
     }
 
     #[test]

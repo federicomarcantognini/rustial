@@ -23,6 +23,7 @@
 //! rendered consistently with the engine mesh payload.
 
 pub mod circle;
+pub mod construction_grid;
 pub mod drape;
 pub mod fill;
 pub mod fill_extrusion;
@@ -33,6 +34,7 @@ pub mod marker;
 pub mod symbol;
 
 pub use circle::VectorCircleMaterial;
+pub use construction_grid::ConstructionGridMaterial;
 pub use drape::DrapeMaterial;
 pub use fill::VectorFillMaterial;
 pub use fill_extrusion::VectorFillExtrusionMaterial;

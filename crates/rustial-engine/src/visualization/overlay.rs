@@ -1,8 +1,8 @@
 //! Tagged enum for `FrameOutput` integration.
 
 use super::{
-    AgentInstanceSet, ColorRamp, ColumnInstanceSet, GeoGrid, HaloInstanceSet, MapMarkerInstanceSet,
-    PointInstanceSet, ScalarField2D,
+    AgentInstanceSet, ColorRamp, ColumnInstanceSet, ConstructionGrid, GeoGrid, HaloInstanceSet,
+    MapMarkerInstanceSet, PointInstanceSet, ScalarField2D,
 };
 use crate::layer::LayerId;
 
@@ -96,5 +96,15 @@ pub enum VisualizationOverlay {
         layer_id: LayerId,
         /// Halo instances.
         halos: HaloInstanceSet,
+    },
+    /// Shader-drawn construction grid. Renderers place it every frame with
+    /// [`MapState::construction_grid_placement`](crate::MapState::construction_grid_placement).
+    ConstructionGrid {
+        /// Layer identity.
+        layer_id: LayerId,
+        /// Grid specification.
+        grid: ConstructionGrid,
+        /// Layer opacity in `[0, 1]`.
+        opacity: f32,
     },
 }

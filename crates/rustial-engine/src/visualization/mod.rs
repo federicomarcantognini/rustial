@@ -14,6 +14,8 @@
 //! - [`GridExtrusionLayer`] -- extruded grid overlay (`impl Layer`)
 //! - [`InstancedColumnLayer`] -- instanced column overlay (`impl Layer`)
 //! - [`PointCloudLayer`] -- point-cloud / scatter overlay (`impl Layer`)
+//! - [`ConstructionGridLayer`] -- shader-drawn CAD construction grid on a
+//!   georeferenced local plane, with a matching CPU spacing query for snapping
 //!
 //! ## Design
 //!
@@ -82,6 +84,7 @@ mod agent;
 mod agent_layer;
 mod color_ramp;
 mod column;
+mod construction_grid;
 mod geo_grid;
 mod grid_extrusion_layer;
 mod grid_scalar_layer;
@@ -100,6 +103,10 @@ pub use agent::{AgentInstance, AgentInstanceSet, AgentKind};
 pub use agent_layer::AgentInstanceLayer;
 pub use color_ramp::{ColorRamp, ColorStop};
 pub use column::{ColumnInstance, ColumnInstanceSet};
+pub use construction_grid::{
+    ConstructionGrid, ConstructionGridColors, ConstructionGridLayer, ConstructionGridPlacement,
+    ConstructionGridSpacing, CONSTRUCTION_GRID_SHADER_PARAM_ROWS,
+};
 pub use geo_grid::GeoGrid;
 pub use grid_extrusion_layer::GridExtrusionLayer;
 pub use grid_scalar_layer::GridScalarLayer;

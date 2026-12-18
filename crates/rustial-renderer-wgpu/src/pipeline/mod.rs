@@ -3,6 +3,7 @@
 pub mod agent_pipeline;
 pub mod circle_pipeline;
 pub mod column_pipeline;
+pub mod construction_grid_pipeline;
 pub mod drape_pipeline;
 pub mod fill_extrusion_pipeline;
 pub mod fill_pattern_pipeline;

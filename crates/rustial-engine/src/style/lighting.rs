@@ -29,7 +29,9 @@ pub enum LightingMode {
 /// Ambient light parameters.
 ///
 /// Emulates sky-hemisphere illumination.  All surfaces receive at least
-/// this much light regardless of their orientation.
+/// this much light regardless of their orientation. Intensity is a
+/// renderer-independent multiplier; the Bevy renderer maps 1.0 to
+/// 800 cd/m², while Rustial's WGPU shaders use the multiplier directly.
 #[derive(Debug, Clone, PartialEq)]
 pub struct AmbientLight {
     /// Ambient light colour (linear RGB, 0–1).  Default: white.
@@ -49,7 +51,7 @@ impl Default for AmbientLight {
 
 /// Directional (sun) light parameters.
 ///
-/// A single infinitely-distant directional light source, equivalent to
+/// An infinitely-distant directional light source, equivalent to
 /// Mapbox's `"directional"` light type.
 #[derive(Debug, Clone, PartialEq)]
 pub struct DirectionalLight {
@@ -63,7 +65,8 @@ pub struct DirectionalLight {
     pub direction: [f32; 2],
     /// Directional light colour (linear RGB, 0–1).  Default: white.
     pub color: [f32; 3],
-    /// Directional intensity multiplier.  Default: `0.5`.
+    /// Directional intensity multiplier. Default: `0.5`. The Bevy renderer
+    /// maps 1.0 to 2,400 lux; Rustial's WGPU shaders use the multiplier directly.
     pub intensity: f32,
     /// Whether this light should cast shadows (reserved for Phase 7
     /// cascaded shadow maps).  Default: `false`.
@@ -98,6 +101,10 @@ pub struct LightConfig {
     pub ambient: AmbientLight,
     /// Directional light parameters.
     pub directional: DirectionalLight,
+    /// Additional directional fill lights, consumed by Bevy's lit scene materials.
+    ///
+    /// Rustial's WGPU style shaders currently use only [`Self::directional`].
+    pub fills: Vec<DirectionalLight>,
     /// Shadow map configuration (used when [`DirectionalLight::cast_shadows`]
     /// is `true`).
     pub shadow: ShadowConfig,
@@ -106,9 +113,9 @@ pub struct LightConfig {
 /// Pre-computed lighting parameters ready for GPU uniform upload.
 ///
 /// Computed once per frame from the [`LightConfig`] stored on
-/// [`MapState`](crate::MapState).  Both WGPU and Bevy renderers consume this struct
-/// directly.
-#[derive(Debug, Clone, Copy, PartialEq)]
+/// [`MapState`](crate::MapState). WGPU uses the primary light; Bevy also
+/// synchronizes [`Self::fills`] to separate directional light entities.
+#[derive(Debug, Clone, PartialEq)]
 pub struct ComputedLighting {
     /// Ambient light colour scaled by intensity (linear RGB).
     pub ambient_color: [f32; 3],
@@ -116,10 +123,31 @@ pub struct ComputedLighting {
     pub directional_dir: [f32; 3],
     /// Directional light colour scaled by intensity (linear RGB).
     pub directional_color: [f32; 3],
+    /// Directional source colour before its intensity multiplier.
+    pub directional_base_color: [f32; 3],
+    /// Directional intensity multiplier.
+    pub directional_intensity: f32,
+    /// Additional directional lights for renderers with multi-light support.
+    pub fills: Vec<ComputedDirectionalLight>,
     /// `1.0` when using default (ambient+directional) mode, `0.0` for flat.
     pub lighting_enabled: f32,
     /// Whether shadow mapping is enabled for this frame.
     pub shadows_enabled: bool,
+}
+
+/// Renderer-ready fill-light parameters.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ComputedDirectionalLight {
+    /// Unit direction toward the light source.
+    pub direction: [f32; 3],
+    /// Linear RGB colour scaled by the configured intensity.
+    pub color: [f32; 3],
+    /// Source colour before the intensity multiplier.
+    pub base_color: [f32; 3],
+    /// Intensity multiplier.
+    pub intensity: f32,
+    /// Whether this light should cast shadows.
+    pub cast_shadows: bool,
 }
 
 impl Default for ComputedLighting {
@@ -164,11 +192,41 @@ pub fn compute_lighting(config: &LightConfig) -> ComputedLighting {
         config.directional.color[1] * config.directional.intensity,
         config.directional.color[2] * config.directional.intensity,
     ];
+    let fills = config
+        .fills
+        .iter()
+        .map(|fill| {
+            let [azimuth_deg, altitude_deg] = fill.direction;
+            let azimuth = azimuth_deg.to_radians();
+            let altitude = altitude_deg.to_radians();
+            let cos_alt = altitude.cos();
+            let direction = glam::Vec3::new(
+                azimuth.sin() * cos_alt,
+                azimuth.cos() * cos_alt,
+                altitude.sin(),
+            )
+            .normalize_or_zero();
+            ComputedDirectionalLight {
+                direction: direction.to_array(),
+                color: [
+                    fill.color[0] * fill.intensity,
+                    fill.color[1] * fill.intensity,
+                    fill.color[2] * fill.intensity,
+                ],
+                base_color: fill.color,
+                intensity: fill.intensity,
+                cast_shadows: fill.cast_shadows && enabled > 0.5,
+            }
+        })
+        .collect();
 
     ComputedLighting {
         ambient_color,
         directional_dir,
         directional_color,
+        directional_base_color: config.directional.color,
+        directional_intensity: config.directional.intensity,
+        fills,
         lighting_enabled: enabled,
         shadows_enabled: enabled > 0.5 && config.directional.cast_shadows,
     }
