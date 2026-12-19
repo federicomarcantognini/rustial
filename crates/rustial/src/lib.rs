@@ -223,16 +223,27 @@ pub mod map {
 }
 
 /// Bevy renderer host API.
+///
+/// Use [`GeoUiMarker`](bevy::GeoUiMarker) to anchor host UI to the map and
+/// [`AttributionRoot`](bevy::AttributionRoot) to identify Rustial's attribution UI root.
+///
+/// ```
+/// use rustial::{bevy::GeoUiMarker, GeoCoord};
+///
+/// // Add this component to the root Bevy Node of a map marker.
+/// let marker = GeoUiMarker::new(GeoCoord::from_lat_lon(48.8566, 2.3522));
+/// ```
 #[cfg(feature = "bevy-renderer")]
 pub mod bevy {
     pub use rustial_renderer_bevy::{
         attribution, backends_from_env, components, default_plugins, geo_to_vec3, overlays,
-        painter, schedule, AttributionOverlay, AttributionPlugin, AttributionSources, DebugConfig,
-        GeoAltitudeMode, GeoFrame, GeoFrameAxes, GeoTransform, HillshadeEntity, MapCamera,
-        MapEntity, MapInputEnabled, MapStateResource, PainterSet, PerformanceTraceState,
-        PlaceholderEntity, RustialBevyConfig, RustialBevyPlugin, RustialDirectionalLight,
-        RustialFillLight, RustialSet, SharedHttpClientResource, SymbolGlyphProvider,
-        SymbolIconProvider, SymbolIconTexture, SymbolIconTextureError, TerrainEntity,
+        painter, schedule, AttributionOverlay, AttributionPlugin, AttributionRoot,
+        AttributionSources, DebugConfig, GeoAltitudeMode, GeoFrame, GeoFrameAxes, GeoTransform,
+        GeoUiLabelRef, GeoUiMarker, GeoUiMarkerOccluder, HillshadeEntity, MapCamera, MapEntity,
+        MapInputEnabled, MapStateResource, PainterSet, PerformanceTraceState, PlaceholderEntity,
+        RustialBevyConfig, RustialBevyPlugin, RustialDirectionalLight, RustialFillLight,
+        RustialSet, SharedHttpClientResource, SymbolGlyphProvider, SymbolIconProvider,
+        SymbolIconTexture, SymbolIconTextureError, TerrainEntity,
         TerrainInteractionBuffersResource, TileEntity, TileFetchConfig,
     };
 

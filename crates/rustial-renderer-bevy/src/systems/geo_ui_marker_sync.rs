@@ -32,6 +32,7 @@ pub(crate) fn sync_geo_ui_markers(
     }
     let map_camera = cameras.single().ok().filter(|(_, camera)| camera.is_active);
     let scale = ui_scale.as_deref().map_or(1.0, |scale| scale.0);
+    let valid_scale = scale.is_finite() && scale > 0.0;
     let placed_labels: HashSet<(&str, &str)> = state
         .placed_symbols()
         .iter()
@@ -41,12 +42,13 @@ pub(crate) fn sync_geo_ui_markers(
 
     for (entity, marker, mut node, mut visibility, ui_target) in &mut markers {
         let Some((map_camera, _)) = map_camera else {
-            *visibility = Visibility::Hidden;
+            set_visibility(&mut visibility, Visibility::Hidden);
             continue;
         };
 
         match ui_target {
-            Some(mut target) => target.0 = map_camera,
+            Some(mut target) if target.0 != map_camera => target.0 = map_camera,
+            Some(_) => {}
             None => {
                 commands.entity(entity).insert(UiTargetCamera(map_camera));
             }
@@ -55,20 +57,19 @@ pub(crate) fn sync_geo_ui_markers(
         let collision_visible = marker.collision_label.as_ref().is_none_or(|label| {
             placed_labels.contains(&(label.layer_name.as_str(), label.feature_id.as_str()))
         });
-        if !marker.enabled || !collision_visible {
-            *visibility = Visibility::Hidden;
+        if !marker.enabled || !collision_visible || !valid_scale {
+            set_visibility(&mut visibility, Visibility::Hidden);
             continue;
         }
 
         let Some((x, y)) = state.geo_to_viewport(&marker.anchor) else {
-            *visibility = Visibility::Hidden;
+            set_visibility(&mut visibility, Visibility::Hidden);
             continue;
         };
         let local = Vec2::new(x as f32, y as f32);
         let screen = local + state.logical_viewport_rect().min;
         let position = (local + marker.offset_px) / scale;
         if !position.is_finite()
-            || scale <= 0.0
             || (marker.occlusion
                 && anchor_occluded(
                     &state,
@@ -78,14 +79,28 @@ pub(crate) fn sync_geo_ui_markers(
                     &mut mesh_ray_cast,
                 ))
         {
-            *visibility = Visibility::Hidden;
+            set_visibility(&mut visibility, Visibility::Hidden);
             continue;
         }
 
-        node.position_type = PositionType::Absolute;
-        node.left = Val::Px(position.x);
-        node.top = Val::Px(position.y);
-        *visibility = Visibility::Inherited;
+        let next_left = Val::Px(position.x);
+        let next_top = Val::Px(position.y);
+        if node.position_type != PositionType::Absolute {
+            node.position_type = PositionType::Absolute;
+        }
+        if node.left != next_left {
+            node.left = next_left;
+        }
+        if node.top != next_top {
+            node.top = next_top;
+        }
+        set_visibility(&mut visibility, Visibility::Inherited);
+    }
+}
+
+fn set_visibility(visibility: &mut Mut<Visibility>, next: Visibility) {
+    if **visibility != next {
+        **visibility = next;
     }
 }
 
@@ -199,6 +214,92 @@ mod tests {
         assert_eq!(node.left, Val::Px(105.0));
         assert_eq!(node.top, Val::Px(147.5));
         assert!(app.world().get_entity(marker).is_ok());
+    }
+
+    #[derive(Resource, Default)]
+    struct MarkerChangeCounts {
+        nodes: usize,
+        visibility: usize,
+        ui_targets: usize,
+    }
+
+    fn count_changed_marker_components(
+        nodes: Query<(), (With<GeoUiMarker>, Changed<Node>)>,
+        visibility: Query<(), (With<GeoUiMarker>, Changed<Visibility>)>,
+        ui_targets: Query<(), (With<GeoUiMarker>, Changed<UiTargetCamera>)>,
+        mut counts: ResMut<MarkerChangeCounts>,
+    ) {
+        counts.nodes = nodes.iter().count();
+        counts.visibility = visibility.iter().count();
+        counts.ui_targets = ui_targets.iter().count();
+    }
+
+    #[test]
+    fn unchanged_marker_does_not_dirty_ui_components() {
+        let anchor = GeoCoord::from_lat_lon(48.0, 11.0);
+        let mut map = MapState::new();
+        map.set_viewport(800, 600);
+        map.set_camera_target(anchor);
+        map.set_camera_distance(500_000.0);
+        map.update();
+
+        let (mut app, _) = marker_app(map);
+        app.insert_resource(MarkerChangeCounts::default());
+        app.add_systems(
+            PostUpdate,
+            count_changed_marker_components.after(sync_geo_ui_markers),
+        );
+        let marker = app
+            .world_mut()
+            .spawn((
+                Node::default(),
+                Visibility::Inherited,
+                GeoUiMarker::new(anchor),
+            ))
+            .id();
+
+        app.update();
+        app.update();
+        app.update();
+        let counts = app.world().resource::<MarkerChangeCounts>();
+        assert_eq!(counts.nodes, 0, "unchanged position should not dirty Node");
+        assert_eq!(
+            counts.visibility, 0,
+            "unchanged visibility should not dirty Visibility"
+        );
+        assert_eq!(
+            counts.ui_targets, 0,
+            "unchanged camera target should not dirty UiTargetCamera"
+        );
+        assert!(app.world().get_entity(marker).is_ok());
+    }
+
+    #[test]
+    fn non_finite_ui_scale_hides_marker() {
+        let anchor = GeoCoord::from_lat_lon(48.0, 11.0);
+        let mut map = MapState::new();
+        map.set_viewport(800, 600);
+        map.set_camera_target(anchor);
+        map.set_camera_distance(500_000.0);
+        map.update();
+
+        let (mut app, _) = marker_app(map);
+        app.insert_resource(UiScale(f32::INFINITY));
+        let marker = app
+            .world_mut()
+            .spawn((
+                Node::default(),
+                Visibility::Inherited,
+                GeoUiMarker::new(anchor),
+            ))
+            .id();
+
+        app.update();
+
+        assert_eq!(
+            app.world().get::<Visibility>(marker),
+            Some(&Visibility::Hidden)
+        );
     }
 
     #[test]

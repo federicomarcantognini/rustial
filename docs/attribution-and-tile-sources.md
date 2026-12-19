@@ -93,6 +93,11 @@ camera's viewport origin and render-target scale, including offscreen targets,
 non-primary windows and HiDPI displays. `UiScale` is accounted for separately.
 There is no primary-window query or engine map/camera mutation.
 
+The generated root carries `rustial::bevy::AttributionRoot` (also exported
+by `rustial_renderer_bevy`). Use `Without<AttributionRoot>` in queries for
+host UI roots with `UiTargetCamera` to skip the attribution panel. To find the
+panel root specifically, use `With<AttributionRoot>`.
+
 The bottom-right panel clips to the map viewport and displays readable plain
 text on a translucent background. HTML tags are not executed, and common
 entities are decoded. **Links are not clickable.** If provider terms require

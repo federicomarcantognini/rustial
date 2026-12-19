@@ -66,7 +66,7 @@ pub(crate) mod tile_fog_material;
 // Top-level re-exports â€” curated host surface
 // ---------------------------------------------------------------------------
 
-pub use attribution::{AttributionOverlay, AttributionPlugin, AttributionSources};
+pub use attribution::{AttributionOverlay, AttributionPlugin, AttributionRoot, AttributionSources};
 pub use components::{
     GeoAltitudeMode, GeoFrame, GeoFrameAxes, GeoTransform, GeoUiLabelRef, GeoUiMarker,
     GeoUiMarkerOccluder, HillshadeEntity, MapCamera, MapEntity, PlaceholderEntity,
@@ -94,13 +94,13 @@ pub use systems::tile_fetch::{SharedHttpClientResource, TileFetchConfig};
 pub mod prelude {
     pub use crate::{
         default_plugins, geo_to_vec3, AltitudeMode, AttributionOverlay, AttributionPlugin,
-        AttributionSources, CooperativeGestureStatus, CooperativeGestures, CooperativePromptKind,
-        DebugConfig, GeoAltitudeMode, GeoFrame, GeoFrameAxes, GeoTransform, GeoUiLabelRef,
-        GeoUiMarker, GeoUiMarkerOccluder, HillshadeEntity, IndoorFloorPicker, MapCamera, MapEntity,
-        MapInputEnabled, MapStateResource, PainterSet, PerformanceTraceSnapshot,
-        PerformanceTraceState, PlaceholderEntity, RustialBevyConfig, RustialBevyPlugin,
-        RustialDirectionalLight, RustialFillLight, RustialSet, SymbolIconProvider,
-        SymbolIconTexture, SymbolIconTextureError, TerrainEntity, TileEntity,
+        AttributionRoot, AttributionSources, CooperativeGestureStatus, CooperativeGestures,
+        CooperativePromptKind, DebugConfig, GeoAltitudeMode, GeoFrame, GeoFrameAxes, GeoTransform,
+        GeoUiLabelRef, GeoUiMarker, GeoUiMarkerOccluder, HillshadeEntity, IndoorFloorPicker,
+        MapCamera, MapEntity, MapInputEnabled, MapStateResource, PainterSet,
+        PerformanceTraceSnapshot, PerformanceTraceState, PlaceholderEntity, RustialBevyConfig,
+        RustialBevyPlugin, RustialDirectionalLight, RustialFillLight, RustialSet,
+        SymbolIconProvider, SymbolIconTexture, SymbolIconTextureError, TerrainEntity, TileEntity,
     };
 
     #[cfg(feature = "http-tiles")]

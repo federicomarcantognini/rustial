@@ -62,8 +62,14 @@ pub struct AttributionOverlay {
     pub attribution: Option<String>,
 }
 
+/// Identifies the root UI node spawned by [`AttributionPlugin`].
+///
+/// Use `With<AttributionRoot>` to find the panel root or
+/// `Without<AttributionRoot>` to exclude it from queries on UI roots targeting
+/// the same camera. Manage the panel through [`AttributionOverlay`] on the
+/// camera, not by changing this component.
 #[derive(Component)]
-struct AttributionRoot(Entity);
+pub struct AttributionRoot(Entity);
 
 #[derive(Component)]
 struct AttributionText(Entity);

@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.1] - 2026-12-19
+
+### Added
+- Public `AttributionRoot` marker for distinguishing the attribution panel's
+  root from host UI targeting the same camera.
+
+### Fixed
+- `rustial::bevy` now directly exports `GeoUiMarker`, `GeoUiLabelRef`, and
+  `GeoUiMarkerOccluder`.
+- Geographic UI markers no longer mark unchanged layout, visibility, or
+  camera-target components as modified, and hide when `UiScale` is invalid.
+
 ## [0.8.0] - 2026-12-19
 
 ### Added
