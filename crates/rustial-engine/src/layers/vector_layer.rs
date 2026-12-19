@@ -22,6 +22,7 @@ use crate::expression::{ExprEvalContext, Expression};
 use crate::geometry::{Feature, FeatureCollection, Geometry, PropertyValue};
 use crate::layer::{Layer, LayerId};
 use crate::query::{feature_id_for_feature, intrinsic_feature_id, FeatureState, FeatureStateId};
+use crate::style::LinearRgba;
 #[cfg(feature = "text-shaping")]
 use crate::symbols::text_shaper::{
     shape_text_with_global_registry, ShapeTextOptions, TextAnchor, TextJustify, ONE_EM,
@@ -187,6 +188,50 @@ pub enum LineJoin {
     Round,
 }
 
+/// Unit used to interpret [`VectorStyle::stroke_width`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum LineWidthUnit {
+    /// Width uses the camera's logical-pixel scale at the view center.
+    #[default]
+    Pixels,
+    /// Width is measured in ground metres in the line's local tangent plane.
+    Metres,
+}
+
+/// Maximum number of alternating dash/gap lengths in one GPU line pattern.
+pub const MAX_LINE_DASH_ENTRIES: usize = 8;
+
+/// Validation error for a GPU line dash pattern.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum LineDashError {
+    /// A pattern needs 2, 4, 6 or 8 alternating lengths.
+    #[error("line dash pattern must have an even length between 2 and 8")]
+    InvalidLength,
+    /// Pattern entries must be finite and strictly positive.
+    #[error("line dash lengths must be finite and positive")]
+    InvalidLengthValue,
+}
+
+fn validate_line_dash(pattern: &[f32]) -> Result<(), LineDashError> {
+    if !(2..=MAX_LINE_DASH_ENTRIES).contains(&pattern.len()) || !pattern.len().is_multiple_of(2) {
+        return Err(LineDashError::InvalidLength);
+    }
+    if pattern
+        .iter()
+        .any(|length| !length.is_finite() || *length <= 0.0)
+    {
+        return Err(LineDashError::InvalidLengthValue);
+    }
+    Ok(())
+}
+
+/// Feature paint expression that evaluates to linear RGBA.
+pub type Paint = Expression<[f32; 4]>;
+/// Feature paint expression that evaluates to line width.
+pub type Width = Expression<f32>;
+/// Feature paint expression that evaluates to opacity in `[0, 1]`.
+pub type Opacity = Expression<f32>;
+
 /// Tile-owned provenance for a vector feature.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FeatureProvenance {
@@ -216,12 +261,15 @@ pub struct VectorStyle {
     /// and `relative_to_ground` select the per-feature mode. Missing or
     /// unrecognized properties are ignored and the layer default is used.
     pub elevation_mode_property: Option<String>,
-    /// Fill colour (RGBA, 0--1 range).
+    /// Fill colour in linear RGBA (each component in `0..=1`).
     pub fill_color: [f32; 4],
-    /// Stroke (outline) colour (RGBA, 0--1 range).
+    /// Stroke (outline) colour in linear RGBA (each component in `0..=1`).
     pub stroke_color: [f32; 4],
-    /// Stroke width in pixels.
+    /// Stroke width, interpreted by [`line_width_unit`](Self::line_width_unit).
     pub stroke_width: f32,
+    /// Unit for stroke widths. Pixel widths are view-invariant; metre widths
+    /// are projected from ground units during tessellation.
+    pub line_width_unit: LineWidthUnit,
     /// Point/circle radius in pixels.
     pub point_radius: f32,
     /// Line cap style.
@@ -232,19 +280,28 @@ pub struct VectorStyle {
     /// stroke_width`, a miter join falls back to bevel.  Default 2.0
     /// (matching MapLibre / Mapbox).
     pub miter_limit: f32,
-    /// Optional dash pattern `[dash_length, gap_length, …]` in pixels.
+    /// Optional even-length dash pattern `[dash, gap, …]` in screen pixels.
+    /// Up to eight positive lengths are supported and the sequence repeats.
+    /// With [`LineCap::Round`], short dash lengths produce dots.
     pub dash_array: Option<Vec<f32>>,
-    /// Optional outer line casing color. The casing is tessellated behind the
-    /// main stroke using the same cap, join, and dash settings.
+    /// Optional outer line casing colour in linear RGBA. The casing is
+    /// tessellated behind the main stroke using the same cap, join, and dash
+    /// settings.
     pub line_casing_color: Option<[f32; 4]>,
     /// Additional casing half-width in pixels, beyond the main stroke.
     pub line_casing_width: f32,
-    /// Spacing between direction arrowheads in pixels; zero disables them.
+    /// Spacing between direction arrowheads in logical pixels; zero disables them.
     pub line_arrow_spacing: f32,
-    /// Direction arrowhead length in pixels; zero disables them.
+    /// Direction arrowhead length in logical pixels; zero disables them.
     pub line_arrow_size: f32,
+    /// Render direction arrowheads as screen-facing triangles rather than
+    /// ground-plane geometry.
+    pub line_arrow_billboard: bool,
     /// Depth behavior for line geometry in renderer integrations.
     pub line_depth_policy: OverlayDepthPolicy,
+    /// Signed line-flow speed in projected metres per second. Positive values
+    /// move dashes in the line's forward direction; zero disables animation.
+    pub line_flow_speed_mps: f32,
     /// Heatmap radius in pixels.
     pub heatmap_radius: f32,
     /// Heatmap intensity multiplier.
@@ -255,7 +312,7 @@ pub struct VectorStyle {
     pub extrusion_height: f32,
     /// Symbol size in pixels.
     pub symbol_size: f32,
-    /// Symbol halo colour.
+    /// Symbol halo colour in linear RGBA.
     pub symbol_halo_color: [f32; 4],
     /// Feature property used for text labels.
     pub symbol_text_field: Option<String>,
@@ -365,7 +422,8 @@ pub struct VectorStyle {
     pub fill_opacity: f32,
     /// Whether fill edges should be antialiased.
     pub fill_antialias: bool,
-    /// Optional distinct outline color. When `None`, outline uses `stroke_color`.
+    /// Optional distinct outline color in linear RGBA.
+    /// When `None`, outline uses `stroke_color`.
     pub fill_outline_color: Option<[f32; 4]>,
 
     /// Optional fill pattern image.
@@ -401,6 +459,12 @@ pub struct VectorStyle {
     pub stroke_color_expr: Option<Expression<[f32; 4]>>,
     /// Optional data-driven point/circle-radius expression.
     pub point_radius_expr: Option<Expression<f32>>,
+    /// Optional per-feature opacity multiplier for vector paint.
+    ///
+    /// Values are clamped to `[0, 1]`; invalid non-finite values resolve to
+    /// zero opacity. Feature opacity multiplies the alpha of fill, stroke,
+    /// casing, and symbol colours.
+    pub opacity_expr: Option<Expression<f32>>,
     /// Zoom level captured at style-evaluation time.
     ///
     /// Needed to build a per-feature [`ExprEvalContext`] during tessellation
@@ -427,6 +491,7 @@ impl Default for VectorStyle {
             fill_color: [0.2, 0.5, 0.8, 0.5],
             stroke_color: [0.0, 0.0, 0.0, 1.0],
             stroke_width: 2.0,
+            line_width_unit: LineWidthUnit::Pixels,
             point_radius: 6.0,
             line_cap: LineCap::Butt,
             line_join: LineJoin::Miter,
@@ -436,7 +501,9 @@ impl Default for VectorStyle {
             line_casing_width: 0.0,
             line_arrow_spacing: 0.0,
             line_arrow_size: 0.0,
+            line_arrow_billboard: false,
             line_depth_policy: OverlayDepthPolicy::DepthTest,
+            line_flow_speed_mps: 0.0,
             heatmap_radius: 18.0,
             heatmap_intensity: 1.0,
             extrusion_base: 0.0,
@@ -482,6 +549,7 @@ impl Default for VectorStyle {
             fill_color_expr: None,
             stroke_color_expr: None,
             point_radius_expr: None,
+            opacity_expr: None,
             eval_zoom: 0.0,
             line_gradient: None,
         }
@@ -489,22 +557,76 @@ impl Default for VectorStyle {
 }
 
 impl VectorStyle {
+    /// Use a validated repeating dash/gap sequence in logical screen pixels.
+    pub fn with_dash(mut self, pattern: &[f32]) -> Result<Self, LineDashError> {
+        validate_line_dash(pattern)?;
+        self.dash_array = Some(pattern.to_vec());
+        Ok(self)
+    }
+
+    /// Interpret the stroke width as ground metres rather than pixels.
+    pub fn with_line_width_metres(mut self, width_metres: f32) -> Self {
+        self.stroke_width = width_metres;
+        self.line_width_unit = LineWidthUnit::Metres;
+        self
+    }
+
+    /// Animate the dash sequence at a signed speed in projected metres/second.
+    pub fn with_flow_speed(mut self, speed_metres_per_second: f32) -> Self {
+        self.line_flow_speed_mps = if speed_metres_per_second.is_finite() {
+            speed_metres_per_second
+        } else {
+            log::warn!("non-finite vector line flow speed; disabling animation");
+            0.0
+        };
+        self
+    }
+
+    /// Set the feature-driven stroke paint expression.
+    pub fn with_stroke_paint(mut self, paint: Paint) -> Self {
+        self.stroke_color_expr = Some(paint);
+        self
+    }
+
+    /// Set the feature-driven line width expression.
+    pub fn with_width(mut self, width: Width) -> Self {
+        self.width_expr = Some(width);
+        self
+    }
+
+    /// Set a feature-driven opacity expression.
+    pub fn with_opacity(mut self, opacity: Opacity) -> Self {
+        self.opacity_expr = Some(opacity);
+        self
+    }
+
     /// Return a copy with an outer casing drawn behind the line stroke.
     ///
     /// `additional_width_pixels` is added on each side of the main stroke.
-    pub fn with_line_casing(mut self, color: [f32; 4], additional_width_pixels: f32) -> Self {
-        self.line_casing_color = Some(color);
+    pub fn with_line_casing(
+        mut self,
+        color: impl Into<LinearRgba>,
+        additional_width_pixels: f32,
+    ) -> Self {
+        self.line_casing_color = Some(color.into().to_array());
         self.line_casing_width = additional_width_pixels.max(0.0);
         self
     }
 
     /// Return a copy with repeated arrowheads following line direction.
     ///
-    /// Both spacing and size are screen pixels and are converted using the
+    /// Both spacing and size are logical screen pixels and are converted using the
     /// active view's metres-per-pixel value during engine tessellation.
     pub fn with_direction_arrows(mut self, spacing_pixels: f32, size_pixels: f32) -> Self {
         self.line_arrow_spacing = spacing_pixels.max(0.0);
         self.line_arrow_size = size_pixels.max(0.0);
+        self
+    }
+
+    /// Render direction arrows as screen-facing triangles. Ground-plane
+    /// arrows remain the default.
+    pub fn with_screen_facing_direction_arrows(mut self) -> Self {
+        self.line_arrow_billboard = true;
         self
     }
 
@@ -521,11 +643,15 @@ impl VectorStyle {
     }
 
     /// Convenience constructor for fill rendering.
-    pub fn fill(fill_color: [f32; 4], outline_color: [f32; 4], outline_width: f32) -> Self {
+    pub fn fill(
+        fill_color: impl Into<LinearRgba>,
+        outline_color: impl Into<LinearRgba>,
+        outline_width: f32,
+    ) -> Self {
         Self {
             render_mode: VectorRenderMode::Fill,
-            fill_color,
-            stroke_color: outline_color,
+            fill_color: fill_color.into().to_array(),
+            stroke_color: outline_color.into().to_array(),
             stroke_width: outline_width,
             ..Self::default()
         }
@@ -558,10 +684,10 @@ impl VectorStyle {
     }
 
     /// Convenience constructor for line rendering.
-    pub fn line(color: [f32; 4], width: f32) -> Self {
+    pub fn line(color: impl Into<LinearRgba>, width: f32) -> Self {
         Self {
             render_mode: VectorRenderMode::Line,
-            stroke_color: color,
+            stroke_color: color.into().to_array(),
             stroke_width: width,
             ..Self::default()
         }
@@ -569,7 +695,7 @@ impl VectorStyle {
 
     /// Line rendering with explicit cap, join, and miter limit.
     pub fn line_styled(
-        color: [f32; 4],
+        color: impl Into<LinearRgba>,
         width: f32,
         cap: LineCap,
         join: LineJoin,
@@ -578,7 +704,7 @@ impl VectorStyle {
     ) -> Self {
         Self {
             render_mode: VectorRenderMode::Line,
-            stroke_color: color,
+            stroke_color: color.into().to_array(),
             stroke_width: width,
             line_cap: cap,
             line_join: join,
@@ -604,22 +730,27 @@ impl VectorStyle {
     }
 
     /// Convenience constructor for point circles.
-    pub fn circle(color: [f32; 4], radius: f32, stroke_color: [f32; 4], stroke_width: f32) -> Self {
+    pub fn circle(
+        color: impl Into<LinearRgba>,
+        radius: f32,
+        stroke_color: impl Into<LinearRgba>,
+        stroke_width: f32,
+    ) -> Self {
         Self {
             render_mode: VectorRenderMode::Circle,
-            fill_color: color,
+            fill_color: color.into().to_array(),
             point_radius: radius,
-            stroke_color,
+            stroke_color: stroke_color.into().to_array(),
             stroke_width,
             ..Self::default()
         }
     }
 
     /// Convenience constructor for heatmap blobs.
-    pub fn heatmap(color: [f32; 4], radius: f32, intensity: f32) -> Self {
+    pub fn heatmap(color: impl Into<LinearRgba>, radius: f32, intensity: f32) -> Self {
         Self {
             render_mode: VectorRenderMode::Heatmap,
-            fill_color: color,
+            fill_color: color.into().to_array(),
             heatmap_radius: radius,
             heatmap_intensity: intensity,
             ..Self::default()
@@ -627,10 +758,10 @@ impl VectorStyle {
     }
 
     /// Convenience constructor for polygon extrusion.
-    pub fn fill_extrusion(color: [f32; 4], base: f32, height: f32) -> Self {
+    pub fn fill_extrusion(color: impl Into<LinearRgba>, base: f32, height: f32) -> Self {
         Self {
             render_mode: VectorRenderMode::FillExtrusion,
-            fill_color: color,
+            fill_color: color.into().to_array(),
             extrusion_base: base,
             extrusion_height: height,
             ..Self::default()
@@ -644,81 +775,18 @@ impl VectorStyle {
     /// square. Setting text or an icon turns the layer into a label layer
     /// rendered only through placed symbols, where `color`/`halo_color`
     /// become the text and halo colours.
-    pub fn symbol(color: [f32; 4], halo_color: [f32; 4], size: f32) -> Self {
+    pub fn symbol(
+        color: impl Into<LinearRgba>,
+        halo_color: impl Into<LinearRgba>,
+        size: f32,
+    ) -> Self {
         Self {
             render_mode: VectorRenderMode::Symbol,
-            fill_color: color,
-            symbol_halo_color: halo_color,
+            fill_color: color.into().to_array(),
+            symbol_halo_color: halo_color.into().to_array(),
             symbol_size: size,
             ..Self::default()
         }
-    }
-
-    /// Compute a lightweight `u64` fingerprint of the fields that affect
-    /// [`VectorLayer::tessellate`] output.
-    ///
-    /// Two styles that produce identical tessellation results will have the
-    /// same fingerprint. The hash is cheap (a few dozen field reads through
-    /// the default hasher) and is used by the sync-path vector bucket cache
-    /// to detect style changes without requiring `PartialEq` on
-    /// `VectorStyle`.
-    pub fn tessellation_fingerprint(&self) -> u64 {
-        use std::hash::{Hash, Hasher};
-        let mut h = std::collections::hash_map::DefaultHasher::new();
-        // render_mode
-        std::mem::discriminant(&self.render_mode).hash(&mut h);
-        // colors and widths that feed into vertex output
-        self.fill_color
-            .iter()
-            .for_each(|v| v.to_bits().hash(&mut h));
-        self.stroke_color
-            .iter()
-            .for_each(|v| v.to_bits().hash(&mut h));
-        self.stroke_width.to_bits().hash(&mut h);
-        self.elevation_mode.hash(&mut h);
-        self.elevation_offset.to_bits().hash(&mut h);
-        self.point_radius.to_bits().hash(&mut h);
-        self.heatmap_radius.to_bits().hash(&mut h);
-        self.heatmap_intensity.to_bits().hash(&mut h);
-        self.extrusion_base.to_bits().hash(&mut h);
-        self.extrusion_height.to_bits().hash(&mut h);
-        self.symbol_size.to_bits().hash(&mut h);
-        self.symbol_halo_color
-            .iter()
-            .for_each(|v| v.to_bits().hash(&mut h));
-        self.fill_translate
-            .iter()
-            .for_each(|v| v.to_bits().hash(&mut h));
-        self.fill_opacity.to_bits().hash(&mut h);
-        self.fill_antialias.hash(&mut h);
-        if let Some(ref c) = self.fill_outline_color {
-            c.iter().for_each(|v| v.to_bits().hash(&mut h));
-        }
-        // Data-driven state: when an expression is data-driven, the
-        // tessellation output depends on per-feature properties, making
-        // the fingerprint also depend on the zoom level (which affects
-        // interpolated stops).
-        let has_dd_width = self.width_expr.as_ref().is_some_and(|e| e.is_data_driven());
-        let has_dd_fill = self
-            .fill_color_expr
-            .as_ref()
-            .is_some_and(|e| e.is_data_driven());
-        let has_dd_color = self
-            .stroke_color_expr
-            .as_ref()
-            .is_some_and(|e| e.is_data_driven());
-        let has_dd_radius = self
-            .point_radius_expr
-            .as_ref()
-            .is_some_and(|e| e.is_data_driven());
-        has_dd_width.hash(&mut h);
-        has_dd_fill.hash(&mut h);
-        has_dd_color.hash(&mut h);
-        has_dd_radius.hash(&mut h);
-        if has_dd_width || has_dd_fill || has_dd_color || has_dd_radius {
-            self.eval_zoom.to_bits().hash(&mut h);
-        }
-        h.finish()
     }
 
     /// Whether line width is data-driven (varies per feature).
@@ -753,6 +821,14 @@ impl VectorStyle {
             .is_some_and(|e| e.is_data_driven() || e.is_feature_state_driven())
     }
 
+    /// Whether paint opacity varies per feature or feature state.
+    #[inline]
+    pub fn is_opacity_data_driven(&self) -> bool {
+        self.opacity_expr
+            .as_ref()
+            .is_some_and(|e| e.is_data_driven() || e.is_feature_state_driven())
+    }
+
     /// Whether any tessellated paint property depends on mutable feature state.
     #[inline]
     pub fn is_feature_state_driven(&self) -> bool {
@@ -769,6 +845,10 @@ impl VectorStyle {
                 .is_some_and(Expression::is_feature_state_driven)
             || self
                 .point_radius_expr
+                .as_ref()
+                .is_some_and(Expression::is_feature_state_driven)
+            || self
+                .opacity_expr
                 .as_ref()
                 .is_some_and(Expression::is_feature_state_driven)
     }
@@ -822,6 +902,22 @@ impl VectorStyle {
                 expr.evaluate_with_properties(&ctx)
             }
             _ => self.point_radius,
+        }
+    }
+
+    /// Evaluate feature opacity, clamped to `[0, 1]`.
+    pub fn evaluate_opacity(&self, feature: &Feature, state: Option<&FeatureState>) -> f32 {
+        match &self.opacity_expr {
+            Some(expr) if expr.is_data_driven() || expr.is_feature_state_driven() => {
+                let ctx = feature_style_context(self.eval_zoom, feature, state);
+                let opacity = expr.evaluate_with_properties(&ctx);
+                if opacity.is_finite() {
+                    opacity.clamp(0.0, 1.0)
+                } else {
+                    0.0
+                }
+            }
+            _ => 1.0,
         }
     }
 }
@@ -1127,18 +1223,31 @@ pub struct VectorMeshData {
     /// shader uses this for dash-pattern evaluation.
     pub line_distances: Vec<f32>,
     /// Per-vertex extrusion normal `[nx, ny]` (unit-length direction
-    /// perpendicular to the line centreline).  Non-empty only for
-    /// `VectorRenderMode::Line`.
+    /// perpendicular to the line centreline), or route tangent XY for
+    /// billboard arrowhead vertices. Non-empty only for `VectorRenderMode::Line`.
     pub line_normals: Vec<[f32; 2]>,
     /// Per-vertex cap/join flag.  `1.0` for round cap/join fan vertices,
     /// `0.0` for ribbon body and non-round cap/join vertices.  The GPU
     /// line shader uses this to switch between linear edge AA and
     /// SDF circle-based AA.  Non-empty only for `VectorRenderMode::Line`.
     pub line_cap_joins: Vec<f32>,
-    /// Line style parameters `[dash_length, gap_length, half_width, cap_round]`.
-    /// Uniform across all vertices in a single mesh.  `cap_round` is 1.0
-    /// for round caps and 0.0 for butt caps.
+    /// Per-vertex Z component of a billboard arrow's projected route tangent.
+    /// Zero for ordinary line geometry and ground-plane arrows.
+    pub line_arrow_direction_z: Vec<f32>,
+    /// Billboard arrowhead size in logical pixels; zero when disabled.
+    pub line_arrow_size: f32,
+    /// Whether arrowheads in this mesh face the screen.
+    pub line_arrow_billboard: bool,
+    /// Line style parameters `[first_dash_m, first_gap_m, cap_round, 0]`.
+    /// Uniform across all vertices in a single mesh.
     pub line_params: [f32; 4],
+    /// Repeating dash lengths in projected metres, alternating dash/gap.
+    /// Unused entries are zero; `line_dash_count` identifies active entries.
+    pub line_dash_pattern: [f32; MAX_LINE_DASH_ENTRIES],
+    /// Number of active lengths in `line_dash_pattern`.
+    pub line_dash_count: u32,
+    /// Signed flow speed in projected metres per second.
+    pub line_flow_speed_mps: f32,
     /// Depth policy copied from the owning line style for renderers.
     pub line_depth_policy: OverlayDepthPolicy,
 
@@ -1233,6 +1342,8 @@ impl VectorMeshData {
         self.line_distances.extend_from_slice(&other.line_distances);
         self.line_normals.extend_from_slice(&other.line_normals);
         self.line_cap_joins.extend_from_slice(&other.line_cap_joins);
+        self.line_arrow_direction_z
+            .extend_from_slice(&other.line_arrow_direction_z);
         self.fill_pattern_uvs
             .extend_from_slice(&other.fill_pattern_uvs);
         self.line_pattern_uvs
@@ -1253,6 +1364,9 @@ impl VectorMeshData {
         self.line_distances.clear();
         self.line_normals.clear();
         self.line_cap_joins.clear();
+        self.line_arrow_direction_z.clear();
+        self.line_arrow_size = 0.0;
+        self.line_arrow_billboard = false;
         self.indices.clear();
         self.circle_instances.clear();
         self.heatmap_points.clear();
@@ -1285,7 +1399,13 @@ impl VectorMeshData {
         hash_f32_slice(&self.line_distances, &mut hasher);
         hash_f32_array_slice(&self.line_normals, &mut hasher);
         hash_f32_slice(&self.line_cap_joins, &mut hasher);
+        hash_f32_slice(&self.line_arrow_direction_z, &mut hasher);
+        self.line_arrow_size.to_bits().hash(&mut hasher);
+        self.line_arrow_billboard.hash(&mut hasher);
         self.line_params.map(f32::to_bits).hash(&mut hasher);
+        self.line_dash_pattern.map(f32::to_bits).hash(&mut hasher);
+        self.line_dash_count.hash(&mut hasher);
+        self.line_flow_speed_mps.to_bits().hash(&mut hasher);
         (self.line_depth_policy as u8).hash(&mut hasher);
         self.circle_instances.len().hash(&mut hasher);
         for circle in &self.circle_instances {
@@ -1325,7 +1445,13 @@ impl Default for VectorMeshData {
             line_distances: Vec::new(),
             line_normals: Vec::new(),
             line_cap_joins: Vec::new(),
+            line_arrow_direction_z: Vec::new(),
+            line_arrow_size: 0.0,
+            line_arrow_billboard: false,
             line_params: [0.0; 4],
+            line_dash_pattern: [0.0; MAX_LINE_DASH_ENTRIES],
+            line_dash_count: 0,
+            line_flow_speed_mps: 0.0,
             line_depth_policy: OverlayDepthPolicy::DepthTest,
             circle_instances: Vec::new(),
             heatmap_points: Vec::new(),
@@ -1704,6 +1830,16 @@ fn wrap_longitude(lon: f64) -> f64 {
     ((lon + 180.0).rem_euclid(360.0)) - 180.0
 }
 
+static NEXT_VECTOR_REVISION: AtomicU64 = AtomicU64::new(1);
+
+/// Allocate a process-unique vector revision.
+///
+/// Renderer caches key retained geometry by layer name plus revision, so a
+/// replacement layer with a reused name must never repeat a prior revision.
+fn next_vector_revision() -> u64 {
+    NEXT_VECTOR_REVISION.fetch_add(1, Ordering::Relaxed)
+}
+
 /// A vector layer holding parsed geographic features with a render style.
 ///
 /// See the module-level documentation for the tessellation
@@ -1723,14 +1859,15 @@ pub struct VectorLayer {
     pub(crate) features: Arc<FeatureCollection>,
     /// Per-feature tile/source-layer provenance.
     pub feature_provenance: Arc<Vec<Option<FeatureProvenance>>>,
-    /// Render style.
-    pub style: VectorStyle,
+    /// Render style. Mutate through [`set_style`](VectorLayer::set_style) or
+    /// [`style_mut`](VectorLayer::style_mut) so tessellation caches invalidate.
+    style: VectorStyle,
     /// Per-feature geographic grid used to shortlist query candidates.
     spatial_grid: FeatureSpatialGrid,
-    /// Monotonically increasing counter bumped whenever feature data changes
-    /// via [`set_features_with_provenance`](Self::set_features_with_provenance).
-    /// Used by the sync-path tessellation cache to detect data staleness.
+    /// Process-unique revision of the feature data.
     data_generation: u64,
+    /// Process-unique revision of the render style.
+    style_revision: u64,
 }
 
 impl std::fmt::Debug for VectorLayer {
@@ -1771,8 +1908,45 @@ impl VectorLayer {
             spatial_grid: FeatureSpatialGrid::rebuild(&features),
             features,
             style,
-            data_generation: 0,
+            data_generation: next_vector_revision(),
+            style_revision: next_vector_revision(),
         }
+    }
+
+    /// Render style.
+    #[inline]
+    pub fn style(&self) -> &VectorStyle {
+        &self.style
+    }
+
+    /// Human-readable name used by [`LayerStack`](crate::layers::LayerStack)
+    /// and renderer diagnostics.
+    #[inline]
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// Replace the render style and invalidate cached tessellation.
+    pub fn set_style(&mut self, style: VectorStyle) {
+        self.style = style;
+        self.style_revision = next_vector_revision();
+    }
+
+    /// Mutable access to the render style.
+    ///
+    /// Taking mutable access invalidates cached tessellation for this layer,
+    /// so in-place edits of colours, widths, and paint expressions redraw.
+    pub fn style_mut(&mut self) -> &mut VectorStyle {
+        self.style_revision = next_vector_revision();
+        &mut self.style
+    }
+
+    /// Process-unique revision of the render style.
+    ///
+    /// Changes whenever the style is replaced or mutably borrowed.
+    #[inline]
+    pub fn style_revision(&self) -> u64 {
+        self.style_revision
     }
 
     /// Attach style/runtime query metadata to this layer.
@@ -1841,7 +2015,7 @@ impl VectorLayer {
         self.spatial_grid = FeatureSpatialGrid::rebuild(&features);
         self.features = Arc::new(features);
         self.feature_provenance = Arc::new(provenance);
-        self.data_generation = self.data_generation.wrapping_add(1);
+        self.data_generation = next_vector_revision();
     }
 
     /// Apply feature edits as one atomic collection transaction.
@@ -1974,13 +2148,14 @@ impl VectorLayer {
         self.spatial_grid = FeatureSpatialGrid::rebuild(&features);
         self.features = features;
         self.feature_provenance = provenance;
-        self.data_generation = self.data_generation.wrapping_add(1);
+        self.data_generation = next_vector_revision();
     }
 
-    /// Monotonically increasing generation counter for feature data changes.
+    /// Process-unique revision of the feature data.
     ///
-    /// Bumped by [`set_features_with_provenance`](Self::set_features_with_provenance).
-    /// Used by the sync-path tessellation cache to detect data staleness.
+    /// Changes whenever features are replaced or edited. A newly created
+    /// layer never reuses another layer's revision, so caches keyed by layer
+    /// name cannot alias a removed layer with the same name.
     #[inline]
     pub fn data_generation(&self) -> u64 {
         self.data_generation
@@ -2131,9 +2306,13 @@ impl VectorLayer {
         let dd_fill = self.style.is_fill_color_data_driven();
         let dd_color = self.style.is_stroke_color_data_driven();
         let dd_radius = self.style.is_point_radius_data_driven();
-        let default_half_width = self.style.stroke_width as f64 * degrees_per_pixel;
+        let dd_opacity = self.style.is_opacity_data_driven();
+        let default_half_width = match self.style.line_width_unit {
+            LineWidthUnit::Pixels => self.style.stroke_width as f64 * degrees_per_pixel,
+            LineWidthUnit::Metres => 0.0,
+        };
 
-        if dd_width || dd_fill || dd_color || dd_radius {
+        if dd_width || dd_fill || dd_color || dd_radius || dd_opacity {
             // Data/state-driven path: evaluate style per feature.
             let feature_state_source_id = self.query_source_id.as_deref().unwrap_or(&self.name);
             for (feature_index, feature) in self.features.features.iter().enumerate() {
@@ -2143,12 +2322,13 @@ impl VectorLayer {
                     feature,
                     feature_index,
                 );
-                let half_width = if dd_width {
+                let half_width = if dd_width && self.style.line_width_unit == LineWidthUnit::Pixels
+                {
                     self.style.evaluate_width(feature, state) as f64 * degrees_per_pixel
                 } else {
                     default_half_width
                 };
-                if dd_fill || dd_color || dd_radius || dd_width {
+                if dd_fill || dd_color || dd_radius || dd_width || dd_opacity {
                     let mut feature_style = self.style.clone();
                     if dd_width {
                         feature_style.stroke_width = self.style.evaluate_width(feature, state);
@@ -2163,6 +2343,18 @@ impl VectorLayer {
                     if dd_radius {
                         feature_style.point_radius =
                             self.style.evaluate_point_radius(feature, state);
+                    }
+                    if dd_opacity {
+                        let opacity = self.style.evaluate_opacity(feature, state);
+                        feature_style.fill_color[3] *= opacity;
+                        feature_style.stroke_color[3] *= opacity;
+                        feature_style.symbol_halo_color[3] *= opacity;
+                        if let Some(color) = feature_style.line_casing_color.as_mut() {
+                            color[3] *= opacity;
+                        }
+                        if let Some(color) = feature_style.fill_outline_color.as_mut() {
+                            color[3] *= opacity;
+                        }
                     }
                     tessellate_geometry(
                         &feature.geometry,
@@ -2203,15 +2395,47 @@ impl VectorLayer {
         // Propagate line-specific style parameters so the GPU line shader
         // can evaluate dash patterns and cap styles without the full style.
         if self.style.render_mode == VectorRenderMode::Line {
-            let (dash_len, gap_len) = match &self.style.dash_array {
-                Some(arr) if arr.len() >= 2 => (arr[0], arr[1]),
-                _ => (0.0, 0.0),
-            };
+            mesh.line_arrow_size = self.style.line_arrow_size;
+            mesh.line_arrow_billboard = self.style.line_arrow_billboard
+                && self.style.line_arrow_spacing > 0.0
+                && self.style.line_arrow_size > 0.0;
+            let valid_pattern = self
+                .style
+                .dash_array
+                .as_ref()
+                .filter(|pattern| validate_line_dash(pattern).is_ok());
+            if self.style.dash_array.is_some() && valid_pattern.is_none() {
+                log::warn!(
+                    "vector layer `{}` has an invalid dash pattern; rendering it solid",
+                    self.name
+                );
+            }
+            if let Some(pattern) = valid_pattern {
+                let scale = meters_per_pixel as f32;
+                for (destination, source) in mesh.line_dash_pattern.iter_mut().zip(pattern) {
+                    *destination = *source * scale;
+                }
+                let lengths = &mesh.line_dash_pattern[..pattern.len()];
+                if lengths.iter().all(|length| *length > 0.0)
+                    && lengths.iter().sum::<f32>().is_finite()
+                {
+                    mesh.line_dash_count = pattern.len() as u32;
+                } else {
+                    log::warn!("vector layer `{}` dash lengths are not representable at this view scale; rendering it solid", self.name);
+                    mesh.line_dash_pattern.fill(0.0);
+                }
+            }
             let cap_round = match self.style.line_cap {
                 LineCap::Round => 1.0,
                 _ => 0.0,
             };
-            mesh.line_params = [dash_len, gap_len, cap_round, 0.0];
+            mesh.line_params = [
+                mesh.line_dash_pattern[0],
+                mesh.line_dash_pattern[1],
+                cap_round,
+                0.0,
+            ];
+            mesh.line_flow_speed_mps = self.style.line_flow_speed_mps;
         }
 
         // Compute once at build time so renderers can reuse this compact key.
@@ -2618,6 +2842,7 @@ fn make_symbol_candidate(
     let has_icon = icon_image.is_some();
 
     SymbolCandidate {
+        ui_bounds_px: None,
         id: id.to_owned(),
         layer_id: query_layer_id.map(ToOwned::to_owned),
         source_id: query_source_id.map(ToOwned::to_owned),
@@ -3346,25 +3571,23 @@ fn tessellate_line_geometry(
     }
 
     match geometry {
-        Geometry::LineString(ls) => append_styled_line(
-            mesh,
-            &ls.coords,
-            projection,
-            half_width,
-            meters_per_pixel,
-            style,
-        ),
+        Geometry::LineString(ls) => {
+            let width = resolve_line_half_width(style, half_width);
+            append_styled_line(mesh, &ls.coords, projection, width, meters_per_pixel, style);
+        }
         Geometry::Polygon(poly) => {
+            let exterior_width = resolve_line_half_width(style, half_width);
             append_styled_line(
                 mesh,
                 &poly.exterior,
                 projection,
-                half_width,
+                exterior_width,
                 meters_per_pixel,
                 style,
             );
             for hole in &poly.interiors {
-                append_styled_line(mesh, hole, projection, half_width, meters_per_pixel, style);
+                let hole_width = resolve_line_half_width(style, half_width);
+                append_styled_line(mesh, hole, projection, hole_width, meters_per_pixel, style);
             }
         }
         Geometry::MultiLineString(mls) => {
@@ -3398,6 +3621,13 @@ fn tessellate_line_geometry(
         }
         _ => {}
     }
+}
+
+fn resolve_line_half_width(style: &VectorStyle, pixel_half_width: f64) -> f64 {
+    if style.line_width_unit == LineWidthUnit::Pixels {
+        return pixel_half_width * METERS_PER_DEGREE;
+    }
+    style.stroke_width as f64 * 0.5
 }
 
 fn tessellate_circle_geometry(
@@ -3601,13 +3831,37 @@ fn append_stroked_line(
     color: [f32; 4],
     style: &VectorStyle,
 ) {
-    let result = tessellator::stroke_line_styled(
-        coords,
-        half_width,
-        style.line_cap,
-        style.line_join,
-        style.miter_limit,
-    );
+    let metric_origin = if style.render_mode == VectorRenderMode::Line {
+        coords.first().copied()
+    } else {
+        None
+    };
+    let metric_cos_lat =
+        metric_origin.map_or(1.0, |origin| origin.lat.to_radians().cos().abs().max(1e-6));
+    let result = if let Some(origin) = metric_origin {
+        tessellator::stroke_line_in_plane(
+            coords.len(),
+            |i| {
+                let coord = coords[i];
+                [
+                    (coord.lon - origin.lon) * METERS_PER_DEGREE * metric_cos_lat,
+                    (coord.lat - origin.lat) * METERS_PER_DEGREE,
+                ]
+            },
+            half_width,
+            style.line_cap,
+            style.line_join,
+            style.miter_limit,
+        )
+    } else {
+        tessellator::stroke_line_styled(
+            coords,
+            half_width,
+            style.line_cap,
+            style.line_join,
+            style.miter_limit,
+        )
+    };
     if result.positions.is_empty() {
         return;
     }
@@ -3634,11 +3888,47 @@ fn append_stroked_line(
         .as_ref()
         .map_or(1.0_f32, |p| p.width.max(1) as f32);
     let mut body_side = false; // false = left (V=0), true = right (V=1)
+    let mut projected_distances = Vec::new();
+    if metric_origin.is_some() {
+        projected_distances.reserve(coords.len());
+        let mut previous: Option<glam::DVec3> = None;
+        let mut length = 0.0;
+        for coord in coords {
+            let p = projection
+                .project(&GeoCoord::from_lat_lon(coord.lat, coord.lon))
+                .position;
+            if let Some(previous) = previous {
+                length += p.distance(previous);
+            }
+            projected_distances.push(length);
+            previous = Some(p);
+        }
+    }
 
     let base = mesh.positions.len() as u32;
     for (i, pos) in result.positions.iter().enumerate() {
-        let altitude = line_altitude_at_distance(coords, result.distances[i]);
-        let coord = GeoCoord::new(pos[1], pos[0], altitude);
+        let distance = result.distances[i];
+        let centerline = &result.centerline_distances;
+        let end = centerline
+            .partition_point(|&d| d < distance)
+            .min(coords.len() - 1);
+        let start = end.saturating_sub(1);
+        let span = centerline[end] - centerline[start];
+        let fraction = if span > 0.0 {
+            ((distance - centerline[start]) / span).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let altitude = coords[start].alt + (coords[end].alt - coords[start].alt) * fraction;
+        let coord = if let Some(origin) = metric_origin {
+            GeoCoord::new(
+                origin.lat + pos[1] / METERS_PER_DEGREE,
+                origin.lon + pos[0] / (METERS_PER_DEGREE * metric_cos_lat),
+                altitude,
+            )
+        } else {
+            GeoCoord::new(pos[1], pos[0], altitude)
+        };
         let w = projection.project(&coord);
         mesh.positions
             .push([w.position.x, w.position.y, w.position.z]);
@@ -3647,7 +3937,9 @@ fn append_stroked_line(
         // the ramp evaluated at the normalised distance along the line.
         let vertex_color = if let Some(ref ramp) = style.line_gradient {
             let t = (result.distances[i] / gradient_max_dist) as f32;
-            ramp.evaluate(t)
+            let mut gradient = ramp.evaluate(t);
+            gradient[3] *= color[3];
+            gradient
         } else {
             color
         };
@@ -3655,8 +3947,13 @@ fn append_stroked_line(
 
         mesh.line_normals
             .push([result.normals[i][0] as f32, result.normals[i][1] as f32]);
-        // Convert distance from degrees to approximate meters for the shader.
-        let dist_meters = (result.distances[i] * METERS_PER_DEGREE) as f32;
+        mesh.line_arrow_direction_z.push(0.0);
+        let dist_meters = if metric_origin.is_some() {
+            let a = projected_distances[start];
+            (a + (projected_distances[end] - a) * fraction) as f32
+        } else {
+            (result.distances[i] * METERS_PER_DEGREE) as f32
+        };
         mesh.line_distances.push(dist_meters);
         mesh.line_cap_joins.push(result.cap_join[i]);
 
@@ -3690,16 +3987,35 @@ fn append_styled_line(
     meters_per_pixel: f64,
     style: &VectorStyle,
 ) {
+    let pixel_to_local = if style.render_mode == VectorRenderMode::Line
+        && projection == CameraProjection::WebMercator
+    {
+        coords
+            .first()
+            .map_or(1.0, |coord| coord.lat.to_radians().cos().abs().max(1e-6))
+    } else {
+        1.0
+    };
+    let stroke_width = if style.line_width_unit == LineWidthUnit::Pixels {
+        stroke_width * pixel_to_local
+    } else {
+        stroke_width
+    };
     if let Some(casing_color) = style.line_casing_color {
         let casing_width = style.line_casing_width;
         if casing_width.is_finite() && casing_width > 0.0 {
             let mut casing_style = style.clone();
             casing_style.line_gradient = None;
+            let casing_half_width = if style.render_mode == VectorRenderMode::Line {
+                casing_width as f64 * meters_per_pixel * pixel_to_local
+            } else {
+                casing_width as f64 * meters_per_pixel / METERS_PER_DEGREE
+            };
             append_stroked_line(
                 mesh,
                 coords,
                 projection,
-                stroke_width + casing_width as f64 * meters_per_pixel / METERS_PER_DEGREE,
+                stroke_width + casing_half_width,
                 casing_color,
                 &casing_style,
             );
@@ -3776,6 +4092,7 @@ fn append_direction_arrowheads(
                 let tangent = [
                     (end[0] - start[0]) / segment_length,
                     (end[1] - start[1]) / segment_length,
+                    (end[2] - start[2]) / segment_length,
                 ];
                 located = Some((
                     [
@@ -3795,32 +4112,48 @@ fn append_direction_arrowheads(
             let half_width = size * 0.55;
             let normal = [-tangent[1], tangent[0]];
             let base = mesh.positions.len() as u32;
-            let vertices = [
-                tip,
+            let vertices = if style.line_arrow_billboard {
+                [tip, tip, tip]
+            } else {
                 [
-                    base_center[0] + normal[0] * half_width,
-                    base_center[1] + normal[1] * half_width,
-                    tip[2],
-                ],
-                [
-                    base_center[0] - normal[0] * half_width,
-                    base_center[1] - normal[1] * half_width,
-                    tip[2],
-                ],
-            ];
+                    tip,
+                    [
+                        base_center[0] + normal[0] * half_width,
+                        base_center[1] + normal[1] * half_width,
+                        tip[2],
+                    ],
+                    [
+                        base_center[0] - normal[0] * half_width,
+                        base_center[1] - normal[1] * half_width,
+                        tip[2],
+                    ],
+                ]
+            };
             let gradient_color = style
                 .line_gradient
                 .as_ref()
                 .map_or(style.stroke_color, |ramp| {
-                    ramp.evaluate((distance / total_length) as f32)
+                    let mut gradient = ramp.evaluate((distance / total_length) as f32);
+                    gradient[3] *= style.stroke_color[3];
+                    gradient
                 });
-            for position in vertices {
+            for (vertex_index, position) in vertices.into_iter().enumerate() {
                 mesh.positions.push(position);
                 mesh.colors.push(gradient_color);
-                mesh.line_normals.push([0.0, 0.0]);
+                mesh.line_normals.push(if style.line_arrow_billboard {
+                    [tangent[0] as f32, tangent[1] as f32]
+                } else {
+                    [0.0, 0.0]
+                });
+                mesh.line_arrow_direction_z
+                    .push(if style.line_arrow_billboard {
+                        tangent[2] as f32
+                    } else {
+                        0.0
+                    });
                 // 2.0 marks arrow triangles so line shaders can keep them
                 // solid even when the route stroke uses a dash pattern.
-                mesh.line_distances.push(0.0);
+                mesh.line_distances.push(vertex_index as f32);
                 mesh.line_cap_joins.push(2.0);
                 if style.line_pattern.is_some() {
                     mesh.line_pattern_uvs
@@ -3832,36 +4165,6 @@ fn append_direction_arrowheads(
 
         distance += spacing;
     }
-}
-
-fn line_altitude_at_distance(coords: &[GeoCoord], distance: f64) -> f64 {
-    let Some(first) = coords.first() else {
-        return 0.0;
-    };
-    if coords.len() == 1 {
-        return first.alt;
-    }
-
-    let mut accumulated = 0.0;
-    for segment in coords.windows(2) {
-        let start = segment[0];
-        let end = segment[1];
-        let delta_lon = end.lon - start.lon;
-        let delta_lat = end.lat - start.lat;
-        let segment_len = (delta_lon * delta_lon + delta_lat * delta_lat).sqrt();
-        if segment_len < 1e-15 {
-            continue;
-        }
-
-        let next_accumulated = accumulated + segment_len;
-        if distance <= next_accumulated {
-            let t = ((distance - accumulated) / segment_len).clamp(0.0, 1.0);
-            return start.alt + (end.alt - start.alt) * t;
-        }
-        accumulated = next_accumulated;
-    }
-
-    coords.last().map(|coord| coord.alt).unwrap_or(first.alt)
 }
 
 fn append_square_marker(
@@ -4497,7 +4800,7 @@ mod tests {
         assert_eq!(summary.updated, 1);
         assert_eq!(summary.inserted, 1);
         assert_eq!(summary.removed, 0);
-        assert_eq!(layer.data_generation(), generation + 1);
+        assert_ne!(layer.data_generation(), generation);
         assert_eq!(layer.feature_count(), 2);
         assert_eq!(feature_id_for_feature(&layer.features.features[0], 0), "a");
         assert_eq!(feature_id_for_feature(&layer.features.features[1], 1), "b");
@@ -6458,6 +6761,79 @@ mod tests {
     }
 
     #[test]
+    fn line_paint_expressions_resolve_colour_width_and_opacity_per_feature() {
+        let feature = |latitude: f64, colour: &str, width: f64, opacity: f64| {
+            let mut properties = HashMap::new();
+            properties.insert(
+                "colour".to_owned(),
+                PropertyValue::String(colour.to_owned()),
+            );
+            properties.insert("width".to_owned(), PropertyValue::Number(width));
+            properties.insert("opacity".to_owned(), PropertyValue::Number(opacity));
+            Feature {
+                geometry: Geometry::LineString(LineString {
+                    coords: vec![
+                        GeoCoord::from_lat_lon(latitude, 0.0),
+                        GeoCoord::from_lat_lon(latitude, 0.01),
+                    ],
+                }),
+                properties,
+            }
+        };
+        let style = VectorStyle::line([1.0; 4], 1.0)
+            .with_stroke_paint(Paint::property("colour", [1.0; 4]))
+            .with_width(Width::property("width", 1.0))
+            .with_opacity(Opacity::property("opacity", 1.0));
+        let layer = VectorLayer::new(
+            "painted",
+            FeatureCollection {
+                features: vec![
+                    feature(0.0, "#ff0000", 2.0, 0.5),
+                    feature(0.1, "#0080ff", 6.0, 0.25),
+                ],
+            },
+            style,
+        );
+        let mesh = layer.tessellate(CameraProjection::WebMercator, 1.0);
+        let red = [1.0, 0.0, 0.0, 0.5];
+        let blue = [
+            0.0,
+            ((128.0_f32 / 255.0 + 0.055) / 1.055).powf(2.4),
+            1.0,
+            0.25,
+        ];
+        let positions_for = |colour: [f32; 4]| {
+            mesh.colors
+                .iter()
+                .zip(&mesh.positions)
+                .filter_map(|(vertex_colour, position)| {
+                    (*vertex_colour == colour).then_some(*position)
+                })
+                .collect::<Vec<_>>()
+        };
+        let red_positions = positions_for(red);
+        let blue_positions = positions_for(blue);
+        assert_eq!(red_positions.len(), 4);
+        assert_eq!(blue_positions.len(), 4);
+
+        let y_span = |positions: &[[f64; 3]]| {
+            let min = positions
+                .iter()
+                .map(|position| position[1])
+                .fold(f64::INFINITY, f64::min);
+            let max = positions
+                .iter()
+                .map(|position| position[1])
+                .fold(f64::NEG_INFINITY, f64::max);
+            max - min
+        };
+        assert!(
+            y_span(&blue_positions) > y_span(&red_positions) * 2.9,
+            "feature width should control its own stroke geometry"
+        );
+    }
+
+    #[test]
     fn tessellate_line_mode_propagates_dash_params() {
         let style = VectorStyle::line_styled(
             [1.0, 0.0, 0.0, 1.0],
@@ -6518,6 +6894,47 @@ mod tests {
             .indices
             .iter()
             .all(|index| *index < arrows.positions.len() as u32));
+    }
+
+    #[test]
+    fn screen_facing_arrows_keep_anchor_and_route_tangent_metadata() {
+        let features = make_layer(Geometry::LineString(two_point_line())).features;
+        let default_mesh = VectorLayer::new(
+            "ground_arrows",
+            features.clone(),
+            VectorStyle::line([1.0, 0.4, 0.0, 1.0], 4.0).with_direction_arrows(40.0, 8.0),
+        )
+        .tessellate(CameraProjection::WebMercator, 1.0);
+        assert!(!default_mesh.line_arrow_billboard);
+
+        let billboard_mesh = VectorLayer::new(
+            "billboard_arrows",
+            features,
+            VectorStyle::line([1.0, 0.4, 0.0, 1.0], 4.0)
+                .with_direction_arrows(40.0, 8.0)
+                .with_screen_facing_direction_arrows(),
+        )
+        .tessellate(CameraProjection::WebMercator, 1.0);
+        assert!(billboard_mesh.line_arrow_billboard);
+        assert_eq!(billboard_mesh.line_arrow_size, 8.0);
+
+        let first_arrow = billboard_mesh
+            .line_cap_joins
+            .iter()
+            .position(|flag| *flag == 2.0)
+            .expect("arrowhead vertices");
+        let anchors = &billboard_mesh.positions[first_arrow..first_arrow + 3];
+        assert!(anchors.iter().all(|position| *position == anchors[0]));
+        assert!(billboard_mesh.line_normals[first_arrow][0].abs() > 0.5);
+        assert_eq!(
+            &billboard_mesh.line_distances[first_arrow..first_arrow + 3],
+            &[0.0, 1.0, 2.0]
+        );
+        let built = crate::gpu_vertex::build_line_vertices(&billboard_mesh, glam::DVec3::ZERO)
+            .expect("shared line vertex build");
+        assert_eq!(built.vertices[first_arrow].line_distance, 0.0);
+        assert_eq!(built.vertices[first_arrow + 1].line_distance, 1.0);
+        assert!(built.vertices[first_arrow].line_normal[0].abs() > 0.5);
     }
 
     #[test]
@@ -6656,6 +7073,55 @@ mod tests {
     }
 
     #[test]
+    fn metre_line_width_has_ground_scale_at_high_latitudes() {
+        let line = |coords| {
+            let features = FeatureCollection {
+                features: vec![Feature {
+                    geometry: Geometry::LineString(LineString { coords }),
+                    properties: HashMap::new(),
+                }],
+            };
+            VectorLayer::new(
+                "metre-width",
+                features,
+                VectorStyle::line([1.0, 0.0, 0.0, 1.0], 4.0).with_line_width_metres(4.0),
+            )
+            .tessellate(CameraProjection::WebMercator, 1.0)
+        };
+
+        let north_south = line(vec![
+            GeoCoord::from_lat_lon(60.0, 0.0),
+            GeoCoord::from_lat_lon(60.01, 0.0),
+        ]);
+        let east_west = line(vec![
+            GeoCoord::from_lat_lon(60.0, 0.0),
+            GeoCoord::from_lat_lon(60.0, 0.01),
+        ]);
+        let ground_width = |mesh: &VectorMeshData, axis: usize| {
+            let min = mesh
+                .positions
+                .iter()
+                .map(|position| position[axis])
+                .fold(f64::INFINITY, f64::min);
+            let max = mesh
+                .positions
+                .iter()
+                .map(|position| position[axis])
+                .fold(f64::NEG_INFINITY, f64::max);
+            (max - min) * 60.0_f64.to_radians().cos()
+        };
+
+        assert!((ground_width(&north_south, 0) - 4.0).abs() < 0.05);
+        assert!((ground_width(&east_west, 1) - 4.0).abs() < 0.05);
+        let east_west_length = east_west
+            .line_distances
+            .iter()
+            .copied()
+            .fold(0.0_f32, f32::max);
+        assert!((east_west_length - 1_113.2).abs() < 0.1);
+    }
+
+    #[test]
     fn data_driven_width_produces_different_ribbon_widths() {
         let layer = two_feature_dd_width_layer();
         let mesh = layer.tessellate(CameraProjection::WebMercator, 1.0);
@@ -6791,23 +7257,6 @@ mod tests {
         // All vertices should have the same color (uniform path).
         let first_color = mesh.colors[0];
         assert!(mesh.colors.iter().all(|c| *c == first_color));
-    }
-
-    #[test]
-    fn data_driven_width_fingerprint_changes_with_zoom() {
-        let mut style = VectorStyle::line([1.0, 0.0, 0.0, 1.0], 4.0);
-        style.width_expr = Some(Expression::GetProperty {
-            key: "width".into(),
-            fallback: 4.0,
-        });
-
-        style.eval_zoom = 5.0;
-        let fp1 = style.tessellation_fingerprint();
-
-        style.eval_zoom = 10.0;
-        let fp2 = style.tessellation_fingerprint();
-
-        assert_ne!(fp1, fp2, "data-driven fingerprint should differ by zoom");
     }
 
     /// Compute the Y-axis extent of all positions in a mesh.

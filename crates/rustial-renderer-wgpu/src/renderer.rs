@@ -3912,6 +3912,66 @@ impl WgpuMapRenderer {
             self.vector_batch_cache_key = Some(vector_batch_key);
         }
 
+        let line_animation_time = frame.line_animation_time as f32;
+        let line_pixel_ratio =
+            self.height as f32 / params.state.camera().viewport_height().max(1) as f32;
+        for batch in self.cached_line_batches.iter_mut().flatten() {
+            let mut style_changed = false;
+            if batch.style_uniform.animation[1] != 0.0
+                && batch.style_uniform.animation[2] != line_animation_time
+            {
+                batch.style_uniform.animation[2] = line_animation_time;
+                style_changed = true;
+            }
+            if batch.style_uniform.arrow[0] > 0.5 {
+                let viewport = [self.width as f32, self.height as f32, line_pixel_ratio];
+                if batch.style_uniform.arrow[2] != viewport[0]
+                    || batch.style_uniform.arrow[3] != viewport[1]
+                    || batch.style_uniform.arrow_viewport[0] != viewport[2]
+                {
+                    batch.style_uniform.arrow[2] = viewport[0];
+                    batch.style_uniform.arrow[3] = viewport[1];
+                    batch.style_uniform.arrow_viewport[0] = viewport[2];
+                    style_changed = true;
+                }
+            }
+            if style_changed {
+                params.queue.write_buffer(
+                    &batch.style_buffer,
+                    0,
+                    bytemuck::bytes_of(&batch.style_uniform),
+                );
+            }
+        }
+        for batch in self.cached_line_pattern_batches.iter_mut().flatten() {
+            let mut style_changed = false;
+            if batch.style_uniform.animation[1] != 0.0
+                && batch.style_uniform.animation[2] != line_animation_time
+            {
+                batch.style_uniform.animation[2] = line_animation_time;
+                style_changed = true;
+            }
+            if batch.style_uniform.arrow[0] > 0.5 {
+                let viewport = [self.width as f32, self.height as f32, line_pixel_ratio];
+                if batch.style_uniform.arrow[2] != viewport[0]
+                    || batch.style_uniform.arrow[3] != viewport[1]
+                    || batch.style_uniform.arrow_viewport[0] != viewport[2]
+                {
+                    batch.style_uniform.arrow[2] = viewport[0];
+                    batch.style_uniform.arrow[3] = viewport[1];
+                    batch.style_uniform.arrow_viewport[0] = viewport[2];
+                    style_changed = true;
+                }
+            }
+            if style_changed {
+                params.queue.write_buffer(
+                    &batch.style_buffer,
+                    0,
+                    bytemuck::bytes_of(&batch.style_uniform),
+                );
+            }
+        }
+
         // Build symbol batch from placed symbols.
         {
             let symbols = &frame.symbols;

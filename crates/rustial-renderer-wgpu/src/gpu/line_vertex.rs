@@ -44,6 +44,11 @@ impl VertexLayout for LineVertex {
                     shader_location: 4,
                     format: wgpu::VertexFormat::Float32,
                 },
+                wgpu::VertexAttribute {
+                    offset: 44,
+                    shader_location: 5,
+                    format: wgpu::VertexFormat::Float32,
+                },
             ],
         }
     }

@@ -328,6 +328,7 @@ fn symbol_candidates(count: usize) -> Vec<SymbolCandidate> {
             let row = i / 100;
             let col = i % 100;
             SymbolCandidate {
+                ui_bounds_px: None,
                 id: format!("symbol-{i}"),
                 layer_id: Some("labels".into()),
                 source_id: Some("pois".into()),

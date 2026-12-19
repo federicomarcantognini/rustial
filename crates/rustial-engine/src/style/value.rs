@@ -3,6 +3,73 @@
 use crate::geometry::PropertyValue;
 use crate::symbols::{SymbolIconTextFit, SymbolTextJustify, SymbolTextTransform};
 
+/// Linear-light RGBA colour used by Rustial vector paints.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LinearRgba([f32; 4]);
+
+impl LinearRgba {
+    /// Create a colour from linear-light RGBA components in `0..=1`.
+    pub const fn new(red: f32, green: f32, blue: f32, alpha: f32) -> Self {
+        Self([red, green, blue, alpha])
+    }
+
+    /// Construct from a linear-light RGBA array.
+    pub const fn from_array(rgba: [f32; 4]) -> Self {
+        Self(rgba)
+    }
+
+    /// Return the linear-light RGBA components.
+    pub const fn to_array(self) -> [f32; 4] {
+        self.0
+    }
+}
+
+impl From<[f32; 4]> for LinearRgba {
+    fn from(value: [f32; 4]) -> Self {
+        Self(value)
+    }
+}
+
+impl From<LinearRgba> for [f32; 4] {
+    fn from(value: LinearRgba) -> Self {
+        value.0
+    }
+}
+
+/// Standard sRGB colour, converted explicitly before use as Rustial paint.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Srgba([f32; 4]);
+
+impl Srgba {
+    /// Create a colour from sRGB RGBA components in `0..=1`.
+    pub const fn new(red: f32, green: f32, blue: f32, alpha: f32) -> Self {
+        Self([red, green, blue, alpha])
+    }
+
+    /// Convert sRGB channels to linear light while preserving alpha.
+    pub fn to_linear(self) -> LinearRgba {
+        let convert = |channel: f32| {
+            if channel <= 0.04045 {
+                channel / 12.92
+            } else {
+                ((channel + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        LinearRgba([
+            convert(self.0[0]),
+            convert(self.0[1]),
+            convert(self.0[2]),
+            self.0[3],
+        ])
+    }
+}
+
+impl From<Srgba> for LinearRgba {
+    fn from(value: Srgba) -> Self {
+        value.to_linear()
+    }
+}
+
 /// Public style-property value alias.
 ///
 /// [`StyleValue<T>`] is the renderer-facing name for [`Expression<T>`](crate::Expression),
@@ -36,9 +103,47 @@ impl FromFeatureStateProperty for f32 {
 }
 
 impl FromFeatureStateProperty for [f32; 4] {
-    /// Colour tuples cannot be expressed in a single `PropertyValue` today.
-    fn from_feature_state_property(_prop: &PropertyValue) -> Option<Self> {
-        None
+    /// String properties accept CSS hex colours and are converted from sRGB
+    /// into Rustial's linear-RGBA paint representation.
+    fn from_feature_state_property(prop: &PropertyValue) -> Option<Self> {
+        let PropertyValue::String(value) = prop else {
+            return None;
+        };
+        let value = value.strip_prefix('#')?;
+        let channels = match value.len() {
+            3 | 4 => {
+                let mut channels = Vec::with_capacity(value.len());
+                for byte in value.bytes() {
+                    let nibble = (byte as char).to_digit(16)? as u8;
+                    channels.push(nibble * 17);
+                }
+                channels
+            }
+            6 | 8 => {
+                let mut channels = Vec::with_capacity(value.len() / 2);
+                for pair in value.as_bytes().chunks_exact(2) {
+                    let pair = std::str::from_utf8(pair).ok()?;
+                    channels.push(u8::from_str_radix(pair, 16).ok()?);
+                }
+                channels
+            }
+            _ => return None,
+        };
+        let alpha = if channels.len() == 4 {
+            f32::from(channels[3]) / 255.0
+        } else {
+            1.0
+        };
+        Some(
+            Srgba::new(
+                f32::from(channels[0]) / 255.0,
+                f32::from(channels[1]) / 255.0,
+                f32::from(channels[2]) / 255.0,
+                alpha,
+            )
+            .to_linear()
+            .to_array(),
+        )
     }
 }
 

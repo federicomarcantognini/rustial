@@ -1079,6 +1079,18 @@ impl Expression<f32> {
 }
 
 impl Expression<[f32; 4]> {
+    /// Read a CSS hexadecimal colour property with a linear-RGBA fallback.
+    ///
+    /// Supported property values are `#RGB`, `#RGBA`, `#RRGGBB`, and
+    /// `#RRGGBBAA`. RGB channels are converted from sRGB to linear; alpha is
+    /// left unchanged.
+    pub fn property(key: impl Into<String>, fallback: [f32; 4]) -> Self {
+        Expression::GetProperty {
+            key: key.into(),
+            fallback,
+        }
+    }
+
     /// Interpolate colors linearly on zoom.
     pub fn zoom_interpolate(stops: Vec<(f32, [f32; 4])>) -> Self {
         Expression::Interpolate {
@@ -1572,6 +1584,34 @@ mod tests {
 
         let interp = Expression::<f32>::zoom_interpolate(vec![(0.0, 1.0), (10.0, 5.0)]);
         assert!(interp.is_data_driven()); // has Interpolate variant
+    }
+
+    #[test]
+    fn color_property_parses_srgb_hex_into_linear_rgba() {
+        let mut properties = HashMap::new();
+        properties.insert(
+            "colour".to_owned(),
+            PropertyValue::String("#8080ff80".to_owned()),
+        );
+        let expression = Expression::<[f32; 4]>::property("colour", [0.0; 4]);
+        let colour =
+            expression.evaluate_with_properties(&ExprEvalContext::with_feature(0.0, &properties));
+        let midpoint_srgb_linear = ((128.0 / 255.0 + 0.055) / 1.055_f32).powf(2.4);
+        assert!((colour[0] - midpoint_srgb_linear).abs() < 1e-6);
+        assert!((colour[1] - midpoint_srgb_linear).abs() < 1e-6);
+        assert_eq!(colour[2], 1.0);
+        assert!((colour[3] - 128.0 / 255.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn explicit_srgba_constructor_converts_to_linear_light() {
+        let linear = crate::style::Srgba::new(0.5, 0.25, 1.0, 0.4)
+            .to_linear()
+            .to_array();
+        assert!((linear[0] - 0.21404114).abs() < 1e-6);
+        assert!((linear[1] - 0.05087609).abs() < 1e-6);
+        assert_eq!(linear[2], 1.0);
+        assert_eq!(linear[3], 0.4);
     }
 
     #[test]

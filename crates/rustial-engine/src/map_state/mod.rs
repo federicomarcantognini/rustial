@@ -358,9 +358,9 @@ impl Default for FitBoundsOptions {
 struct SyncVectorCacheKey {
     /// Stable layer identity.
     layer_id: LayerId,
-    /// Style fingerprint from [`VectorStyle::tessellation_fingerprint`].
-    style_fingerprint: u64,
-    /// Feature data generation counter.
+    /// Process-unique style revision.
+    style_revision: u64,
+    /// Process-unique feature data revision.
     data_generation: u64,
     /// Feature-state generation when the layer style reads mutable feature state.
     feature_state_generation: u64,
@@ -461,6 +461,10 @@ pub struct FrameOutput {
     /// Engine-side frame-budget diagnostics captured during the update that
     /// produced this frame.
     pub frame_budget: FrameBudgetDiagnostics,
+
+    /// Host-controlled animation time in seconds, used by animated line
+    /// patterns. This value is not advanced by the engine.
+    pub line_animation_time: f64,
 }
 
 /// Production frame-budget policy for core-engine update work.
@@ -873,6 +877,8 @@ pub struct MapState {
 
     /// Camera animator for smooth zoom, rotation, and pan momentum.
     animator: CameraAnimator,
+    /// Host-controlled time source for animated vector line flow.
+    line_animation_time: f64,
 
     // -- Animation-aware data update throttle ------------------------------
     /// Minimum interval (seconds) between heavy layer updates (terrain
@@ -1089,10 +1095,6 @@ pub struct MapState {
     /// Last per-style-layer streamed vector fingerprint used to detect data changes.
     streamed_vector_layer_fingerprints: HashMap<String, u64>,
 
-    /// Tracks the last-dispatched `data_generation` for each local (non-streamed)
-    /// VectorLayer so the async pipeline can detect feature changes and re-tessellate.
-    local_vector_dispatch_generations: HashMap<String, u64>,
-
     /// Per-layer cache of the most recently computed elevation-context result
     /// from `vector_elevation_context_for_features`.  Skips the
     /// O(n_features × n_coords) `elevation_at` scan when neither feature data
@@ -1276,6 +1278,7 @@ impl Default for MapState {
             style: None,
             terrain: TerrainManager::new(TerrainConfig::default(), 256),
             animator: CameraAnimator::new(),
+            line_animation_time: 0.0,
             data_update_interval: 0.15,
             data_update_elapsed: 0.0,
             selection_update_interval: 0.0,
@@ -1327,7 +1330,6 @@ impl Default for MapState {
             feature_state_source_generations: HashMap::new(),
             streamed_vector_sources: HashMap::new(),
             streamed_vector_layer_fingerprints: HashMap::new(),
-            local_vector_dispatch_generations: HashMap::new(),
             vector_elevation_context_cache: HashMap::new(),
             streamed_vector_query_payloads: HashMap::new(),
             streamed_vector_tile_input_fingerprints: HashMap::new(),
@@ -1988,6 +1990,7 @@ impl MapState {
             zoom_level: self.zoom_level,
             drape_enabled: terrain_active,
             frame_budget: self.frame_budget_diagnostics,
+            line_animation_time: self.line_animation_time,
         }
     }
 

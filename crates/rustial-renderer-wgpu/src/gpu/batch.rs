@@ -907,18 +907,49 @@ pub struct LineBatchEntry {
     /// Bind group 1: this layer's [`LineStyleUniform`].
     pub style_bind_group: wgpu::BindGroup,
     /// Retained style buffer (must outlive the bind group).
-    pub _style_buffer: wgpu::Buffer,
+    pub style_buffer: wgpu::Buffer,
+    /// CPU copy used to update only the host-controlled animation time.
+    pub style_uniform: LineStyleUniform,
 }
 
-/// Upload a layer's `[dash_length, gap_length, cap_round, 0]` line style
-/// into its own uniform buffer.
-fn create_line_style_buffer(device: &wgpu::Device, line_params: [f32; 4]) -> wgpu::Buffer {
+fn line_style_uniform(
+    line_params: [f32; 4],
+    dash_pattern: [f32; 8],
+    dash_count: u32,
+    flow_speed_mps: f32,
+    animation_time_seconds: f32,
+    billboard_arrows: bool,
+    arrow_size_pixels: f32,
+) -> LineStyleUniform {
+    let mut dash_pattern_0 = [0.0; 4];
+    let mut dash_pattern_1 = [0.0; 4];
+    dash_pattern_0.copy_from_slice(&dash_pattern[..4]);
+    dash_pattern_1.copy_from_slice(&dash_pattern[4..]);
+    LineStyleUniform {
+        params: line_params,
+        dash_pattern_0,
+        dash_pattern_1,
+        animation: [
+            dash_count as f32,
+            flow_speed_mps,
+            animation_time_seconds,
+            0.0,
+        ],
+        arrow: [
+            if billboard_arrows { 1.0 } else { 0.0 },
+            arrow_size_pixels,
+            0.0,
+            0.0,
+        ],
+        arrow_viewport: [0.0; 4],
+    }
+}
+
+fn create_line_style_buffer(device: &wgpu::Device, style: &LineStyleUniform) -> wgpu::Buffer {
     device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
         label: Some("line_style_ub"),
-        contents: bytemuck::bytes_of(&LineStyleUniform {
-            params: line_params,
-        }),
-        usage: wgpu::BufferUsages::UNIFORM,
+        contents: bytemuck::bytes_of(style),
+        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
     })
 }
 
@@ -944,7 +975,16 @@ pub fn build_line_batch(
         usage: wgpu::BufferUsages::INDEX,
     });
 
-    let style_buffer = create_line_style_buffer(device, build.line_params);
+    let style_uniform = line_style_uniform(
+        build.line_params,
+        build.line_dash_pattern,
+        build.line_dash_count,
+        build.line_flow_speed_mps,
+        0.0,
+        mesh.line_arrow_billboard,
+        mesh.line_arrow_size,
+    );
+    let style_buffer = create_line_style_buffer(device, &style_uniform);
     let style_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("line_style_bg"),
         layout: style_bgl,
@@ -960,7 +1000,8 @@ pub fn build_line_batch(
         index_count: build.indices.len() as u32,
         depth_policy: mesh.line_depth_policy,
         style_bind_group,
-        _style_buffer: style_buffer,
+        style_buffer,
+        style_uniform,
     })
 }
 
@@ -988,7 +1029,9 @@ pub struct LinePatternBatchEntry {
     /// Retained pattern texture view.
     pub _pattern_texture_view: wgpu::TextureView,
     /// Retained line-style buffer bound at group 1, binding 2.
-    pub _style_buffer: wgpu::Buffer,
+    pub style_buffer: wgpu::Buffer,
+    /// CPU copy used to update only the host-controlled animation time.
+    pub style_uniform: LineStyleUniform,
 }
 
 /// Build a line-pattern batch entry from engine mesh data.
@@ -1065,7 +1108,16 @@ pub fn build_line_pattern_batch(
     });
 
     // Bind group 1: texture + sampler + this layer's line style.
-    let style_buffer = create_line_style_buffer(device, build.line_params);
+    let style_uniform = line_style_uniform(
+        build.line_params,
+        build.line_dash_pattern,
+        build.line_dash_count,
+        build.line_flow_speed_mps,
+        0.0,
+        mesh.line_arrow_billboard,
+        mesh.line_arrow_size,
+    );
+    let style_buffer = create_line_style_buffer(device, &style_uniform);
     let texture_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("line_pattern_texture_bg"),
         layout: texture_bgl,
@@ -1094,7 +1146,8 @@ pub fn build_line_pattern_batch(
         texture_bind_group,
         _pattern_texture: pattern_texture,
         _pattern_texture_view: pattern_texture_view,
-        _style_buffer: style_buffer,
+        style_buffer,
+        style_uniform,
     })
 }
 

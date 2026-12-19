@@ -3,6 +3,8 @@ use std::hash::{Hash, Hasher};
 
 struct StreamedVectorBucketDispatchInput {
     layer_id: String,
+    data_generation: u64,
+    style_revision: u64,
     style: VectorStyle,
     query_source_id: Option<String>,
     query_source_layer: Option<String>,
@@ -16,9 +18,15 @@ struct StreamedVectorBucketDispatchInput {
     feature_state: Option<Arc<HashMap<FeatureStateId, FeatureState>>>,
 }
 
-/// Layer id, elevation fingerprint, feature-state generation, per-tile
-/// feature-state generations and visible tiles for one streamed bucket layer.
-type StreamedBucketCollectSpec = (String, u64, u64, HashMap<TileId, u64>, Vec<(TileId, u64)>);
+/// Inputs needed to collect the visible tessellated buckets of one streamed layer.
+struct StreamedBucketCollectSpec {
+    layer_id: String,
+    style_revision: u64,
+    elevation_fingerprint: u64,
+    feature_state_generation: u64,
+    tile_feature_state_generations: HashMap<TileId, u64>,
+    visible_tiles: Vec<(TileId, u64)>,
+}
 
 fn compute_vector_collect_signature(
     vector_cache_keys: &[VectorCacheKey],
@@ -29,15 +37,17 @@ fn compute_vector_collect_signature(
     camera_projection.hash(&mut hasher);
     vector_cache_keys.hash(&mut hasher);
     streamed_bucket_collect_specs.len().hash(&mut hasher);
-    for (
+    for StreamedBucketCollectSpec {
         layer_id,
+        style_revision,
         elevation_fingerprint,
         feature_state_generation,
         tile_feature_state_generations,
         visible_tiles,
-    ) in streamed_bucket_collect_specs
+    } in streamed_bucket_collect_specs
     {
         layer_id.hash(&mut hasher);
+        style_revision.hash(&mut hasher);
         elevation_fingerprint.hash(&mut hasher);
         feature_state_generation.hash(&mut hasher);
         visible_tiles.hash(&mut hasher);
@@ -302,10 +312,6 @@ impl MapState {
         self.pending_engine_update_breakdown_ms.vec_refresh +=
             vec_refresh_start.elapsed().as_secs_f32() * 1000.0;
         let vec_dispatch_start = web_time::Instant::now();
-        // Pending local-layer generation updates collected during the loop below
-        // and applied after (to avoid a simultaneous mut borrow of self while
-        // self.layers is borrowed immutably by the iterator).
-        let mut local_gen_updates: Vec<(String, u64)> = Vec::new();
         // tile_features and tile_provenance are NOT stored here — they are
         // built lazily in the dispatch loop only when features_changed or
         // dirty_tiles is non-empty.  Building them eagerly every frame was the
@@ -362,7 +368,7 @@ impl MapState {
                         .into_iter()
                         .flat_map(|tiles| tiles.iter().copied())
                         .collect();
-                    let feature_state_driven = vector_layer.style.is_feature_state_driven();
+                    let feature_state_driven = vector_layer.style().is_feature_state_driven();
                     let tile_feature_state_generations: HashMap<TileId, u64> = HashMap::new();
                     let feature_state_generation = if feature_state_driven {
                         feature_state_generation_for_source_cached(
@@ -395,6 +401,7 @@ impl MapState {
                                         layer_id: layer_id.clone(),
                                         tile: payload.tile,
                                         data_generation: payload.fingerprint,
+                                        style_revision: vector_layer.style_revision(),
                                         feature_state_generation: tile_feature_state_generations
                                             .get(&payload.tile)
                                             .copied()
@@ -436,7 +443,9 @@ impl MapState {
                     };
                     streamed_bucket_inputs.push(StreamedVectorBucketDispatchInput {
                         layer_id,
-                        style: vector_layer.style.clone(),
+                        data_generation: vector_layer.data_generation(),
+                        style_revision: vector_layer.style_revision(),
+                        style: vector_layer.style().clone(),
                         query_source_id: vector_layer.query_source_id.clone(),
                         query_source_layer: vector_layer.query_source_layer.clone(),
                         dirty_tiles,
@@ -452,19 +461,6 @@ impl MapState {
                 }
 
                 let vl_gen = vector_layer.data_generation();
-                let local_features_changed = {
-                    let last_gen = self
-                        .local_vector_dispatch_generations
-                        .get(vector_layer.name())
-                        .copied()
-                        .unwrap_or(u64::MAX);
-                    if vl_gen != last_gen {
-                        local_gen_updates.push((vector_layer.name().to_owned(), vl_gen));
-                        true
-                    } else {
-                        features_changed
-                    }
-                };
                 let elevation_fingerprint = super::vector_elevation_context_fingerprint(
                     &self.terrain,
                     &mut self.vector_elevation_context_cache,
@@ -472,19 +468,15 @@ impl MapState {
                     vl_gen,
                     &vector_layer.features,
                 );
-                let data_gen = self
-                    .async_pipeline
-                    .as_mut()
-                    .expect("checked above")
-                    .layer_generation(&layer_id, local_features_changed);
                 let feature_state_source_id = vector_layer
                     .query_source_id
                     .as_deref()
                     .unwrap_or(vector_layer.name());
                 let key = VectorCacheKey {
                     layer_id: layer_id.clone(),
-                    data_generation: data_gen,
-                    feature_state_generation: if vector_layer.style.is_feature_state_driven() {
+                    data_generation: vl_gen,
+                    style_revision: vector_layer.style_revision(),
+                    feature_state_generation: if vector_layer.style().is_feature_state_driven() {
                         feature_state_generation_for_source_cached(
                             self,
                             Some(feature_state_source_id),
@@ -522,8 +514,8 @@ impl MapState {
                         VectorTaskInput {
                             cache_key: key,
                             features: Arc::clone(&vector_layer.features),
-                            style: vector_layer.style.clone(),
-                            feature_state: if vector_layer.style.is_feature_state_driven() {
+                            style: vector_layer.style().clone(),
+                            feature_state: if vector_layer.style().is_feature_state_driven() {
                                 feature_state_snapshot_for_source_cached(
                                     &self.feature_state,
                                     Some(feature_state_source_id),
@@ -546,28 +538,6 @@ impl MapState {
             }
         }
 
-        // Commit local-layer generation tracking now that self.layers is no
-        // longer borrowed by the iterator above.
-        for (name, gen) in local_gen_updates {
-            self.local_vector_dispatch_generations.insert(name, gen);
-        }
-        // Prune entries for layers that no longer exist; without this the map
-        // grows unboundedly when layers are dynamically added and removed.
-        let active_local_names: std::collections::HashSet<String> = self
-            .layers
-            .iter()
-            .filter(|l| l.visible() && l.kind() == LayerKind::Vector)
-            .filter_map(|l| l.as_any().downcast_ref::<VectorLayer>())
-            .filter(|vl| {
-                !vl.query_source_id
-                    .as_ref()
-                    .is_some_and(|sid| self.streamed_vector_sources.contains_key(sid))
-            })
-            .map(|vl| vl.name().to_owned())
-            .collect();
-        self.local_vector_dispatch_generations
-            .retain(|name, _| active_local_names.contains(name));
-
         // -- Model layer collection (synchronous, lightweight) ---------------
         let mut models = Vec::new();
         for layer in self.layers.iter() {
@@ -585,6 +555,8 @@ impl MapState {
 
         for StreamedVectorBucketDispatchInput {
             layer_id,
+            data_generation,
+            style_revision,
             style,
             query_source_id,
             query_source_layer,
@@ -598,8 +570,6 @@ impl MapState {
             feature_state,
         } in streamed_bucket_inputs
         {
-            let data_gen = pipeline.layer_generation(&layer_id, false);
-
             if refresh_missing_tiles {
                 let payloads = self
                     .streamed_vector_query_payloads
@@ -612,6 +582,7 @@ impl MapState {
                         layer_id: layer_id.clone(),
                         tile: payload.tile,
                         data_generation: payload.fingerprint,
+                        style_revision,
                         feature_state_generation: tile_feature_state_generations
                             .get(&payload.tile)
                             .copied()
@@ -637,7 +608,8 @@ impl MapState {
                 );
                 pipeline.dispatch_vector_buckets_with_budget(
                     &layer_id,
-                    data_gen,
+                    data_generation,
+                    style_revision,
                     camera_projection,
                     camera_meters_per_pixel,
                     &style,
@@ -675,7 +647,8 @@ impl MapState {
                 .rebuild_tile_buckets_for_tiles(Some(&dirty_tile_set));
             pipeline.dispatch_vector_buckets_with_budget(
                 &layer_id,
-                data_gen,
+                data_generation,
+                style_revision,
                 camera_projection,
                 camera_meters_per_pixel,
                 &style,
@@ -831,7 +804,6 @@ impl MapState {
         let mut vector_cache_keys = Vec::new();
         let mut streamed_bucket_collect_specs: Vec<StreamedBucketCollectSpec> = Vec::new();
         let mut had_symbol_layer = false;
-        let mut layer_ids: Vec<(String, u64, u64)> = Vec::new();
         // Reuse per-source generation values while gathering collect specs.
         let mut feature_state_generation_cache: HashMap<String, u64> = HashMap::new();
 
@@ -869,7 +841,8 @@ impl MapState {
                         })
                         .collect();
                     let tile_feature_state_generations: HashMap<TileId, u64> = HashMap::new();
-                    let feature_state_generation = if vector_layer.style.is_feature_state_driven() {
+                    let feature_state_generation = if vector_layer.style().is_feature_state_driven()
+                    {
                         feature_state_generation_for_source_cached(
                             self,
                             vector_layer.query_source_id.as_deref(),
@@ -878,13 +851,14 @@ impl MapState {
                     } else {
                         0
                     };
-                    streamed_bucket_collect_specs.push((
-                        layer_id.clone(),
+                    streamed_bucket_collect_specs.push(StreamedBucketCollectSpec {
+                        layer_id,
+                        style_revision: vector_layer.style_revision(),
                         elevation_fingerprint,
                         feature_state_generation,
                         tile_feature_state_generations,
                         visible_tiles,
-                    ));
+                    });
                 } else {
                     let elevation_fingerprint = super::vector_elevation_context_fingerprint(
                         &self.terrain,
@@ -893,44 +867,35 @@ impl MapState {
                         vector_layer.data_generation(),
                         &vector_layer.features,
                     );
-                    layer_ids.push((
+                    let feature_state_generation = if vector_layer.style().is_feature_state_driven()
+                    {
+                        let source_id = vector_layer
+                            .query_source_id
+                            .as_deref()
+                            .unwrap_or(vector_layer.name());
+                        feature_state_generation_for_source_cached(
+                            self,
+                            Some(source_id),
+                            &mut feature_state_generation_cache,
+                        )
+                    } else {
+                        0
+                    };
+                    vector_cache_keys.push(VectorCacheKey {
                         layer_id,
+                        data_generation: vector_layer.data_generation(),
+                        style_revision: vector_layer.style_revision(),
+                        feature_state_generation,
                         elevation_fingerprint,
-                        if vector_layer.style.is_feature_state_driven() {
-                            let source_id = vector_layer
-                                .query_source_id
-                                .as_deref()
-                                .unwrap_or(vector_layer.name());
-                            feature_state_generation_for_source_cached(
-                                self,
-                                Some(source_id),
-                                &mut feature_state_generation_cache,
-                            )
-                        } else {
-                            0
-                        },
-                    ));
+                        projection: camera_projection,
+                    });
                 }
-                had_symbol_layer =
-                    had_symbol_layer || vector_layer.style.render_mode == VectorRenderMode::Symbol;
+                had_symbol_layer = had_symbol_layer
+                    || vector_layer.style().render_mode == VectorRenderMode::Symbol;
             }
         }
 
-        // Step 3: Resolve generation keys and collect results via pipeline.
-        {
-            let pipeline = self.async_pipeline.as_mut().expect("checked above");
-            for (layer_id, elevation_fingerprint, feature_state_generation) in &layer_ids {
-                let data_gen = pipeline.layer_generation(layer_id, false);
-                vector_cache_keys.push(VectorCacheKey {
-                    layer_id: layer_id.clone(),
-                    data_generation: data_gen,
-                    feature_state_generation: *feature_state_generation,
-                    elevation_fingerprint: *elevation_fingerprint,
-                    projection: camera_projection,
-                });
-            }
-        }
-
+        // Step 3: Collect retained results via the pipeline.
         let vector_collect_signature = compute_vector_collect_signature(
             &vector_cache_keys,
             &streamed_bucket_collect_specs,
@@ -943,21 +908,15 @@ impl MapState {
                 || vector_collect_signature != self.last_vector_collect_signature
             {
                 let mut out = pipeline.collect_vectors(&vector_cache_keys);
-                for (
-                    layer_id,
-                    elevation_fingerprint,
-                    feature_state_generation,
-                    tile_feature_state_generations,
-                    visible_tiles,
-                ) in &streamed_bucket_collect_specs
-                {
+                for spec in &streamed_bucket_collect_specs {
                     let (meshes, candidates) = pipeline.collect_vector_buckets(
-                        layer_id,
-                        *elevation_fingerprint,
-                        *feature_state_generation,
-                        tile_feature_state_generations,
+                        &spec.layer_id,
+                        spec.style_revision,
+                        spec.elevation_fingerprint,
+                        spec.feature_state_generation,
+                        &spec.tile_feature_state_generations,
                         camera_projection,
-                        visible_tiles,
+                        &spec.visible_tiles,
                     );
                     out.0.extend(meshes);
                     out.1.extend(candidates);

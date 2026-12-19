@@ -491,6 +491,13 @@ pub(crate) fn register(app: &mut App) {
         .add_systems(
             PostUpdate,
             report_performance_trace.after(end_post_update_stage_timing),
+        )
+        .add_systems(
+            PostUpdate,
+            crate::systems::geo_ui_marker_sync::sync_geo_ui_markers
+                .after(TransformSystems::Propagate)
+                .before(bevy::camera::visibility::VisibilitySystems::VisibilityPropagate)
+                .before(bevy::ui::UiSystems::Prepare),
         );
 
     // -- http-tiles feature: engine-owned HTTP tile layer ------------

@@ -291,7 +291,9 @@ fn fill_layer_resolves_with_feature_state() {
 
 #[test]
 fn line_layer_resolves_with_feature_state() {
-    let mut layer = LineStyleLayer::new("roads", "source");
+    let mut layer = LineStyleLayer::new("roads", "source")
+        .with_direction_arrows(72.0, 9.0)
+        .with_screen_facing_direction_arrows();
     layer.width = StyleValue::feature_state_key("highlight_width", 2.0);
 
     let mut state = HashMap::new();
@@ -299,15 +301,17 @@ fn line_layer_resolves_with_feature_state() {
     let ctx = StyleEvalContext::new(10.0).with_feature_state(&state);
     let style = line_style_with_state(&layer, &ctx);
     assert!((style.stroke_width - 6.0).abs() < f32::EPSILON);
+    assert_eq!(style.line_arrow_spacing, 72.0);
+    assert!(style.line_arrow_billboard);
 }
 
 #[test]
 fn line_layer_maps_casing_arrows_and_depth_policy_to_vector_style() {
-    let mut layer = LineStyleLayer::new("roads", "source");
+    let mut layer = LineStyleLayer::new("roads", "source")
+        .with_direction_arrows(72.0, 9.0)
+        .with_screen_facing_direction_arrows();
     layer.casing_color = Some([0.0, 0.0, 0.0, 1.0]);
     layer.casing_width = 2.5;
-    layer.direction_arrow_spacing = 72.0;
-    layer.direction_arrow_size = 9.0;
     layer.depth_policy = crate::OverlayDepthPolicy::AlwaysOnTop;
 
     let style = vector_style_from_line_layer(&layer, StyleEvalContext::new(10.0));
@@ -315,6 +319,7 @@ fn line_layer_maps_casing_arrows_and_depth_policy_to_vector_style() {
     assert_eq!(style.line_casing_width, 2.5);
     assert_eq!(style.line_arrow_spacing, 72.0);
     assert_eq!(style.line_arrow_size, 9.0);
+    assert!(style.line_arrow_billboard);
     assert_eq!(
         style.line_depth_policy,
         crate::OverlayDepthPolicy::AlwaysOnTop

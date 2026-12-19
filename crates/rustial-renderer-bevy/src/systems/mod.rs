@@ -8,6 +8,7 @@ pub mod debug_hud;
 pub mod distance_fog;
 pub mod frame_change_detection;
 pub mod geo_entity_sync;
+pub mod geo_ui_marker_sync;
 pub mod grid_extrusion_sync;
 pub mod grid_scalar_sync;
 pub mod halo_sync;

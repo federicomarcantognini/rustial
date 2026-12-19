@@ -523,6 +523,75 @@ fn point_cloud_value_update_changes_render_output() {
 }
 
 #[test]
+fn dash_flow_can_advance_and_scrub_with_retained_line_batches() {
+    use rustial_engine::{
+        Feature, FeatureCollection, GeoCoord, Geometry, LineCap, LineString, PatternImage,
+        VectorLayer, VectorStyle,
+    };
+
+    let Some((device, queue)) = create_device() else {
+        assert_ne!(
+            std::env::var("RUSTIAL_REQUIRE_GPU").as_deref(),
+            Ok("1"),
+            "no GPU adapter"
+        );
+        eprintln!("Skipping WGPU line flow test: no suitable GPU adapter");
+        return;
+    };
+    let format = wgpu::TextureFormat::Rgba8UnormSrgb;
+    let mut renderer = WgpuMapRenderer::new(&device, &queue, format, WIDTH, HEIGHT);
+    for patterned in [false, true] {
+        let mut state = MapState::new();
+        state.set_viewport(WIDTH, HEIGHT);
+        state.set_camera_target(GeoCoord::from_lat_lon(0.0, 0.0));
+        state.set_camera_distance(800.0);
+        let mut style = VectorStyle::line([1.0, 0.0, 0.0, 1.0], 6.0)
+            .with_dash(&[12.0, 10.0, 6.0, 14.0])
+            .unwrap()
+            .with_flow_speed(80.0)
+            .with_direction_arrows(50.0, 8.0)
+            .with_screen_facing_direction_arrows();
+        style.line_cap = LineCap::Round;
+        if patterned {
+            style.line_pattern = Some(Arc::new(PatternImage::new(1, 1, vec![255, 0, 0, 255])));
+        }
+        state.push_layer(Box::new(VectorLayer::new(
+            "flow",
+            FeatureCollection {
+                features: vec![Feature {
+                    geometry: Geometry::LineString(LineString {
+                        coords: vec![
+                            GeoCoord::from_lat_lon(0.0, -0.003),
+                            GeoCoord::from_lat_lon(0.0, 0.003),
+                        ],
+                    }),
+                    properties: Default::default(),
+                }],
+            },
+            style,
+        )));
+        state.update();
+        let mut render = |time| {
+            state.try_set_line_animation_time(time).unwrap();
+            renderer
+                .render_to_buffer(&state, &device, &queue, &[], state.vector_meshes())
+                .unwrap()
+        };
+        let initial = render(0.0);
+        let advanced = render(1.0);
+        assert!(
+            differing_pixel_fraction(&initial, &advanced, 10) > 0.001,
+            "flow must change the rendered dashes (patterned: {patterned})"
+        );
+        assert_eq!(
+            render(0.0),
+            initial,
+            "scrubbing must restore the dash phase"
+        );
+    }
+}
+
+#[test]
 fn point_cloud_off_origin_render_to_buffer_produces_non_trivial_output() {
     let Some((device, queue)) = create_device() else {
         eprintln!(

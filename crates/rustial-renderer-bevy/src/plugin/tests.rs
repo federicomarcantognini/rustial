@@ -521,11 +521,13 @@ fn dashed_line_layer_carries_line_data_and_dash_uniforms() {
     let mut app = test_app();
     {
         let mut state = app.world_mut().resource_mut::<MapStateResource>();
-        let mut style = VectorStyle::line([1.0, 0.0, 0.0, 1.0], 4.0)
+        let style = VectorStyle::line([1.0, 0.0, 0.0, 1.0], 4.0)
             .with_line_casing([0.0, 0.0, 0.0, 1.0], 2.0)
             .with_direction_arrows(60.0, 10.0)
-            .with_depth_policy(rustial_engine::OverlayDepthPolicy::AlwaysOnTop);
-        style.dash_array = Some(vec![10.0, 5.0]);
+            .with_depth_policy(rustial_engine::OverlayDepthPolicy::AlwaysOnTop)
+            .with_dash(&[10.0, 5.0, 3.0, 8.0])
+            .unwrap()
+            .with_flow_speed(2.0);
         state.0.push_layer(Box::new(VectorLayer::new(
             "dashed",
             FeatureCollection {
@@ -552,9 +554,12 @@ fn dashed_line_layer_carries_line_data_and_dash_uniforms() {
         .map(|(mesh, material)| (mesh.0.clone(), material.0.clone()))
         .collect();
     assert_eq!(lines.len(), 1, "expected one line batch");
-    let (mesh, material) = &lines[0];
+    let (mesh_handle, material_handle) = &lines[0];
 
-    let mesh = world.resource::<Assets<Mesh>>().get(mesh).expect("mesh");
+    let mesh = world
+        .resource::<Assets<Mesh>>()
+        .get(mesh_handle)
+        .expect("mesh");
     let Some(VertexAttributeValues::Float32x4(line_data)) = mesh.attribute(ATTRIBUTE_LINE_DATA)
     else {
         panic!("line mesh must carry ATTRIBUTE_LINE_DATA");
@@ -564,17 +569,16 @@ fn dashed_line_layer_carries_line_data_and_dash_uniforms() {
         "line distance must accumulate along the line",
     );
 
-    let params = world
-        .resource::<Assets<VectorLineMaterial>>()
-        .get(material)
-        .expect("line material")
-        .uniforms
-        .params;
-    assert_eq!((params.x, params.y), (10.0, 5.0));
+    let meters_per_pixel = world
+        .resource::<MapStateResource>()
+        .camera()
+        .meters_per_pixel() as f32;
     let material = world
         .resource::<Assets<VectorLineMaterial>>()
-        .get(material)
+        .get(material_handle)
         .expect("line material");
+    let dash = material.uniforms.dash_pattern_0 / meters_per_pixel;
+    assert!(dash.abs_diff_eq(Vec4::new(10.0, 5.0, 3.0, 8.0), 0.001));
     assert_eq!(
         material.depth_policy,
         rustial_engine::OverlayDepthPolicy::AlwaysOnTop
@@ -583,8 +587,184 @@ fn dashed_line_layer_carries_line_data_and_dash_uniforms() {
         line_data.len() > 4,
         "casing and arrows join the shared mesh"
     );
+    for time in [4.0, 1.5] {
+        app.world_mut()
+            .resource_mut::<MapStateResource>()
+            .try_set_line_animation_time(time)
+            .unwrap();
+        app.update();
+        let world = app.world_mut();
+        let (mesh, material) = world
+            .query::<(&Mesh3d, &MeshMaterial3d<VectorLineMaterial>)>()
+            .single(world)
+            .unwrap();
+        assert_eq!(&mesh.0, mesh_handle);
+        assert_eq!(&material.0, material_handle);
+        assert_eq!(
+            world
+                .resource::<Assets<VectorLineMaterial>>()
+                .get(material_handle)
+                .unwrap()
+                .uniforms
+                .animation
+                .z,
+            time as f32
+        );
+    }
 }
 
+const ROUTE_ORIGIN: (f64, f64) = (21.0285, 105.8542);
+const ROUTE_LEG_DEGREES: f64 = 0.0005;
+
+/// Mobilitx's route style: casing, arrows, always on top and source heights.
+fn route_layer(name: &str, legs: usize) -> VectorLayer {
+    use rustial_engine::{LineString, OverlayDepthPolicy, VectorElevationMode};
+
+    // East, east, north, north: the first leg alone has no north extent.
+    let mut vertices = vec![(ROUTE_ORIGIN.0, ROUTE_ORIGIN.1)];
+    for leg in 0..4 {
+        let (lat, lon) = *vertices.last().expect("route start");
+        vertices.push(if leg < 2 {
+            (lat, lon + ROUTE_LEG_DEGREES)
+        } else {
+            (lat + ROUTE_LEG_DEGREES, lon)
+        });
+    }
+    let features = vertices
+        .windows(2)
+        .take(legs)
+        .enumerate()
+        .map(|(leg, pair)| Feature {
+            geometry: Geometry::LineString(LineString {
+                coords: pair
+                    .iter()
+                    .map(|&(lat, lon)| GeoCoord::new(lat, lon, 4.0 + leg as f64))
+                    .collect(),
+            }),
+            properties: Default::default(),
+        })
+        .collect();
+
+    let mut style = VectorStyle::line([0.1, 0.3, 0.9, 1.0], 2.5)
+        .with_line_casing([1.0, 1.0, 1.0, 1.0], 1.75)
+        .with_direction_arrows(90.0, 14.0)
+        .with_depth_policy(OverlayDepthPolicy::AlwaysOnTop);
+    style.elevation_mode = VectorElevationMode::Source;
+    VectorLayer::new(name, FeatureCollection { features }, style)
+}
+
+fn route_app() -> App {
+    let mut app = test_app();
+    // Startup applies `RustialBevyConfig` to the camera; place it afterwards.
+    app.update();
+    {
+        let mut state = app.world_mut().resource_mut::<MapStateResource>();
+        // Real Bevy apps run the async data pipeline.
+        state.0.set_task_pool(std::sync::Arc::new(
+            rustial_engine::BoundedThreadDataTaskPool::new(2),
+        ));
+        assert!(state.0.has_async_pipeline());
+        state.0.set_viewport(800, 600);
+        state.0.set_camera_target(GeoCoord::from_lat_lon(
+            ROUTE_ORIGIN.0 + ROUTE_LEG_DEGREES,
+            ROUTE_ORIGIN.1 + ROUTE_LEG_DEGREES,
+        ));
+        state.0.set_camera_distance(800.0);
+    }
+    app
+}
+
+/// Return the east and north extent in metres of the named Bevy line mesh.
+fn route_mesh_span(app: &mut App, name: &str) -> Option<(f32, f32)> {
+    use crate::materials::VectorLineMaterial;
+
+    let world = app.world_mut();
+    let handle = world
+        .query::<(&VectorEntity, &Mesh3d, &MeshMaterial3d<VectorLineMaterial>)>()
+        .iter(world)
+        .find(|(entity, _, _)| entity.layer_name == name)
+        .map(|(_, mesh, _)| mesh.0.clone())?;
+    let mesh = world.resource::<Assets<Mesh>>().get(&handle)?;
+    let Some(VertexAttributeValues::Float32x3(positions)) =
+        mesh.attribute(Mesh::ATTRIBUTE_POSITION)
+    else {
+        return None;
+    };
+    let (mut min, mut max) = ([f32::MAX; 2], [f32::MIN; 2]);
+    for position in positions {
+        for axis in 0..2 {
+            min[axis] = min[axis].min(position[axis]);
+            max[axis] = max[axis].max(position[axis]);
+        }
+    }
+    Some((max[0] - min[0], max[1] - min[1]))
+}
+
+/// Pump frames until the async pipeline delivers a route mesh accepted by
+/// `done`, returning the final observed span.
+fn pump_route_span(
+    app: &mut App,
+    name: &str,
+    done: impl Fn((f32, f32)) -> bool,
+) -> Option<(f32, f32)> {
+    let mut span = None;
+    for _ in 0..400 {
+        app.update();
+        span = route_mesh_span(app, name);
+        if span.is_some_and(&done) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    span
+}
+
+/// Two ~56 m legs east and two ~60 m legs north plus casing and arrows.
+fn spans_four_legs((east, north): (f32, f32)) -> bool {
+    (100.0..160.0).contains(&east) && (100.0..160.0).contains(&north)
+}
+
+#[test]
+fn multi_feature_route_layer_draws_every_leg() {
+    let mut app = route_app();
+    app.world_mut()
+        .resource_mut::<MapStateResource>()
+        .0
+        .push_layer(Box::new(route_layer("route", 4)));
+
+    let span = pump_route_span(&mut app, "route", spans_four_legs).expect("route line mesh");
+    assert!(
+        spans_four_legs(span),
+        "every leg must reach the Bevy mesh, got span {span:?} m",
+    );
+}
+
+#[test]
+fn replacing_route_layer_under_same_name_draws_new_legs() {
+    let mut app = route_app();
+    app.world_mut()
+        .resource_mut::<MapStateResource>()
+        .0
+        .push_layer(Box::new(route_layer("route", 1)));
+    let (east, north) = pump_route_span(&mut app, "route", |_| true).expect("one-leg route mesh");
+    assert!(
+        east < 80.0 && north < 30.0,
+        "one eastward leg, got span {east:.1} x {north:.1} m"
+    );
+
+    {
+        let mut state = app.world_mut().resource_mut::<MapStateResource>();
+        let index = state.0.layers().index_of("route").expect("route layer");
+        let _ = state.0.layers_mut().remove(index);
+        state.0.push_layer(Box::new(route_layer("route", 4)));
+    }
+
+    let span = pump_route_span(&mut app, "route", spans_four_legs).expect("four-leg route mesh");
+    assert!(
+        spans_four_legs(span),
+        "a replacement layer must not reuse the old geometry, got span {span:?} m",
+    );
+}
 #[test]
 fn placed_text_labels_spawn_sdf_text_entity() {
     use crate::components::SymbolTextEntity;

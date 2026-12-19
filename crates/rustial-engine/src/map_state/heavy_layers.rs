@@ -292,8 +292,8 @@ impl MapState {
                     .query_source_id
                     .as_ref()
                     .is_some_and(|source_id| self.streamed_vector_sources.contains_key(source_id));
-                had_symbol_layer =
-                    had_symbol_layer || vector_layer.style.render_mode == VectorRenderMode::Symbol;
+                had_symbol_layer = had_symbol_layer
+                    || vector_layer.style().render_mode == VectorRenderMode::Symbol;
 
                 let elevation_fingerprint = super::vector_elevation_context_fingerprint(
                     &self.terrain,
@@ -302,7 +302,7 @@ impl MapState {
                     vector_layer.data_generation(),
                     &vector_layer.features,
                 );
-                let feature_state_fingerprint = if vector_layer.style.is_feature_state_driven() {
+                let feature_state_fingerprint = if vector_layer.style().is_feature_state_driven() {
                     let source_id = vector_layer
                         .query_source_id
                         .as_deref()
@@ -316,7 +316,7 @@ impl MapState {
                 // fingerprint, data generation, elevation context, and current projection.
                 let cache_key = SyncVectorCacheKey {
                     layer_id: vector_layer.id(),
-                    style_fingerprint: vector_layer.style.tessellation_fingerprint(),
+                    style_revision: vector_layer.style_revision(),
                     data_generation: vector_layer.data_generation(),
                     feature_state_generation: feature_state_fingerprint,
                     elevation_fingerprint,
@@ -373,7 +373,7 @@ impl MapState {
             let mut temp_layer = VectorLayer::new(
                 vector_layer.name(),
                 (*vector_layer.features).clone(),
-                vector_layer.style.clone(),
+                vector_layer.style().clone(),
             )
             .with_query_metadata(
                 vector_layer.query_layer_id.clone(),

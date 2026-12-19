@@ -51,6 +51,30 @@ impl MapState {
             .clamp(0.0, MAX_ZOOM as f64)
     }
 
+    /// Current host-driven time for animated vector line flow, in seconds.
+    #[inline]
+    pub fn line_animation_time(&self) -> f64 {
+        self.line_animation_time
+    }
+
+    /// Set the host-driven animation time used by line-flow styles.
+    ///
+    /// Rustial does not advance this clock. Hosts can pause or scrub playback
+    /// by setting the requested timeline position directly.
+    pub fn try_set_line_animation_time(
+        &mut self,
+        seconds: f64,
+    ) -> Result<(), crate::robustness::RobustnessError> {
+        crate::robustness::require_finite("line_animation_time", seconds)?;
+        if seconds.abs() > f64::from(f32::MAX) {
+            return Err(crate::robustness::RobustnessError::InvalidBounds {
+                reason: "line_animation_time exceeds the GPU uniform's supported range",
+            });
+        }
+        self.line_animation_time = seconds;
+        Ok(())
+    }
+
     /// Viewport bounding box in Web Mercator world space from the last
     /// [`update`](Self::update).
     ///
@@ -1161,7 +1185,7 @@ impl MapState {
             if let Some(layer) = self.layers.get_mut(index) {
                 if let Some(existing) = layer.as_any_mut().downcast_mut::<VectorLayer>() {
                     existing.set_features_with_provenance(features, vec![]);
-                    existing.style = style;
+                    existing.set_style(style);
                     self.touch_layers();
                     return;
                 }

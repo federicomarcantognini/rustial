@@ -21,7 +21,6 @@ use crate::tile_manager::TileSelectionConfig;
 use crate::visualization::OverlayDepthPolicy;
 use std::borrow::Cow;
 use std::collections::HashMap;
-use std::sync::Arc;
 
 /// Named insertion slot for composable style layers.
 ///
@@ -298,10 +297,12 @@ pub struct LineStyleLayer {
     pub casing_color: Option<[f32; 4]>,
     /// Additional casing half-width in screen pixels.
     pub casing_width: f32,
-    /// Repeated direction-arrow spacing in screen pixels; zero disables arrows.
+    /// Repeated direction-arrow spacing in logical screen pixels; zero disables arrows.
     pub direction_arrow_spacing: f32,
-    /// Direction-arrow length in screen pixels; zero disables arrows.
+    /// Direction-arrow length in logical screen pixels; zero disables arrows.
     pub direction_arrow_size: f32,
+    /// Face direction arrowheads toward the screen instead of the ground plane.
+    pub direction_arrow_billboard: bool,
     /// Depth behavior for this line layer.
     pub depth_policy: OverlayDepthPolicy,
     /// Optional colour ramp evaluated along the line's length.
@@ -337,10 +338,25 @@ impl LineStyleLayer {
             casing_width: 0.0,
             direction_arrow_spacing: 0.0,
             direction_arrow_size: 0.0,
+            direction_arrow_billboard: false,
             depth_policy: OverlayDepthPolicy::DepthTest,
             line_gradient: None,
             line_pattern: None,
         }
+    }
+
+    /// Add repeated direction arrowheads using logical screen-pixel spacing
+    /// and length. Arrowheads face the ground plane unless billboarded below.
+    pub fn with_direction_arrows(mut self, spacing_pixels: f32, size_pixels: f32) -> Self {
+        self.direction_arrow_spacing = spacing_pixels.max(0.0);
+        self.direction_arrow_size = size_pixels.max(0.0);
+        self
+    }
+
+    /// Make this layer's direction arrowheads face the screen.
+    pub fn with_screen_facing_direction_arrows(mut self) -> Self {
+        self.direction_arrow_billboard = true;
+        self
     }
 }
 
@@ -1122,11 +1138,9 @@ fn apply_vector_style_to_runtime(
         .downcast_mut::<VectorLayer>()
         .expect("style/runtime layer mismatch: expected VectorLayer");
     apply_shared_meta(layer, meta, ctx);
-    layer.style = style;
+    layer.set_style(style);
     layer.set_query_metadata(Some(layer_id.to_owned()), Some(source_id.to_owned()));
-    if layer.features.len() != vector.len() {
-        layer.features = Arc::new(vector.into_owned());
-    }
+    layer.set_features_with_provenance(vector.into_owned(), Vec::new());
     Ok(())
 }
 
@@ -1383,6 +1397,7 @@ pub(crate) fn vector_style_from_line_layer(
     style.line_casing_width = layer.casing_width;
     style.line_arrow_spacing = layer.direction_arrow_spacing;
     style.line_arrow_size = layer.direction_arrow_size;
+    style.line_arrow_billboard = layer.direction_arrow_billboard;
     style.line_depth_policy = layer.depth_policy;
     style
 }
@@ -1588,6 +1603,7 @@ pub fn line_style_with_state(
     style.line_casing_width = layer.casing_width;
     style.line_arrow_spacing = layer.direction_arrow_spacing;
     style.line_arrow_size = layer.direction_arrow_size;
+    style.line_arrow_billboard = layer.direction_arrow_billboard;
     style.line_depth_policy = layer.depth_policy;
     style
 }

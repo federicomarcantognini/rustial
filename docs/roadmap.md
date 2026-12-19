@@ -63,7 +63,7 @@ documentation synchronized before any future release is declared complete.
 
 In short:
 
-1. Rustial is at workspace version `0.7.0`. Public publication/tag state must be
+1. Rustial is at workspace version `0.8.0`. Public publication/tag state must be
   checked separately during release preparation.
 2. All dedicated vector-layer GPU pipelines (line, fill, circle, heatmap,
    fill-extrusion, symbol) are complete in WGPU, including line-pattern and
@@ -479,7 +479,7 @@ The release execution has been completed:
 
 ### Current publication status
 
-The checked-in workspace declares `0.7.0`. Treat crates.io publication as
+The checked-in workspace declares `0.8.0`. Treat crates.io publication as
 unverified for roadmap purposes until a release validation log, git tag,
 workspace manifest version, changelog entry, and crates.io state all match.
 

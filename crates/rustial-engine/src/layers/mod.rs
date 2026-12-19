@@ -24,10 +24,10 @@ pub(crate) use vector_layer::elevation_samples_fingerprint;
 pub use vector_layer::{
     line_label_metrics_cache_diagnostics, reset_line_label_metrics_cache_diagnostics,
     CircleInstanceData, FeatureProvenance, LineCap, LineJoin, LineLabelMetricsCacheDiagnostics,
-    PatternImage, VectorEditBatch, VectorEditBatchResult, VectorEditTransactionResult,
-    VectorElevationMode, VectorFeatureEdit, VectorFeatureEditError, VectorFeatureEditSummary,
-    VectorLayer, VectorLayerSnapshot, VectorLayerSnapshotError, VectorMeshData, VectorRenderMode,
-    VectorStyle,
+    Opacity, Paint, PatternImage, VectorEditBatch, VectorEditBatchResult,
+    VectorEditTransactionResult, VectorElevationMode, VectorFeatureEdit, VectorFeatureEditError,
+    VectorFeatureEditSummary, VectorLayer, VectorLayerSnapshot, VectorLayerSnapshotError,
+    VectorMeshData, VectorRenderMode, VectorStyle, Width,
 };
 
 /// An ordered stack of map layers, rendered bottom-to-top.
@@ -73,6 +73,24 @@ impl LayerStack {
         } else {
             None
         }
+    }
+
+    /// Remove all layers whose names start with `prefix`, preserving the
+    /// relative order of remaining layers.
+    ///
+    /// Returns removed layers in their original bottom-to-top order.
+    pub fn remove_prefix(&mut self, prefix: &str) -> Vec<Box<dyn crate::layer::Layer>> {
+        let mut removed = Vec::new();
+        let mut kept = Vec::with_capacity(self.layers.len());
+        for layer in self.layers.drain(..) {
+            if layer.name().starts_with(prefix) {
+                removed.push(layer);
+            } else {
+                kept.push(layer);
+            }
+        }
+        self.layers = kept;
+        removed
     }
 
     /// Move a layer up (toward the top of the stack / rendered last).
@@ -138,5 +156,37 @@ impl LayerStack {
 impl Default for LayerStack {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn remove_prefix_removes_matching_layers_in_stack_order() {
+        let mut stack = LayerStack::new();
+        stack.push(Box::new(
+            MapLabelLayer::new("base", Vec::new()).expect("valid layer"),
+        ));
+        stack.push(Box::new(
+            MapLabelLayer::new("route-map/1", Vec::new()).expect("valid layer"),
+        ));
+        stack.push(Box::new(
+            MapLabelLayer::new("route-map/2", Vec::new()).expect("valid layer"),
+        ));
+        stack.push(Box::new(
+            MapLabelLayer::new("overlay", Vec::new()).expect("valid layer"),
+        ));
+
+        let removed = stack.remove_prefix("route-map/");
+        assert_eq!(
+            removed.iter().map(|layer| layer.name()).collect::<Vec<_>>(),
+            ["route-map/1", "route-map/2"]
+        );
+        assert_eq!(stack.len(), 2);
+        assert_eq!(stack.get(0).expect("base").name(), "base");
+        assert_eq!(stack.get(1).expect("overlay").name(), "overlay");
+        assert!(stack.remove_prefix("not-present").is_empty());
     }
 }

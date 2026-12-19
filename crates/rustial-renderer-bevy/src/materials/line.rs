@@ -12,7 +12,7 @@ use bevy::mesh::{MeshVertexAttribute, VertexFormat};
 use bevy::prelude::*;
 use bevy::render::render_resource::{AsBindGroup, CompareFunction, ShaderType};
 use bevy::shader::ShaderRef;
-use rustial_engine::OverlayDepthPolicy;
+use rustial_engine::{OverlayDepthPolicy, VectorMeshData};
 
 /// Per-vertex line data `(normal.x, normal.y, line_distance, cap_join)`.
 ///
@@ -24,27 +24,82 @@ pub const ATTRIBUTE_LINE_DATA: MeshVertexAttribute = MeshVertexAttribute::new(
     VertexFormat::Float32x4,
 );
 
+/// Per-vertex Z component of the projected route tangent for billboard arrows.
+pub const ATTRIBUTE_LINE_ARROW_DIRECTION_Z: MeshVertexAttribute = MeshVertexAttribute::new(
+    "Rustial_LineArrowDirectionZ",
+    0x5275_7374_6961_6c02,
+    VertexFormat::Float32,
+);
+
 /// Line-layer uniform block.
 ///
 /// `params = (dash_length, gap_length, cap_round, 0)` matching the
 /// WGPU pipeline's per-batch `LineStyle` uniform.
 #[derive(Debug, Clone, Copy, ShaderType, PartialEq)]
 pub struct LineUniforms {
-    /// `(dash_length, gap_length, cap_round, _)` in world-space meters.
+    /// `(first_dash, first_gap, cap_round, _)` in projected metres.
     pub params: Vec4,
+    /// First four repeating projected-metre dash/gap lengths.
+    pub dash_pattern_0: Vec4,
+    /// Next four repeating projected-metre dash/gap lengths.
+    pub dash_pattern_1: Vec4,
+    /// `(entry_count, flow_speed_mps, animation_time_seconds, _)`.
+    pub animation: Vec4,
+    /// `(billboard_enabled, logical_size_px, physical_viewport_width, physical_viewport_height)`.
+    pub arrow: Vec4,
+    /// X is physical pixels per logical pixel.
+    pub arrow_viewport: Vec4,
 }
 
 impl Default for LineUniforms {
     fn default() -> Self {
-        Self { params: Vec4::ZERO }
+        Self {
+            params: Vec4::ZERO,
+            dash_pattern_0: Vec4::ZERO,
+            dash_pattern_1: Vec4::ZERO,
+            animation: Vec4::ZERO,
+            arrow: Vec4::ZERO,
+            arrow_viewport: Vec4::ZERO,
+        }
     }
 }
 
 impl LineUniforms {
-    /// Build a [`LineUniforms`] from the engine-side line-params array.
-    pub fn from_engine(line_params: [f32; 4]) -> Self {
+    /// Build line uniforms from the engine mesh and current viewport.
+    pub fn from_engine(
+        mesh: &VectorMeshData,
+        animation_time_seconds: f64,
+        physical_viewport: Vec2,
+        pixel_ratio: f32,
+    ) -> Self {
+        let dash_pattern = mesh.line_dash_pattern;
         Self {
-            params: Vec4::from_array(line_params),
+            params: Vec4::from_array(mesh.line_params),
+            dash_pattern_0: Vec4::new(
+                dash_pattern[0],
+                dash_pattern[1],
+                dash_pattern[2],
+                dash_pattern[3],
+            ),
+            dash_pattern_1: Vec4::new(
+                dash_pattern[4],
+                dash_pattern[5],
+                dash_pattern[6],
+                dash_pattern[7],
+            ),
+            animation: Vec4::new(
+                mesh.line_dash_count as f32,
+                mesh.line_flow_speed_mps,
+                animation_time_seconds as f32,
+                0.0,
+            ),
+            arrow: Vec4::new(
+                if mesh.line_arrow_billboard { 1.0 } else { 0.0 },
+                mesh.line_arrow_size,
+                physical_viewport.x,
+                physical_viewport.y,
+            ),
+            arrow_viewport: Vec4::new(pixel_ratio, 0.0, 0.0, 0.0),
         }
     }
 }
@@ -120,6 +175,7 @@ impl Material for VectorLineMaterial {
             Mesh::ATTRIBUTE_POSITION.at_shader_location(0),
             Mesh::ATTRIBUTE_COLOR.at_shader_location(1),
             ATTRIBUTE_LINE_DATA.at_shader_location(2),
+            ATTRIBUTE_LINE_ARROW_DIRECTION_Z.at_shader_location(3),
         ])?;
         descriptor.vertex.buffers = vec![vertex_layout];
         descriptor.primitive.cull_mode = None;

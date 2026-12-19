@@ -548,6 +548,94 @@ pub struct GeoTransform {
     pub altitude_mode: GeoAltitudeMode,
 }
 
+/// Positions a Bevy UI node at a geographic coordinate in the map viewport.
+///
+/// Attach this to a root `Node` to keep that node and its arbitrary UI
+/// descendants anchored to the map as it moves. The root's `left` and `top`
+/// values are managed by Rustial; sizing, styling, and child layout remain
+/// host-owned. The geographic point maps to the root node's top-left corner;
+/// use [`Self::offset_px`] to shift the node around that point.
+///
+/// The plugin targets the root node to the Rustial map camera and hides it
+/// when its coordinate is behind the camera. Use [`Self::with_occlusion`]
+/// to hide the whole UI tree when its anchor is obstructed.
+#[derive(Component, Debug, Clone)]
+pub struct GeoUiMarker {
+    /// Geographic position (WGS-84, degrees + meters).
+    pub anchor: GeoCoord,
+    /// Logical-pixel offset from the projected anchor to the node's top-left.
+    pub offset_px: Vec2,
+    /// Optional engine label whose collision placement controls visibility.
+    ///
+    /// Match the label layer name and feature id supplied to `MapLabel`.
+    /// When set, this UI marker is hidden unless the corresponding engine
+    /// label survives collision placement in the current frame.
+    pub collision_label: Option<GeoUiLabelRef>,
+    /// Hide when terrain, or a mesh tagged with [`GeoUiMarkerOccluder`],
+    /// blocks the anchor from the camera.
+    pub occlusion: bool,
+    /// Host-controlled visibility gate.
+    pub enabled: bool,
+}
+
+impl GeoUiMarker {
+    /// Create an enabled UI marker at a WGS-84 coordinate.
+    pub fn new(anchor: GeoCoord) -> Self {
+        Self {
+            anchor,
+            offset_px: Vec2::ZERO,
+            collision_label: None,
+            occlusion: false,
+            enabled: true,
+        }
+    }
+
+    /// Shift the UI root by logical pixels relative to the geographic point.
+    pub fn with_offset_px(mut self, offset_px: Vec2) -> Self {
+        self.offset_px = offset_px;
+        self
+    }
+
+    /// Test the anchor against map ground and tagged Bevy meshes.
+    pub fn with_occlusion(mut self) -> Self {
+        self.occlusion = true;
+        self
+    }
+
+    /// Hide this marker whenever the matching engine label is collision-hidden.
+    ///
+    /// `layer_name` is the `MapLabelLayer` name, and `feature_id` is the
+    /// `MapLabel.id`. The UI marker remains a separate screen-space overlay;
+    /// this binding mirrors placement visibility, not label depth occlusion.
+    pub fn with_collision_label(
+        mut self,
+        layer_name: impl Into<String>,
+        feature_id: impl Into<String>,
+    ) -> Self {
+        self.collision_label = Some(GeoUiLabelRef {
+            layer_name: layer_name.into(),
+            feature_id: feature_id.into(),
+        });
+        self
+    }
+}
+
+/// Marks an opaque scene mesh as an occluder for geographic UI markers.
+///
+/// Attach to the entity holding `Mesh3d`. The CPU ray cast uses the mesh
+/// geometry (or Bevy's `SimplifiedMesh`), not shader displacement or alpha.
+#[derive(Component, Debug, Default)]
+pub struct GeoUiMarkerOccluder;
+
+/// Stable identity of an engine label followed by a [`GeoUiMarker`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GeoUiLabelRef {
+    /// Name of the engine `MapLabelLayer`.
+    pub layer_name: String,
+    /// The matching engine `MapLabel.id`.
+    pub feature_id: String,
+}
+
 /// Axes authored by children of a [`GeoFrame`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum GeoFrameAxes {
@@ -622,6 +710,42 @@ impl GeoFrame {
         local.is_finite().then_some(local)
     }
 
+    /// Convert a local ENU metre position to a geographic coordinate.
+    ///
+    /// This uses the frame's projection-relative tangent transform and
+    /// inverse-projects the resulting scene position. Use after the map state
+    /// has synchronized for the current frame.
+    pub fn local_to_geo(&self, local: Vec3, state: &crate::MapStateResource) -> Option<GeoCoord> {
+        if !local.is_finite() {
+            return None;
+        }
+        let scene = self
+            .camera_relative_frame(state)?
+            .transform_point3(local.as_dvec3())
+            + state.0.scene_world_origin();
+        if !scene.is_finite() {
+            return None;
+        }
+        let geo = state
+            .0
+            .camera()
+            .projection()
+            .unproject(&rustial_engine::rustial_math::WorldCoord::from(scene));
+        GeoCoord::try_new(geo.lat, geo.lon, geo.alt).ok()
+    }
+
+    /// Convert a geographic coordinate to this frame's local ENU metres.
+    pub fn geo_to_local(&self, geo: GeoCoord, state: &crate::MapStateResource) -> Option<Vec3> {
+        let projection = state.0.camera().projection();
+        let scene = projection.project(&geo).position - state.0.scene_world_origin();
+        let local = self
+            .camera_relative_frame(state)?
+            .inverse()
+            .transform_point3(scene)
+            .as_vec3();
+        local.is_finite().then_some(local)
+    }
+
     /// Transform a camera-relative ray to frame-local coordinates.
     ///
     /// Direction magnitude is preserved, so ray parameters remain unchanged.
@@ -672,6 +796,28 @@ mod geo_frame_conversion_tests {
             .expect("ray to frame");
         assert!((origin.as_vec3() - local).length() < 1e-4);
         assert!((direction - local_direction).length() < 1e-8);
+    }
+
+    #[test]
+    fn geo_frame_local_geographic_conversions_round_trip() {
+        let mut map = crate::MapStateResource::new(rustial_engine::MapState::new());
+        map.0.set_viewport(128, 128);
+        let anchor = GeoCoord::new(51.5, -0.12, 24.0);
+        map.0.set_camera_target(anchor);
+        let frame = GeoFrame {
+            anchor,
+            heading_rad: 0.4,
+            altitude_mode: rustial_engine::AltitudeMode::Absolute,
+            axes: GeoFrameAxes::ZUp,
+        };
+        let local = Vec3::new(12.0, -8.0, 3.0);
+        let geo = frame.local_to_geo(local, &map).expect("local to geo");
+        let round_trip = frame.geo_to_local(geo, &map).expect("geo to local");
+        assert!(
+            (round_trip - local).length() < 1e-3,
+            "round-trip error: {}",
+            (round_trip - local).length()
+        );
     }
 }
 

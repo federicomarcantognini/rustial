@@ -76,6 +76,12 @@ pub struct LineSolidBuild {
     pub indices: Vec<u32>,
     /// Line style packed parameters `[dash_length, gap_length, cap_round, 0]`.
     pub line_params: [f32; 4],
+    /// Up to eight projected-metre dash/gap lengths.
+    pub line_dash_pattern: [f32; 8],
+    /// Number of active entries in `line_dash_pattern`.
+    pub line_dash_count: u32,
+    /// Signed line-flow speed in projected metres per second.
+    pub line_flow_speed_mps: f32,
 }
 
 /// CPU output of [`build_line_pattern_vertices`].
@@ -86,6 +92,12 @@ pub struct LinePatternBuild {
     pub indices: Vec<u32>,
     /// Line style packed parameters `[dash_length, gap_length, cap_round, 0]`.
     pub line_params: [f32; 4],
+    /// Up to eight projected-metre dash/gap lengths.
+    pub line_dash_pattern: [f32; 8],
+    /// Number of active entries in `line_dash_pattern`.
+    pub line_dash_count: u32,
+    /// Signed line-flow speed in projected metres per second.
+    pub line_flow_speed_mps: f32,
     /// RGBA8 pattern image width in pixels.
     pub pattern_width: u32,
     /// RGBA8 pattern image height in pixels.
@@ -238,6 +250,7 @@ pub fn build_line_vertices(mesh: &VectorMeshData, camera_origin: DVec3) -> Optio
             line_normal: mesh.line_normals[i],
             line_distance: mesh.line_distances[i],
             cap_join: mesh.line_cap_joins.get(i).copied().unwrap_or(0.0),
+            arrow_direction_z: mesh.line_arrow_direction_z.get(i).copied().unwrap_or(0.0),
         });
     }
 
@@ -245,6 +258,9 @@ pub fn build_line_vertices(mesh: &VectorMeshData, camera_origin: DVec3) -> Optio
         vertices,
         indices: mesh.indices.clone(),
         line_params: mesh.line_params,
+        line_dash_pattern: mesh.line_dash_pattern,
+        line_dash_count: mesh.line_dash_count,
+        line_flow_speed_mps: mesh.line_flow_speed_mps,
     })
 }
 
@@ -270,6 +286,7 @@ pub fn build_line_pattern_vertices(
             line_distance: mesh.line_distances.get(i).copied().unwrap_or(0.0),
             cap_join: mesh.line_cap_joins.get(i).copied().unwrap_or(0.0),
             uv: mesh.line_pattern_uvs.get(i).copied().unwrap_or([0.0, 0.0]),
+            arrow_direction_z: mesh.line_arrow_direction_z.get(i).copied().unwrap_or(0.0),
         });
     }
 
@@ -277,6 +294,9 @@ pub fn build_line_pattern_vertices(
         vertices,
         indices: mesh.indices.clone(),
         line_params: mesh.line_params,
+        line_dash_pattern: mesh.line_dash_pattern,
+        line_dash_count: mesh.line_dash_count,
+        line_flow_speed_mps: mesh.line_flow_speed_mps,
         pattern_width: pattern.width,
         pattern_height: pattern.height,
         pattern_data: pattern.data.clone(),

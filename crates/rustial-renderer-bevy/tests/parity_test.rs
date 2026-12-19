@@ -272,8 +272,17 @@ fn vector_test_scenes() -> Vec<(&'static str, MapState)> {
 
     let line_style = VectorStyle::line([0.0, 0.0, 1.0, 1.0], 12.0);
     let solid_line = VectorLayer::new("gpu-test-solid-line", line_features(), line_style.clone());
-    let mut dashed_style = line_style;
-    dashed_style.dash_array = Some(vec![40.0, 40.0]);
+    let mut dashed_style = line_style
+        .with_dash(&[22.0, 18.0, 10.0, 30.0])
+        .expect("valid dash pattern")
+        .with_flow_speed(80.0);
+    dashed_style.line_cap = rustial_engine::LineCap::Round;
+    let mut advanced = vector_test_scene(Some(VectorLayer::new(
+        "gpu-test-dashed-line",
+        line_features(),
+        dashed_style.clone(),
+    )));
+    advanced.try_set_line_animation_time(1.0).unwrap();
     let dashed_line = VectorLayer::new("gpu-test-dashed-line", line_features(), dashed_style);
 
     let target = rustial_math::GeoCoord::from_lat_lon(0.0, 0.0);
@@ -325,6 +334,7 @@ fn vector_test_scenes() -> Vec<(&'static str, MapState)> {
     ]
     .into_iter()
     .map(|(name, layer)| (name, vector_test_scene(Some(layer))))
+    .chain(std::iter::once(("advanced dash flow", advanced)))
     .collect()
 }
 
@@ -346,6 +356,7 @@ fn assert_pixels_differ(label: &str, left: &[u8], right: &[u8]) {
 fn bevy_vector_materials_draw_and_dashed_lines_differ_from_solid() {
     let _guard = GPU_LOCK.lock().unwrap_or_else(|error| error.into_inner());
     let baseline = render_headless_pixels(vector_test_scene(None));
+    require_gpu_readback(&baseline);
     let Some(baseline) = baseline else {
         eprintln!("Skipping Bevy vector material test: no GPU readback");
         return;
@@ -369,6 +380,12 @@ fn bevy_vector_materials_draw_and_dashed_lines_differ_from_solid() {
         .expect("dashed line scene")
         .1;
     assert_pixels_differ("dashed vs solid line", dashed, solid);
+    let advanced = &rendered
+        .iter()
+        .find(|(name, _)| *name == "advanced dash flow")
+        .expect("advanced dash scene")
+        .1;
+    assert_pixels_differ("host playback clock advances dash phase", advanced, dashed);
 }
 
 #[test]

@@ -736,6 +736,8 @@ pub struct StrokeLineResult {
     /// Per-vertex cumulative distance along the polyline centreline (degrees).
     /// Same length as `positions`.
     pub distances: Vec<f64>,
+    /// Cumulative planar distance at each original centerline vertex.
+    pub centerline_distances: Vec<f64>,
     /// Per-vertex cap/join flag.  `1.0` for vertices belonging to round
     /// cap or round join fan geometry (center and perimeter), `0.0` for
     /// ribbon body, bevel, miter, and square cap vertices.
@@ -781,26 +783,47 @@ pub fn stroke_line_styled(
     join: LineJoin,
     miter_limit: f32,
 ) -> StrokeLineResult {
+    stroke_line_in_plane(
+        coords.len(),
+        |i| [coords[i].lon, coords[i].lat],
+        half_width,
+        cap,
+        join,
+        miter_limit,
+    )
+}
+
+pub(crate) fn stroke_line_in_plane(
+    count: usize,
+    point: impl Fn(usize) -> [f64; 2],
+    half_width: f64,
+    cap: LineCap,
+    join: LineJoin,
+    miter_limit: f32,
+) -> StrokeLineResult {
     let empty = StrokeLineResult {
         positions: Vec::new(),
         indices: Vec::new(),
         normals: Vec::new(),
         distances: Vec::new(),
+        centerline_distances: Vec::new(),
         cap_join: Vec::new(),
     };
-    if coords.len() < 2 {
+    if count < 2 {
         return empty;
     }
 
     // Pre-compute per-segment tangent, normal, and length.
-    let seg_count = coords.len() - 1;
+    let seg_count = count - 1;
     let mut seg_tangents = Vec::with_capacity(seg_count);
     let mut seg_normals = Vec::with_capacity(seg_count);
     let mut seg_lengths = Vec::with_capacity(seg_count);
 
     for i in 0..seg_count {
-        let dx = coords[i + 1].lon - coords[i].lon;
-        let dy = coords[i + 1].lat - coords[i].lat;
+        let [x, y] = point(i);
+        let [nx, ny] = point(i + 1);
+        let dx = nx - x;
+        let dy = ny - y;
         let len = (dx * dx + dy * dy).sqrt();
         let t = if len < 1e-15 {
             Vec2 { x: 1.0, y: 0.0 }
@@ -817,7 +840,7 @@ pub fn stroke_line_styled(
     }
 
     // Cumulative distance at each vertex along the centreline.
-    let mut cum_dist = Vec::with_capacity(coords.len());
+    let mut cum_dist = Vec::with_capacity(count);
     cum_dist.push(0.0);
     for i in 0..seg_count {
         cum_dist.push(cum_dist[i] + seg_lengths[i]);
@@ -833,7 +856,7 @@ pub fn stroke_line_styled(
         LineJoin::Round => ROUND_SEGMENTS as usize,
         _ => 2,
     };
-    let est_verts = coords.len() * 2 + cap_extra * 2 + join_extra * seg_count;
+    let est_verts = count * 2 + cap_extra * 2 + join_extra * seg_count;
     let est_indices = seg_count * 6 + cap_extra * 6 + join_extra * 3 * seg_count;
     let mut positions = Vec::with_capacity(est_verts);
     let mut normals = Vec::with_capacity(est_verts);
@@ -865,8 +888,7 @@ pub fn stroke_line_styled(
     // --- Start cap ---
     let first_n = seg_normals[0];
     let first_t = seg_tangents[0];
-    let cx = coords[0].lon;
-    let cy = coords[0].lat;
+    let [cx, cy] = point(0);
 
     match cap {
         LineCap::Butt => {
@@ -996,8 +1018,7 @@ pub fn stroke_line_styled(
     for i in 0..seg_count {
         let n = seg_normals[i];
         let dist = cum_dist[i + 1];
-        let vx = coords[i + 1].lon;
-        let vy = coords[i + 1].lat;
+        let [vx, vy] = point(i + 1);
 
         // The previous left/right pair.
         let prev_left = positions.len() as u32 - 2;
@@ -1312,9 +1333,8 @@ pub fn stroke_line_styled(
     // --- End cap ---
     let last_n = seg_normals[seg_count - 1];
     let last_t = seg_tangents[seg_count - 1];
-    let ex = coords[coords.len() - 1].lon;
-    let ey = coords[coords.len() - 1].lat;
-    let end_dist = cum_dist[coords.len() - 1];
+    let [ex, ey] = point(count - 1);
+    let end_dist = cum_dist[count - 1];
 
     match cap {
         LineCap::Butt => { /* already terminated by the last quad */ }
@@ -1398,6 +1418,7 @@ pub fn stroke_line_styled(
         indices,
         normals,
         distances,
+        centerline_distances: cum_dist,
         cap_join: cap_join_flags,
     }
 }

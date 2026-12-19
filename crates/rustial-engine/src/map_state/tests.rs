@@ -1705,16 +1705,8 @@ mod tests {
             "async symbol placement should complete before invalidation"
         );
 
-        let generation_a_before = state
-            .async_pipeline
-            .as_ref()
-            .and_then(|pipeline| pipeline.current_layer_generation("labels-a"))
-            .expect("labels-a generation before invalidation");
-        let generation_e_before = state
-            .async_pipeline
-            .as_ref()
-            .and_then(|pipeline| pipeline.current_layer_generation("labels-e"))
-            .expect("labels-e generation before invalidation");
+        let generation_a_before = vector_layer_data_generation(&state, "labels-a");
+        let generation_e_before = vector_layer_data_generation(&state, "labels-e");
 
         let removed = state.invalidate_symbol_glyph_dependency("Test Sans", 'A');
         assert_eq!(removed, 1);
@@ -1734,16 +1726,8 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
 
-        let generation_a_after = state
-            .async_pipeline
-            .as_ref()
-            .and_then(|pipeline| pipeline.current_layer_generation("labels-a"))
-            .expect("labels-a generation after invalidation");
-        let generation_e_after = state
-            .async_pipeline
-            .as_ref()
-            .and_then(|pipeline| pipeline.current_layer_generation("labels-e"))
-            .expect("labels-e generation after invalidation");
+        let generation_a_after = vector_layer_data_generation(&state, "labels-a");
+        let generation_e_after = vector_layer_data_generation(&state, "labels-e");
 
         assert_eq!(generation_a_after, generation_a_before);
         assert_eq!(generation_e_after, generation_e_before);
@@ -1831,6 +1815,108 @@ mod tests {
 
         assert_eq!(pool.vector_spawn_count(), spawn_count);
         assert!(Arc::ptr_eq(&first, &second));
+    }
+
+    fn vector_layer_data_generation(state: &MapState, layer_id: &str) -> u64 {
+        state
+            .layers()
+            .iter()
+            .filter_map(|layer| layer.as_any().downcast_ref::<VectorLayer>())
+            .find(|layer| layer.query_layer_id.as_deref() == Some(layer_id))
+            .expect("styled vector layer")
+            .data_generation()
+    }
+
+    fn route_legs(count: usize, target: GeoCoord) -> FeatureCollection {
+        FeatureCollection {
+            features: (0..count)
+                .map(|leg| Feature {
+                    geometry: Geometry::LineString(LineString {
+                        coords: vec![
+                            GeoCoord::from_lat_lon(target.lat, target.lon + leg as f64 * 0.001),
+                            GeoCoord::from_lat_lon(
+                                target.lat,
+                                target.lon + (leg + 1) as f64 * 0.001,
+                            ),
+                        ],
+                    }),
+                    properties: HashMap::new(),
+                })
+                .collect(),
+        }
+    }
+
+    fn settle_async_vectors(state: &mut MapState) -> Arc<Vec<VectorMeshData>> {
+        for _ in 0..40 {
+            state.update();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        state.frame_output().vectors
+    }
+
+    #[test]
+    fn async_replaced_same_name_vector_layer_retessellates() {
+        let target = GeoCoord::from_lat_lon(51.5, -0.12);
+        let mut state = MapState::new();
+        state.set_task_pool(Arc::new(ThreadDataTaskPool::new()));
+        state.set_viewport(800, 600);
+        state.set_camera_target(target);
+        state.set_camera_distance(1_000.0);
+        let style = VectorStyle::line([1.0, 0.0, 0.0, 1.0], 2.0);
+        state.push_layer(Box::new(VectorLayer::new(
+            "route",
+            route_legs(1, target),
+            style.clone(),
+        )));
+        let one_leg = settle_async_vectors(&mut state)[0].positions.len();
+
+        let index = state.layers().index_of("route").expect("route layer");
+        state.layers_mut().remove(index);
+        state.push_layer(Box::new(VectorLayer::new(
+            "route",
+            route_legs(4, target),
+            style,
+        )));
+        let four_legs = settle_async_vectors(&mut state)[0].positions.len();
+        assert_eq!(
+            four_legs,
+            one_leg * 4,
+            "replacement layer must re-tessellate"
+        );
+    }
+
+    #[test]
+    fn async_style_mutation_retessellates_vector_layer() {
+        let target = GeoCoord::from_lat_lon(51.5, -0.12);
+        let mut state = MapState::new();
+        state.set_task_pool(Arc::new(ThreadDataTaskPool::new()));
+        state.set_viewport(800, 600);
+        state.set_camera_target(target);
+        state.set_camera_distance(1_000.0);
+        state.push_layer(Box::new(VectorLayer::new(
+            "route",
+            route_legs(1, target),
+            VectorStyle::line([1.0, 0.0, 0.0, 1.0], 2.0),
+        )));
+        assert_eq!(
+            settle_async_vectors(&mut state)[0].colors[0],
+            [1.0, 0.0, 0.0, 1.0]
+        );
+
+        let index = state.layers().index_of("route").expect("route layer");
+        state
+            .layers_mut()
+            .get_mut(index)
+            .expect("route layer")
+            .as_any_mut()
+            .downcast_mut::<VectorLayer>()
+            .expect("vector layer")
+            .style_mut()
+            .stroke_color = [0.0, 0.0, 1.0, 1.0];
+        assert_eq!(
+            settle_async_vectors(&mut state)[0].colors[0],
+            [0.0, 0.0, 1.0, 1.0]
+        );
     }
 
     #[test]
@@ -3436,7 +3522,7 @@ mod tests {
         // Mutate the style: change the fill colour.
         for layer in state.layers.iter_mut() {
             if let Some(vl) = layer.as_any_mut().downcast_mut::<VectorLayer>() {
-                vl.style.fill_color = [1.0, 0.0, 0.0, 1.0];
+                vl.style_mut().fill_color = [1.0, 0.0, 0.0, 1.0];
             }
         }
 

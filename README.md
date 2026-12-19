@@ -39,20 +39,20 @@ enabled through its feature flags and re-exported from it.
 
 ```toml
 [dependencies]
-rustial = { git = "https://github.com/federicomarcantognini/rustial.git", tag = "v0.7.0", features = ["gltf", "obj"] }
+rustial = { git = "https://github.com/federicomarcantognini/rustial.git", tag = "v0.8.0", features = ["gltf", "obj"] }
 
 # Rustial ships fixed wgpu/naga/Bevy crates under `patches/`. Cargo never applies
 # `[patch]` sections declared by dependencies, so applications must repeat this
 # block. Keep every line on the same tag as the `rustial` dependency.
 [patch.crates-io]
-wgpu = { git = "https://github.com/federicomarcantognini/rustial.git", tag = "v0.7.0" }
-naga = { git = "https://github.com/federicomarcantognini/rustial.git", tag = "v0.7.0" }
+wgpu = { git = "https://github.com/federicomarcantognini/rustial.git", tag = "v0.8.0" }
+naga = { git = "https://github.com/federicomarcantognini/rustial.git", tag = "v0.8.0" }
 # Only with the `bevy-renderer` feature (Cargo warns about unused patches otherwise):
-bevy_render  = { git = "https://github.com/federicomarcantognini/rustial.git", tag = "v0.7.0" }
-bevy_pbr     = { git = "https://github.com/federicomarcantognini/rustial.git", tag = "v0.7.0" }
+bevy_render  = { git = "https://github.com/federicomarcantognini/rustial.git", tag = "v0.8.0" }
+bevy_pbr     = { git = "https://github.com/federicomarcantognini/rustial.git", tag = "v0.8.0" }
 # Only when the application itself depends on these crates:
-bevy_egui        = { git = "https://github.com/federicomarcantognini/rustial.git", tag = "v0.7.0" }
-bevy_mod_outline = { git = "https://github.com/federicomarcantognini/rustial.git", tag = "v0.7.0" }
+bevy_egui        = { git = "https://github.com/federicomarcantognini/rustial.git", tag = "v0.8.0" }
+bevy_mod_outline = { git = "https://github.com/federicomarcantognini/rustial.git", tag = "v0.8.0" }
 ```
 
 The repository is private: Cargo must fetch through the system `git` so your

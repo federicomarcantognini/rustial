@@ -370,7 +370,7 @@ impl MapState {
             }
 
             if options.include_symbols
-                && vector_layer.style.render_mode == crate::layers::VectorRenderMode::Symbol
+                && vector_layer.style().render_mode == crate::layers::VectorRenderMode::Symbol
             {
                 if let Some(symbol_payloads) =
                     self.streamed_symbol_query_payloads.get(query_layer_id)
@@ -422,7 +422,7 @@ impl MapState {
             }
 
             if !options.include_symbols
-                && vector_layer.style.render_mode == crate::layers::VectorRenderMode::Symbol
+                && vector_layer.style().render_mode == crate::layers::VectorRenderMode::Symbol
             {
                 continue;
             }
@@ -574,7 +574,7 @@ impl MapState {
 
             // Symbol layers participate only when include_symbols is set.
             if !options.include_symbols
-                && vector_layer.style.render_mode == crate::layers::VectorRenderMode::Symbol
+                && vector_layer.style().render_mode == crate::layers::VectorRenderMode::Symbol
             {
                 continue;
             }
@@ -785,7 +785,7 @@ impl MapState {
                         }
 
                         let category =
-                            vector_render_mode_to_hit_category(&vector_layer.style.render_mode);
+                            vector_render_mode_to_hit_category(&vector_layer.style().render_mode);
 
                         let layer_id = vector_layer
                             .query_layer_id
@@ -798,7 +798,7 @@ impl MapState {
                         }
 
                         if options.include_symbols
-                            && vector_layer.style.render_mode
+                            && vector_layer.style().render_mode
                                 == crate::layers::VectorRenderMode::Symbol
                         {
                             let symbol_payloads = self.streamed_symbol_query_payloads_for(layer_id);
@@ -861,7 +861,7 @@ impl MapState {
                         }
 
                         if !options.include_symbols
-                            && vector_layer.style.render_mode
+                            && vector_layer.style().render_mode
                                 == crate::layers::VectorRenderMode::Symbol
                         {
                             priority += 1;

@@ -73,14 +73,14 @@
 //! `PreUpdate` has ticked the engine state and synced the camera.
 // ---------------------------------------------------------------------------
 
-use crate::components::VectorEntity;
+use crate::components::{MapCamera, VectorEntity};
 use crate::drape::DRAPE_RENDER_LAYER;
 use crate::materials::{
     circle::CircleUniforms,
     fill::FillUniforms,
     fill_extrusion::FillExtrusionUniforms,
     heatmap::HeatmapUniforms,
-    line::{LineUniforms, ATTRIBUTE_LINE_DATA},
+    line::{LineUniforms, ATTRIBUTE_LINE_ARROW_DIRECTION_Z, ATTRIBUTE_LINE_DATA},
     symbol::SymbolUniforms,
     DrapeMaterial, VectorCircleMaterial, VectorFillExtrusionMaterial, VectorFillMaterial,
     VectorGenericMaterial, VectorHeatmapMaterial, VectorLineMaterial, VectorSymbolMaterial,
@@ -140,7 +140,13 @@ impl VectorBatchFp {
 fn should_drape(mesh: &VectorMeshData, drape_enabled: bool) -> bool {
     let explicit_line_depth = mesh.render_mode == VectorRenderMode::Line
         && mesh.line_depth_policy != rustial_engine::OverlayDepthPolicy::DepthTest;
-    drape_enabled && mesh.render_mode.is_draped() && !explicit_line_depth
+    let has_billboard_arrows =
+        mesh.line_arrow_billboard && mesh.line_cap_joins.iter().any(|flag| *flag > 1.5);
+    drape_enabled
+        && mesh.render_mode.is_draped()
+        && !explicit_line_depth
+        && !has_billboard_arrows
+        && mesh.line_dash_count == 0
 }
 
 /// Tracks live vector entities by layer batch key.
@@ -151,6 +157,8 @@ pub struct VectorSyncState {
     fingerprints: HashMap<VectorBatchKey, VectorBatchFp>,
     /// Quantised camera origin from the previous sync.
     last_origin: [i64; 3],
+    last_line_animation_time: Option<u32>,
+    last_arrow_viewport: Option<[u32; 3]>,
 }
 
 fn batch_key(mesh: &VectorMeshData) -> VectorBatchKey {
@@ -194,6 +202,7 @@ pub fn sync_vectors(
     mut commands: Commands,
     state: Res<MapStateResource>,
     mut existing: Query<(Entity, &VectorEntity, &mut Transform)>,
+    line_entities: Query<&MeshMaterial3d<VectorLineMaterial>>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut generic_materials: ResMut<Assets<VectorGenericMaterial>>,
     mut fill_materials: ResMut<Assets<VectorFillMaterial>>,
@@ -205,10 +214,62 @@ pub fn sync_vectors(
     mut drape_materials: ResMut<Assets<DrapeMaterial>>,
     mut sync_state: ResMut<VectorSyncState>,
     detection: Res<FrameChangeDetection>,
+    cameras: Query<&Camera, With<MapCamera>>,
 ) {
     let _phase_timer = crate::systems::performance::PhaseTimer::start("sync_vectors");
-    if !detection.changed() {
+    let animation_time = state.0.line_animation_time();
+    let animation_time_bits = animation_time as f32;
+    let (viewport_width, viewport_height, pixel_ratio) = cameras
+        .iter()
+        .find_map(|camera| {
+            let physical = camera.physical_viewport_size()?;
+            let logical = camera.logical_viewport_size()?;
+            Some((
+                physical.x as f32,
+                physical.y as f32,
+                physical.y as f32 / logical.y.max(1.0),
+            ))
+        })
+        .unwrap_or((1.0, 1.0, 1.0));
+    let arrow_viewport = [
+        viewport_width.to_bits(),
+        viewport_height.to_bits(),
+        pixel_ratio.to_bits(),
+    ];
+    if !detection.changed()
+        && sync_state.last_line_animation_time == Some(animation_time_bits.to_bits())
+        && sync_state.last_arrow_viewport == Some(arrow_viewport)
+    {
         return;
+    }
+    let arrow_metrics_changed = sync_state.last_arrow_viewport != Some(arrow_viewport);
+    sync_state.last_arrow_viewport = Some(arrow_viewport);
+    let time_changed = sync_state.last_line_animation_time != Some(animation_time_bits.to_bits());
+    if time_changed || arrow_metrics_changed {
+        for material_handle in &line_entities {
+            let Some(material) = line_materials.get(&material_handle.0) else {
+                continue;
+            };
+            let animated = time_changed
+                && material.uniforms.animation.x > 0.0
+                && material.uniforms.animation.y != 0.0;
+            let billboard = arrow_metrics_changed && material.uniforms.arrow.x > 0.5;
+            if !animated && !billboard {
+                continue;
+            }
+            let Some(mut material) = line_materials.get_mut(&material_handle.0) else {
+                continue;
+            };
+            if animated {
+                material.uniforms.animation.z = animation_time_bits;
+            }
+            if billboard {
+                material.uniforms.arrow.z = viewport_width;
+                material.uniforms.arrow.w = viewport_height;
+                material.uniforms.arrow_viewport.x = pixel_ratio;
+            }
+        }
+        sync_state.last_line_animation_time = Some(animation_time_bits.to_bits());
     }
 
     let camera_origin: DVec3 = state.0.scene_world_origin();
@@ -381,6 +442,14 @@ pub fn sync_vectors(
                         })
                         .collect();
                     mesh.insert_attribute(ATTRIBUTE_LINE_DATA, line_data);
+                    mesh.insert_attribute(
+                        ATTRIBUTE_LINE_ARROW_DIRECTION_Z,
+                        build
+                            .vertices
+                            .iter()
+                            .map(|v| v.arrow_direction_z)
+                            .collect::<Vec<_>>(),
+                    );
                 }
                 mesh.insert_indices(Indices::U32(build.indices));
 
@@ -399,7 +468,12 @@ pub fn sync_vectors(
                         .id()
                 } else {
                     let material_handle = line_materials.add(VectorLineMaterial {
-                        uniforms: LineUniforms::from_engine(build.line_params),
+                        uniforms: LineUniforms::from_engine(
+                            vmesh,
+                            state.0.line_animation_time(),
+                            Vec2::new(viewport_width, viewport_height),
+                            pixel_ratio,
+                        ),
                         depth_policy: vmesh.line_depth_policy,
                     });
                     commands
@@ -771,6 +845,11 @@ mod route_line_tests {
             ..VectorMeshData::default()
         };
         assert!(should_drape(&depth_test, true));
+        let dashed = VectorMeshData {
+            line_dash_count: 2,
+            ..depth_test.clone()
+        };
+        assert!(!should_drape(&dashed, true));
 
         for policy in [
             rustial_engine::OverlayDepthPolicy::DepthTestWithBias,
@@ -786,6 +865,21 @@ mod route_line_tests {
                 "{policy:?} must reach VectorLineMaterial's depth pipeline"
             );
         }
+
+        let configured_without_arrows = VectorMeshData {
+            render_mode: VectorRenderMode::Line,
+            line_arrow_billboard: true,
+            ..VectorMeshData::default()
+        };
+        assert!(should_drape(&configured_without_arrows, true));
+
+        let billboard_arrows = VectorMeshData {
+            render_mode: VectorRenderMode::Line,
+            line_arrow_billboard: true,
+            line_cap_joins: vec![2.0, 2.0, 2.0],
+            ..VectorMeshData::default()
+        };
+        assert!(!should_drape(&billboard_arrows, true));
     }
 
     #[test]

@@ -58,6 +58,7 @@ pub struct FillPatternVertex {
 /// - `2`: `line_normal`   (`vec2<f32>`)
 /// - `3`: `line_distance` (`f32`)
 /// - `4`: `cap_join`      (`f32`)
+/// - `5`: `arrow_direction_z` (`f32`)
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
 pub struct LineVertex {
@@ -65,13 +66,16 @@ pub struct LineVertex {
     pub position: [f32; 3],
     /// Per-vertex linear RGBA.
     pub color: [f32; 4],
-    /// Extrusion normal `[nx, ny]` perpendicular to the centreline.
+    /// Extrusion normal `[nx, ny]` perpendicular to the centreline; billboard
+    /// arrow vertices instead carry the route tangent's XY components.
     pub line_normal: [f32; 2],
     /// Distance along centreline (world-space meters).
     pub line_distance: f32,
     /// Cap/join flag: `1.0` for SDF round cap/join fan vertices,
     /// `0.0` for ribbon body.
     pub cap_join: f32,
+    /// Billboard arrow direction's Z component.
+    pub arrow_direction_z: f32,
 }
 
 // ---------------------------------------------------------------------------
@@ -87,6 +91,7 @@ pub struct LineVertex {
 /// - `3`: `line_distance` (`f32`)
 /// - `4`: `cap_join`      (`f32`)
 /// - `5`: `uv`            (`vec2<f32>`)
+/// - `6`: `arrow_direction_z` (`f32`)
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
 pub struct LinePatternVertex {
@@ -94,7 +99,8 @@ pub struct LinePatternVertex {
     pub position: [f32; 3],
     /// Per-vertex linear RGBA (tint fallback).
     pub color: [f32; 4],
-    /// Extrusion normal perpendicular to the centreline.
+    /// Extrusion normal perpendicular to the centreline, or route tangent XY
+    /// for billboard arrow vertices.
     pub line_normal: [f32; 2],
     /// Distance along centreline (world-space meters).
     pub line_distance: f32,
@@ -102,6 +108,8 @@ pub struct LinePatternVertex {
     pub cap_join: f32,
     /// Pattern UV.  `u` = distance / pattern width, `v` = 0..1 across width.
     pub uv: [f32; 2],
+    /// Billboard arrow direction's Z component.
+    pub arrow_direction_z: f32,
 }
 
 // ---------------------------------------------------------------------------
@@ -211,10 +219,10 @@ mod tests {
     fn vertex_sizes_match_documented_layouts() {
         assert_eq!(std::mem::size_of::<FillVertex>(), 12 + 16);
         assert_eq!(std::mem::size_of::<FillPatternVertex>(), 12 + 16 + 8);
-        assert_eq!(std::mem::size_of::<LineVertex>(), 12 + 16 + 8 + 4 + 4);
+        assert_eq!(std::mem::size_of::<LineVertex>(), 12 + 16 + 8 + 4 + 4 + 4);
         assert_eq!(
             std::mem::size_of::<LinePatternVertex>(),
-            12 + 16 + 8 + 4 + 4 + 8
+            12 + 16 + 8 + 4 + 4 + 8 + 4
         );
         assert_eq!(std::mem::size_of::<CircleVertex>(), 12 + 8 + 16 + 16 + 16);
         assert_eq!(std::mem::size_of::<HeatmapVertex>(), 12 + 8 + 16);

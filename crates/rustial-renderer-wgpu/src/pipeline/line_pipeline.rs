@@ -9,15 +9,25 @@ use crate::pipeline::uniforms::ViewProjUniform;
 use rustial_engine::OverlayDepthPolicy;
 
 /// Per-batch line style uniform shared by the solid and patterned line
-/// shaders: `[dash_length, gap_length, cap_round, 0]`.
+/// shaders.
 ///
 /// Line style is a property of each line layer, so it lives in its own
 /// small per-batch buffer instead of the frame-global `ViewProjUniform`.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
 pub struct LineStyleUniform {
-    /// `[dash_length, gap_length, cap_round, 0]` in world-space meters.
+    /// `[first_dash, first_gap, cap_round, 0]` in projected metres.
     pub params: [f32; 4],
+    /// First four projected-metre dash/gap lengths.
+    pub dash_pattern_0: [f32; 4],
+    /// Next four projected-metre dash/gap lengths.
+    pub dash_pattern_1: [f32; 4],
+    /// `[entry_count, flow_speed_mps, animation_time_seconds, 0]`.
+    pub animation: [f32; 4],
+    /// `[billboard_enabled, logical_size_px, physical_viewport_width, physical_viewport_height]`.
+    pub arrow: [f32; 4],
+    /// X is physical pixels per logical pixel.
+    pub arrow_viewport: [f32; 4],
 }
 
 /// The dedicated line rendering pipeline.
@@ -65,7 +75,7 @@ impl LinePipeline {
                 label: Some("line_style_bgl"),
                 entries: &[wgpu::BindGroupLayoutEntry {
                     binding: 0,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
                     ty: wgpu::BindingType::Buffer {
                         ty: wgpu::BufferBindingType::Uniform,
                         has_dynamic_offset: false,

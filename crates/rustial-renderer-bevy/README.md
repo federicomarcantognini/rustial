@@ -104,6 +104,77 @@ separated level tags. Attach `IndoorFloorPicker::new(&building)` to a Bevy UI
 `Node` to create level buttons. Read its selected level and apply it to the
 building and active style filter in a host system.
 
+## Geographic UI markers
+
+Attach `GeoUiMarker` to a root Bevy UI `Node` to place that node and its
+children at a `GeoCoord`. Rustial updates the root's absolute `left`/`top`
+values against the current map camera and viewport before Bevy UI layout. The
+geographic point is the root node's top-left; use `with_offset_px` to position
+the node around it. Each marker remains its own ECS entity, so picking events
+are delivered to the corresponding marker rather than a shared batch.
+
+```rust,no_run
+use bevy::picking::events::{PointerClick, PointerOver};
+use bevy::prelude::*;
+use rustial_engine::GeoCoord;
+use rustial_renderer_bevy::{GeoUiMarker, RustialBevyPlugin};
+
+fn spawn_marker(mut commands: Commands) {
+    commands
+        .spawn((
+            Node {
+                width: Val::Px(36.0),
+                height: Val::Px(36.0),
+                ..default()
+            },
+            BackgroundColor(Color::srgb(0.9, 0.2, 0.1)),
+            GeoUiMarker::new(GeoCoord::from_lat_lon(48.8566, 2.3522))
+                .with_offset_px(Vec2::new(-18.0, -36.0)),
+            Pickable::default(),
+        ))
+        .observe(|_: On<PointerClick>| println!("map marker clicked"))
+        .observe(|_: On<PointerOver>| println!("map marker hovered"));
+}
+```
+
+This uses Bevy 0.20's concrete event types (`PointerClick` and `PointerOver`).
+The host must enable Bevy's `ui` feature and install the UI and picking plugins;
+`DefaultPlugins` does so when the `ui`/picking features are enabled. If building
+a custom plugin set, install `UiPlugin` and `DefaultPickingPlugins` (and keep
+the `ui_picking` backend feature enabled). Markers draw over the scene by
+default. Call `with_occlusion()` to hide the UI tree (including from picking)
+when the anchor is behind map ground or a mesh tagged with
+`GeoUiMarkerOccluder`. Tag the opaque `Mesh3d` entities that should obstruct
+markers; this tests the anchor against CPU geometry, not individual UI
+pixels or the GPU depth buffer. To mirror Rustial's map-label collision visibility, use
+`GeoUiMarker::with_collision_label(layer_name, feature_id)` matching a
+`MapLabelLayer` name and `MapLabel.id`; the marker hides when that engine label
+is collision-hidden. For UI-only content, submit a `MapLabel::for_ui` with
+the node's logical-pixel bounds relative to its anchor. For example, a 36×36
+pill offset by `(-18, -36)` reserves `[-18, -36, 18, 0]`. This rectangle
+competes with map text and other markers without rendering a duplicate label.
+
+## Screen-facing line direction arrows
+
+Line direction arrows are ground-plane triangles by default. To keep the route
+arrows screen-facing and fixed in logical pixels while zooming and rotating the
+map, opt into billboard mode on the engine style:
+
+```rust,no_run
+use rustial_engine::VectorStyle;
+
+let route_style = VectorStyle::line([0.1, 0.5, 0.9, 1.0], 4.0)
+    .with_direction_arrows(72.0, 12.0)
+    .with_screen_facing_direction_arrows();
+```
+
+The shared engine line mesh carries the route anchor and projected tangent;
+Bevy and WGPU apply the same viewport-space triangle expansion in their line
+vertex shaders. Billboard arrows use the direct depth-tested line pass in Bevy
+rather than the offscreen terrain-drape pass. The engine still samples terrain
+elevations into the line geometry, and the layer's configured depth policy is
+preserved (the default depth-test policy keeps terrain occlusion).
+
 ## SVG symbol icons
 
 `SymbolIconProvider::register_svg` rasterizes SVG bytes directly into the

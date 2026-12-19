@@ -14,6 +14,7 @@
 //! | [`MapStateResource`] | Map handle (`Deref` â†’ [`MapState`](rustial_engine::MapState)) |
 //! | [`RustialSet`] | Schedule hooks (`Host` â†’ `Engine` â†’ `PostEngine`, `AfterUpload`) |
 //! | [`components::MapEntity`] + [`components::GeoTransform`] | Place Bevy entities on the map |
+//! | [`components::GeoUiMarker`] | Place pickable Bevy UI node trees at geographic coordinates |
 //! | [`PainterSet`] | Pass ordering within Update/PostUpdate |
 //!
 //! Mutate the map in [`RustialSet::Host`] (or earlier). Do **not** depend on
@@ -67,8 +68,9 @@ pub(crate) mod tile_fog_material;
 
 pub use attribution::{AttributionOverlay, AttributionPlugin, AttributionSources};
 pub use components::{
-    GeoAltitudeMode, GeoFrame, GeoFrameAxes, GeoTransform, HillshadeEntity, MapCamera, MapEntity,
-    PlaceholderEntity, SymbolIconEntity, SymbolTextEntity, TerrainEntity, TileEntity,
+    GeoAltitudeMode, GeoFrame, GeoFrameAxes, GeoTransform, GeoUiLabelRef, GeoUiMarker,
+    GeoUiMarkerOccluder, HillshadeEntity, MapCamera, MapEntity, PlaceholderEntity,
+    SymbolIconEntity, SymbolTextEntity, TerrainEntity, TileEntity,
 };
 pub use indoor::IndoorFloorPicker;
 pub use painter::{PainterSet, TerrainInteractionBuffersResource};
@@ -93,11 +95,12 @@ pub mod prelude {
     pub use crate::{
         default_plugins, geo_to_vec3, AltitudeMode, AttributionOverlay, AttributionPlugin,
         AttributionSources, CooperativeGestureStatus, CooperativeGestures, CooperativePromptKind,
-        DebugConfig, GeoAltitudeMode, GeoFrame, GeoFrameAxes, GeoTransform, HillshadeEntity,
-        IndoorFloorPicker, MapCamera, MapEntity, MapInputEnabled, MapStateResource, PainterSet,
-        PerformanceTraceSnapshot, PerformanceTraceState, PlaceholderEntity, RustialBevyConfig,
-        RustialBevyPlugin, RustialDirectionalLight, RustialFillLight, RustialSet,
-        SymbolIconProvider, SymbolIconTexture, SymbolIconTextureError, TerrainEntity, TileEntity,
+        DebugConfig, GeoAltitudeMode, GeoFrame, GeoFrameAxes, GeoTransform, GeoUiLabelRef,
+        GeoUiMarker, GeoUiMarkerOccluder, HillshadeEntity, IndoorFloorPicker, MapCamera, MapEntity,
+        MapInputEnabled, MapStateResource, PainterSet, PerformanceTraceSnapshot,
+        PerformanceTraceState, PlaceholderEntity, RustialBevyConfig, RustialBevyPlugin,
+        RustialDirectionalLight, RustialFillLight, RustialSet, SymbolIconProvider,
+        SymbolIconTexture, SymbolIconTextureError, TerrainEntity, TileEntity,
     };
 
     #[cfg(feature = "http-tiles")]

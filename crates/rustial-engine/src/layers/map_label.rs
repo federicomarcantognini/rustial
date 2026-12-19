@@ -32,6 +32,9 @@ pub struct MapLabel {
     /// Opacity of an optional always-on-top copy when depth-tested text is
     /// occluded. Zero disables the fallback; non-zero values are in `[0, 1]`.
     pub occluded_opacity: f32,
+    /// Optional placement-only rectangle `[left, top, right, bottom]` in
+    /// viewport logical pixels relative to the anchor, with Y pointing down.
+    pub ui_bounds_px: Option<[f32; 4]>,
 }
 
 impl MapLabel {
@@ -47,14 +50,36 @@ impl MapLabel {
             halo_color: [0.0, 0.0, 0.0, 1.0],
             priority: 0,
             occluded_opacity: 0.0,
+            ui_bounds_px: None,
         }
+    }
+
+    /// Reserve collision space for host-drawn UI without drawing a map label.
+    ///
+    /// Bounds use viewport logical pixels relative to the geographic anchor,
+    /// in `[left, top, right, bottom]` order. Validated by [`MapLabelLayer`].
+    pub fn for_ui(id: impl Into<String>, anchor: GeoCoord, bounds_px: [f32; 4]) -> Self {
+        let mut label = Self::new(id, anchor, "");
+        label.ui_bounds_px = Some(bounds_px);
+        label
     }
 
     fn validate(&self) -> Result<(), MapLabelError> {
         if self.id.trim().is_empty() {
             return Err(MapLabelError::EmptyIdentity);
         }
-        if self.text.is_empty() {
+        if let Some([left, top, right, bottom]) = self.ui_bounds_px {
+            if ![left, top, right, bottom]
+                .iter()
+                .all(|edge| edge.is_finite())
+                || left >= right
+                || top >= bottom
+            {
+                return Err(MapLabelError::InvalidUiBounds {
+                    id: self.id.clone(),
+                });
+            }
+        } else if self.text.is_empty() {
             return Err(MapLabelError::EmptyText {
                 id: self.id.clone(),
             });
@@ -101,6 +126,9 @@ impl MapLabel {
         hash_color(&self.halo_color, &mut hasher);
         self.priority.hash(&mut hasher);
         self.occluded_opacity.to_bits().hash(&mut hasher);
+        self.ui_bounds_px
+            .map(|bounds| bounds.map(f32::to_bits))
+            .hash(&mut hasher);
         hasher.finish()
     }
 }
@@ -143,6 +171,12 @@ pub enum MapLabelError {
     #[error("map label `{id}` must contain text")]
     EmptyText {
         /// Invalid label identity.
+        id: String,
+    },
+    /// A placement-only UI rectangle must be finite and have positive area.
+    #[error("map label `{id}` must have finite UI bounds with positive area")]
+    InvalidUiBounds {
+        /// Rejected label identity.
         id: String,
     },
     /// An icon image identifier cannot be empty.
@@ -236,8 +270,13 @@ impl MapLabelLayer {
                     placement_group_id: id.clone(),
                     placement: crate::symbols::SymbolPlacement::Point,
                     anchor: label.anchor,
-                    text: Some(label.text.clone()),
-                    icon_image: label.icon_image.clone(),
+                    text: label.ui_bounds_px.is_none().then(|| label.text.clone()),
+                    icon_image: label
+                        .ui_bounds_px
+                        .is_none()
+                        .then(|| label.icon_image.clone())
+                        .flatten(),
+                    ui_bounds_px: label.ui_bounds_px,
                     font_stack: "sans-serif".to_owned(),
                     cross_tile_id: id,
                     rotation_rad: 0.0,

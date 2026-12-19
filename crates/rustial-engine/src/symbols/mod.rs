@@ -647,6 +647,8 @@ impl SymbolAssetRegistry {
 /// Candidate symbol generated from a symbol layer before placement.
 #[derive(Debug, Clone)]
 pub struct SymbolCandidate {
+    /// Optional placement-only `[left, top, right, bottom]` screen-pixel bounds.
+    pub ui_bounds_px: Option<[f32; 4]>,
     /// Stable per-feature candidate id used for fade persistence.
     pub id: String,
     /// Originating style/runtime layer id, when known.
@@ -931,6 +933,7 @@ impl PlacedSymbol {
     /// Asset dependencies required by this placed symbol.
     pub fn dependencies(&self) -> SymbolAssetDependencies {
         SymbolCandidate {
+            ui_bounds_px: None,
             id: self.id.clone(),
             layer_id: self.layer_id.clone(),
             source_id: self.source_id.clone(),
@@ -1073,7 +1076,10 @@ impl SymbolPlacementEngine {
             );
             let mut chosen = None;
             for candidate in &variants {
-                if candidate.text.is_none() && candidate.icon_image.is_none() {
+                if candidate.text.is_none()
+                    && candidate.icon_image.is_none()
+                    && candidate.ui_bounds_px.is_none()
+                {
                     continue;
                 }
                 for anchor in anchors.iter().copied() {
@@ -1612,6 +1618,20 @@ fn candidate_collision_boxes(
     meters_per_pixel: f64,
 ) -> Vec<SymbolCollisionBox> {
     let world = projection.project(&candidate.anchor);
+    if let Some([left, top, right, bottom]) = candidate.ui_bounds_px {
+        let x = world.position.x;
+        let y = world.position.y;
+        return vec![SymbolCollisionBox {
+            min: [
+                x + f64::from(left) * meters_per_pixel,
+                y - f64::from(bottom) * meters_per_pixel,
+            ],
+            max: [
+                x + f64::from(right) * meters_per_pixel,
+                y - f64::from(top) * meters_per_pixel,
+            ],
+        }];
+    }
     let effective_offset = resolve_symbol_offset(
         anchor_mode,
         candidate.offset_px,
@@ -2201,6 +2221,7 @@ mod tests {
 
     fn candidate(id: &str, lon: f64, text: &str) -> SymbolCandidate {
         SymbolCandidate {
+            ui_bounds_px: None,
             id: id.into(),
             layer_id: Some("symbols".into()),
             source_id: Some("source".into()),
@@ -2633,6 +2654,7 @@ mod tests {
         let mut engine = SymbolPlacementEngine::new();
         let placed = engine.place_candidates(
             &[SymbolCandidate {
+                ui_bounds_px: None,
                 id: "icon".into(),
                 layer_id: Some("symbols".into()),
                 source_id: Some("source".into()),

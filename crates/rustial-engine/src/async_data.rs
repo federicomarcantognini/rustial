@@ -426,8 +426,10 @@ pub struct MvtDecodeOutput {
 pub struct VectorCacheKey {
     /// Layer identifier (name or style layer id).
     pub layer_id: String,
-    /// Data generation counter.
+    /// Process-unique feature data revision.
     pub data_generation: u64,
+    /// Process-unique style revision.
+    pub style_revision: u64,
     /// Feature-state generation when the style reads mutable feature state.
     pub feature_state_generation: u64,
     /// Fingerprint of elevation samples / flat-map fallback used for tessellation.
@@ -453,6 +455,8 @@ pub struct VectorBucketKey {
     pub tile: TileId,
     /// Data generation counter for cache invalidation.
     pub data_generation: u64,
+    /// Process-unique style revision of the owning layer.
+    pub style_revision: u64,
     /// Feature-state generation when the style reads mutable feature state.
     pub feature_state_generation: u64,
     /// Fingerprint of elevation samples / flat-map fallback used for tessellation.
@@ -779,8 +783,6 @@ pub(crate) struct AsyncDataPipeline {
     /// bucket results change. Lets `MapState` keep stable vector output Arcs
     /// instead of cloning cached meshes and symbol candidates every frame.
     vector_cache_version: u64,
-    next_vector_generation: u64,
-    layer_generations: HashMap<String, u64>,
     // Per-tile vector bucket state
     pending_buckets: Vec<PendingVectorBucketTask>,
     bucket_cache: HashMap<VectorBucketKey, (VectorMeshData, Vec<SymbolCandidate>)>,
@@ -806,8 +808,6 @@ impl AsyncDataPipeline {
             active_terrain_tiles: None,
             vector_cache: HashMap::new(),
             vector_cache_version: 0,
-            next_vector_generation: 1,
-            layer_generations: HashMap::new(),
             pending_buckets: Vec::new(),
             bucket_cache: HashMap::new(),
             pending_decodes: Vec::new(),
@@ -1004,27 +1004,6 @@ impl AsyncDataPipeline {
         self.terrain_cache_version
     }
 
-    // -- Vector generation tracking ---------------------------------------
-
-    pub(crate) fn layer_generation(&mut self, layer_id: &str, features_changed: bool) -> u64 {
-        if features_changed {
-            let gen = self.next_vector_generation;
-            self.next_vector_generation += 1;
-            self.layer_generations.insert(layer_id.to_owned(), gen);
-            gen
-        } else {
-            self.layer_generations
-                .get(layer_id)
-                .copied()
-                .unwrap_or_else(|| {
-                    let gen = self.next_vector_generation;
-                    self.next_vector_generation += 1;
-                    self.layer_generations.insert(layer_id.to_owned(), gen);
-                    gen
-                })
-        }
-    }
-
     /// Returns `true` iff the pipeline already holds a finished or pending
     /// result for the given vector cache key.  Lets callers skip cloning large
     /// feature collections and terrain sample vectors on stable frames.
@@ -1135,8 +1114,6 @@ impl AsyncDataPipeline {
         if self.vector_cache.len() != prev_len {
             self.vector_cache_version = self.vector_cache_version.wrapping_add(1);
         }
-        self.layer_generations
-            .retain(|id, _| active_set.contains(id.as_str()));
     }
 
     /// Clear all cached vector, tile decode, and bucket tessellation data.
@@ -1146,7 +1123,6 @@ impl AsyncDataPipeline {
         self.pending_buckets.clear();
         self.pending_decodes.clear();
         self.pending_vector.clear();
-        self.layer_generations.clear();
         self.vector_cache_version = self.vector_cache_version.wrapping_add(1);
     }
 
@@ -1155,11 +1131,6 @@ impl AsyncDataPipeline {
     #[inline]
     pub(crate) fn vector_cache_version(&self) -> u64 {
         self.vector_cache_version
-    }
-
-    #[cfg(test)]
-    pub(crate) fn current_layer_generation(&self, layer_id: &str) -> Option<u64> {
-        self.layer_generations.get(layer_id).copied()
     }
 
     // -- Per-tile vector buckets ------------------------------------------
@@ -1176,6 +1147,7 @@ impl AsyncDataPipeline {
         &mut self,
         layer_id: &str,
         data_generation: u64,
+        style_revision: u64,
         projection: CameraProjection,
         meters_per_pixel: f64,
         style: &VectorStyle,
@@ -1189,6 +1161,7 @@ impl AsyncDataPipeline {
         self.dispatch_vector_buckets_with_budget(
             layer_id,
             data_generation,
+            style_revision,
             projection,
             meters_per_pixel,
             style,
@@ -1217,6 +1190,7 @@ impl AsyncDataPipeline {
         &mut self,
         layer_id: &str,
         data_generation: u64,
+        style_revision: u64,
         projection: CameraProjection,
         meters_per_pixel: f64,
         style: &VectorStyle,
@@ -1242,6 +1216,7 @@ impl AsyncDataPipeline {
                     .get(tile)
                     .copied()
                     .unwrap_or(data_generation),
+                style_revision,
                 feature_state_generation: tile_feature_state_generations
                     .get(tile)
                     .copied()
@@ -1291,6 +1266,7 @@ impl AsyncDataPipeline {
                     cache_key: VectorCacheKey {
                         layer_id: task_key.layer_id.clone(),
                         data_generation: task_key.data_generation,
+                        style_revision: task_key.style_revision,
                         feature_state_generation: task_key.feature_state_generation,
                         elevation_fingerprint: task_key.elevation_fingerprint,
                         projection: task_key.projection,
@@ -1432,9 +1408,11 @@ impl AsyncDataPipeline {
     /// Only buckets whose tile is in `visible_tiles` are included in the
     /// output.  Buckets for off-screen tiles remain in the cache for reuse
     /// when the camera pans back.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn collect_vector_buckets(
         &self,
         layer_id: &str,
+        style_revision: u64,
         elevation_fingerprint: u64,
         feature_state_generation: u64,
         tile_feature_state_generations: &HashMap<TileId, u64>,
@@ -1448,6 +1426,7 @@ impl AsyncDataPipeline {
                 layer_id: layer_id.to_owned(),
                 tile: *tile,
                 data_generation: *data_generation,
+                style_revision,
                 feature_state_generation: tile_feature_state_generations
                     .get(tile)
                     .copied()
@@ -1813,6 +1792,7 @@ mod tests {
         let key = VectorCacheKey {
             layer_id: "test".into(),
             data_generation: 1,
+            style_revision: 0,
             feature_state_generation: 0,
             elevation_fingerprint: 0,
             projection: CameraProjection::WebMercator,
@@ -1900,6 +1880,7 @@ mod tests {
         let key = VectorCacheKey {
             layer_id: "line".to_owned(),
             data_generation: 1,
+            style_revision: 0,
             feature_state_generation: 7,
             elevation_fingerprint: 0,
             projection: CameraProjection::WebMercator,
@@ -2040,22 +2021,6 @@ mod tests {
         state.set_camera_distance(1_000.0);
         state.update();
         assert!(state.zoom_level() <= 22);
-    }
-
-    #[test]
-    fn layer_generation_tracking() {
-        let pool: Arc<dyn DataTaskPool> = Arc::new(ThreadDataTaskPool::new());
-        let mut pipeline = AsyncDataPipeline::new(pool);
-
-        let gen1 = pipeline.layer_generation("layer-a", false);
-        let gen2 = pipeline.layer_generation("layer-a", false);
-        assert_eq!(gen1, gen2);
-
-        let gen3 = pipeline.layer_generation("layer-a", true);
-        assert!(gen3 > gen2);
-
-        let gen4 = pipeline.layer_generation("layer-a", false);
-        assert_eq!(gen3, gen4);
     }
 
     #[test]
@@ -2339,6 +2304,7 @@ mod tests {
         pipeline.dispatch_vector_buckets(
             "test-layer",
             1,
+            0,
             CameraProjection::WebMercator,
             1.0,
             &VectorStyle::default(),
@@ -2362,6 +2328,7 @@ mod tests {
         // Collect only tile_a
         let (meshes_a, _) = pipeline.collect_vector_buckets(
             "test-layer",
+            0,
             elevation_fingerprint,
             0,
             &HashMap::new(),
@@ -2373,6 +2340,7 @@ mod tests {
         // Collect only tile_b
         let (meshes_b, _) = pipeline.collect_vector_buckets(
             "test-layer",
+            0,
             elevation_fingerprint,
             0,
             &HashMap::new(),
@@ -2384,6 +2352,7 @@ mod tests {
         // Collect both
         let (meshes_both, _) = pipeline.collect_vector_buckets(
             "test-layer",
+            0,
             elevation_fingerprint,
             0,
             &HashMap::new(),
@@ -2446,6 +2415,7 @@ mod tests {
         pipeline.dispatch_vector_buckets_with_budget(
             "line",
             1,
+            0,
             CameraProjection::WebMercator,
             1.0,
             &style,
@@ -2474,6 +2444,7 @@ mod tests {
         let (meshes, _) = pipeline.collect_vector_buckets(
             "line",
             0,
+            0,
             9,
             &tile_feature_state_generations,
             CameraProjection::WebMercator,
@@ -2484,6 +2455,7 @@ mod tests {
 
         let (stale_meshes, _) = pipeline.collect_vector_buckets(
             "line",
+            0,
             0,
             10,
             &HashMap::new(),
@@ -2511,6 +2483,7 @@ mod tests {
         pipeline.dispatch_vector_buckets(
             "layer",
             1,
+            0,
             CameraProjection::WebMercator,
             1.0,
             &VectorStyle::default(),
@@ -2525,6 +2498,7 @@ mod tests {
         pipeline.dispatch_vector_buckets(
             "layer",
             1,
+            0,
             CameraProjection::WebMercator,
             1.0,
             &VectorStyle::default(),
@@ -2559,6 +2533,7 @@ mod tests {
         pipeline.dispatch_vector_buckets(
             "layer",
             1,
+            0,
             CameraProjection::WebMercator,
             1.0,
             &VectorStyle::default(),
@@ -2582,6 +2557,7 @@ mod tests {
         pipeline.dispatch_vector_buckets(
             "layer",
             1,
+            0,
             CameraProjection::WebMercator,
             1.0,
             &VectorStyle::default(),
@@ -2607,6 +2583,7 @@ mod tests {
             layer_id: "keep".into(),
             tile,
             data_generation: 1,
+            style_revision: 0,
             feature_state_generation: 0,
             elevation_fingerprint: 0,
             projection: CameraProjection::WebMercator,
@@ -2615,6 +2592,7 @@ mod tests {
             layer_id: "remove".into(),
             tile,
             data_generation: 1,
+            style_revision: 0,
             feature_state_generation: 0,
             elevation_fingerprint: 0,
             projection: CameraProjection::WebMercator,
@@ -2647,6 +2625,7 @@ mod tests {
                     layer_id: "layer".into(),
                     tile: *tile,
                     data_generation: 1,
+                    style_revision: 0,
                     feature_state_generation: 0,
                     elevation_fingerprint: 0,
                     projection: CameraProjection::WebMercator,
@@ -2684,6 +2663,7 @@ mod tests {
                     layer_id: "layer".into(),
                     tile: *tile,
                     data_generation: 1,
+                    style_revision: 0,
                     feature_state_generation: 0,
                     elevation_fingerprint: 0,
                     projection: CameraProjection::WebMercator,
@@ -2694,6 +2674,7 @@ mod tests {
 
         let (meshes, _) = pipeline.collect_vector_buckets(
             "layer",
+            0,
             0,
             0,
             &HashMap::new(),

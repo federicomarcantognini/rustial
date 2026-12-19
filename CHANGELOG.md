@@ -7,6 +7,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-19
+
+### Added
+- Data-driven vector stroke color, width, and opacity, with explicit
+  `Srgba` and `LinearRgba` constructors for authored colors.
+- Geographic conversion from and to a Bevy `GeoFrame`'s local coordinates,
+  inherent vector-layer names, and prefix-based layer removal.
+- Pickable Bevy UI markers anchored to geographic points, with optional
+  map-label collision binding and anchor occlusion.
+- Line dash sequences, round dash caps for dotted strokes, ground-metre
+  widths, and host-controlled playback time for animated dash flow.
+- Optional screen-facing, constant-size route arrows in Bevy and WGPU.
+
+### Changed
+- **Breaking:** `VectorLayer::style` is now private. Read it with `style()` and change it
+  with `set_style()` or `style_mut()`; both invalidate cached tessellation.
+- **Breaking:** Callers using public struct literals for `VectorStyle`,
+  `VectorMeshData`, `LineStyleLayer`, `MapLabel`, or `SymbolCandidate` need to
+  initialize the new fields; prefer the constructors where available.
+- `VectorLayer::data_generation()` and the new `style_revision()` are
+  process-unique revisions instead of per-layer counters starting at zero.
+
+### Fixed
+- Replacing a vector layer with a new layer of the same name no longer reuses
+  the previous layer's cached geometry on the async pipeline, so every feature
+  of the replacement draws.
+- Style and paint-expression changes now re-tessellate vector layers on both
+  the sync and async pipelines, including streamed per-tile buckets.
+- Style-document updates of a vector layer now always replace its features and
+  invalidate cached geometry.
+
 ## [0.7.0] - 2026-12-18
 
 ### Added

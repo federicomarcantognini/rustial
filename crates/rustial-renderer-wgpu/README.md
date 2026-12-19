@@ -6,3 +6,9 @@ This crate consumes retained frame output from `rustial-engine` and renders the
 map through WGPU for native and WebGPU-capable targets.
 
 See the workspace README for project-level usage and release notes.
+
+The shared engine `VectorStyle` can opt line arrows into screen-facing
+billboards with `.with_direction_arrows(spacing_px, size_px)` followed by
+`.with_screen_facing_direction_arrows()`. Spacing and size are logical pixels;
+the renderer applies the current output pixel ratio. Ground-plane arrows
+remain the default.
