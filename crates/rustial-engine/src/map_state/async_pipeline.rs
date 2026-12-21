@@ -94,10 +94,8 @@ impl MapState {
             let viewport_bounds = self.viewport_bounds;
 
             let covering_params = self.covering_tile_params();
-            let parallel_frustum = self.parallel_tile_frustum();
+            let raster_cover = self.raster_cover_view();
             let shared_covering_tiles = self.cached_shared_covering_tiles(covering_params.as_ref());
-            let pending_async_covering =
-                self.async_pipeline.is_some() && self.covering_tiles_task.is_some();
             let raster_budget = self.request_coordinator.budget_for(SourcePriority::Raster);
             let churn_rate = self.churn_rate_per_second();
             let raster_budget = if churn_rate > 32.0 && raster_budget != usize::MAX {
@@ -123,26 +121,13 @@ impl MapState {
                         }
                         tile_layer.set_selection_config(selection);
 
-                        if let Some(frustum) = parallel_frustum.as_ref() {
-                            tile_layer.update_with_parallel_view(frustum, zoom_level, camera_world);
-                        } else if let Some(tiles) = shared_covering_tiles.as_deref() {
-                            tile_layer.update_with_preselected_covering_tiles(tiles, camera_world);
-                        } else if pending_async_covering {
-                            // While the background covering traversal is still
-                            // running and no cached covering exists yet, avoid
-                            // expensive inline covering traversal and keep
-                            // raster selection safe via the view fallback.
-                            tile_layer.update_with_view(
-                                &viewport_bounds,
+                        if let Some((frustum, perspective)) = &raster_cover {
+                            tile_layer.update_with_raster_cover(
+                                frustum,
                                 zoom_level,
                                 camera_world,
-                                camera_distance,
-                                flat_view.as_ref(),
+                                perspective.as_ref(),
                             );
-                        } else if let (Some(frustum), Some((ref cam, ref opts))) =
-                            (self.frustum.as_ref(), covering_params.as_ref())
-                        {
-                            tile_layer.update_with_covering(frustum, cam, opts, camera_world);
                         } else {
                             tile_layer.update_with_view(
                                 &viewport_bounds,

@@ -934,6 +934,123 @@ mod tests {
     }
 
     #[test]
+    fn tilted_perspective_raster_preserves_coverage_within_each_layer_budget() {
+        const WIDTH: u32 = 1920;
+        const HEIGHT: u32 = 1080;
+        for use_async in [false, true] {
+            let mut state = MapState::new();
+            state.set_coordinator_config(CoordinatorConfig {
+                global_request_budget: 0,
+                ..CoordinatorConfig::default()
+            });
+            if use_async {
+                state.set_task_pool(Arc::new(ThreadDataTaskPool::new()));
+            }
+            state.set_viewport(WIDTH, HEIGHT);
+            state.set_camera_distance(300.0);
+            state.set_camera_yaw(37.0_f64.to_radians());
+            state.set_camera_pitch(73.0_f64.to_radians());
+            let layers = [
+                ("base", 256, 48, 48, 12, 18),
+                ("overlay", 48, 32, 16, 0, 15),
+            ];
+            for (name, cache, draw_budget, _, min_zoom, max_zoom) in layers {
+                let source = StaticVectorTileSource {
+                    queued: Mutex::default(),
+                    response: TileResponse::from_data(
+                        dummy_raster_tile_data().expect("raster tile data"),
+                    ),
+                };
+                state.push_layer(Box::new(TileLayer::new_with_selection_config(
+                    name,
+                    Box::new(source),
+                    cache,
+                    TileSelectionConfig {
+                        visible_tile_budget: 128,
+                        max_visible_per_frame: draw_budget,
+                        max_requests_per_frame: 128,
+                        source_min_zoom: min_zoom,
+                        source_max_zoom: max_zoom,
+                        ..TileSelectionConfig::default()
+                    },
+                )));
+            }
+
+            for lon in [7.921, 8.921] {
+                state.set_camera_target(GeoCoord::from_lat_lon(46.4182, lon));
+                state.update();
+                let vp = state.camera().absolute_view_projection_matrix();
+                let samples: Vec<_> = viewport_sample_points(f64::from(WIDTH), f64::from(HEIGHT))
+                    .into_iter()
+                    .filter_map(|(x, y)| {
+                        let hit = state.camera().screen_to_world_on_ground(x, y)?;
+                        let clip = vp * hit.position.extend(1.0);
+                        (clip.w > 0.0 && (0.0..=clip.w).contains(&clip.z)).then_some((
+                            x,
+                            y,
+                            WebMercator::unproject(&hit),
+                        ))
+                    })
+                    .collect();
+                assert!(samples.len() >= 28);
+                let assert_covers = |name: &str, tiles: &HashSet<TileId>, max_zoom| {
+                    for &(x, y, geo) in &samples {
+                        let mut tile = rustial_math::geo_to_tile(&geo, max_zoom).tile_id();
+                        while !tiles.contains(&tile) {
+                            tile = tile.parent().unwrap_or_else(|| {
+                                panic!(
+                                    "uncovered ground ({x}, {y}) in {name}, lon={lon}, async={use_async}"
+                                )
+                            });
+                        }
+                    }
+                };
+                for (layer, (_, _, _, budget, min_zoom, max_zoom)) in
+                    state.layers.iter().zip(layers)
+                {
+                    let layer = layer.as_any().downcast_ref::<TileLayer>().unwrap();
+                    let tiles = layer.desired_tiles();
+                    assert!(
+                        tiles.len() <= budget,
+                        "tile budget exceeded in {}, async={use_async}: {} > {budget}",
+                        layer.name(),
+                        tiles.len(),
+                    );
+                    assert!(tiles
+                        .iter()
+                        .all(|tile| (min_zoom..=max_zoom).contains(&tile.zoom)));
+                    assert_covers(layer.name(), tiles, max_zoom);
+                    assert!(tiles.iter().any(|tile| tile.zoom == max_zoom));
+                    assert!(tiles.iter().any(|tile| tile.zoom < max_zoom));
+                }
+                state.update();
+                let drawn = state
+                    .frame_output()
+                    .tiles
+                    .iter()
+                    .filter(|tile| tile.data.as_ref().and_then(TileData::as_raster).is_some())
+                    .map(|tile| tile.target)
+                    .collect();
+                assert_covers("composited raster", &drawn, rustial_math::MAX_ZOOM);
+            }
+        }
+    }
+
+    #[test]
+    fn perspective_raster_cover_is_limited_to_tilted_views() {
+        let mut state = MapState::new();
+        state.set_viewport(640, 480);
+        state.set_camera_mode(CameraMode::Perspective);
+        state.set_camera_pitch(0.0);
+        state.update_camera(1.0 / 60.0);
+        assert!(state.raster_cover_view().is_none());
+
+        state.set_camera_pitch(45.0_f64.to_radians());
+        state.update_camera(1.0 / 60.0);
+        assert!(state.raster_cover_view().is_some());
+    }
+
+    #[test]
     fn viewport_bounds_cover_dense_hits_for_pitched_orthographic() {
         let mut state = MapState::new();
         state.set_viewport(1280, 720);
@@ -3801,29 +3918,6 @@ mod tests {
 
         state.dispatch_data_requests(true);
         assert!(!source.requested_ids().is_empty());
-    }
-
-    #[test]
-    fn async_covering_bootstrap_uses_view_fallback_before_first_covering_result() {
-        let source = RecordingTileSource::default();
-        let mut state = MapState::new();
-        state.set_task_pool(Arc::new(ThreadDataTaskPool::new()));
-        state.set_viewport(1280, 720);
-        state.set_camera_target(GeoCoord::from_lat_lon(46.4182, 7.9210));
-        state.set_camera_distance(19_132.0);
-        state.set_camera_pitch(68.0_f64.to_radians());
-        state.push_layer(Box::new(TileLayer::new("raster", Box::new(source), 128)));
-
-        // First frame: covering traversal is dispatched asynchronously. The
-        // tile-selection path must still return a safe visible set via the
-        // cheap view fallback instead of selecting from an empty covering set.
-        state.update();
-
-        assert!(state.covering_tiles_task.is_some());
-        assert!(
-            !state.visible_tiles().is_empty(),
-            "async covering bootstrap should keep raster coverage populated"
-        );
     }
 
     #[test]

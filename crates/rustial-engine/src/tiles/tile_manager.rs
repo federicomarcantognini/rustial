@@ -1362,11 +1362,9 @@ impl TileManager {
     /// Update the tile manager from a covering-tile list computed by the
     /// owner for the current frame.
     ///
-    /// Pitched terrain views often have multiple raster/vector sources that
-    /// share the same camera frustum. Computing the MapLibre covering
-    /// traversal once and feeding the sorted result into each source preserves
-    /// manager-local cache/request behavior while avoiding repeated quadtree
-    /// walks on the main thread.
+    /// The owner may supply a budgeted raster cover or share a selection
+    /// across vector sources. The manager still handles caching, requests,
+    /// and fallback imagery.
     pub fn update_with_preselected_covering_tiles(
         &mut self,
         selected_tiles: &[TileId],

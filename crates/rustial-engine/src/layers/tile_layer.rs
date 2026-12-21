@@ -130,22 +130,24 @@ impl TileLayer {
         }
     }
 
-    pub(crate) fn update_with_parallel_view(
+    pub(crate) fn update_with_raster_cover(
         &mut self,
         frustum: &Frustum,
         zoom: u8,
         target: (f64, f64),
+        perspective: Option<&rustial_math::CoveringCamera>,
     ) {
         let config = self.selection_config();
         let budget = config
             .effective_visible_tile_budget(self.cache_capacity())
             .min(config.effective_draw_budget());
-        let tiles = crate::tile::visible_tiles_parallel(
+        let tiles = crate::tile::visible_raster_cover(
             frustum,
             target,
             config.source_min_zoom,
             zoom.min(config.source_max_zoom),
             budget,
+            perspective,
         );
         self.update_with_preselected_covering_tiles(&tiles, target);
     }

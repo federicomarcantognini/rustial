@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.3] - 2026-12-21
+
+### Fixed
+- Tilted Perspective maps preserve raster coverage by keeping coarser tiles
+  where finer tiles would exceed the layer's draw or cache budget. Selection
+  follows the current view and respects each layer's source zoom range.
+
 ## [0.8.2] - 2026-12-21
 
 ### Fixed

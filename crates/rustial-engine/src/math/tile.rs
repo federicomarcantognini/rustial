@@ -1509,15 +1509,16 @@ pub(crate) fn tile_target_distance_sq(tile: TileId, target: (f64, f64)) -> f64 {
     dx * dx + (center.y - target.1).powi(2)
 }
 
-/// Refine a complete cover of the parallel frustum within the tile budget.
-/// Orthographic scale does not vary with depth: distance is a refinement
-/// priority, not an estimate of a tile's projected size.
-pub(crate) fn visible_tiles_parallel(
+/// Refine a raster cover within the tile budget, retaining the parent when
+/// its visible children cannot all fit. Perspective limits the detail of
+/// distant tiles; orthographic scale does not vary with depth.
+pub(crate) fn visible_raster_cover(
     frustum: &crate::frustum::Frustum,
     target: (f64, f64),
     min_zoom: u8,
     max_zoom: u8,
     budget: usize,
+    perspective: Option<&CoveringCamera>,
 ) -> Vec<TileId> {
     use std::cmp::Ordering;
     use std::collections::BinaryHeap;
@@ -1546,20 +1547,42 @@ pub(crate) fn visible_tiles_parallel(
     impl Eq for Candidate {}
 
     let world = WebMercator::world_size();
-    let intersects = |tile: TileId| {
+    let perspective = perspective.map(|cam| (cam, TileZoomHeuristic::for_camera(cam, cam.zoom)));
+    let desired_zoom = |tile: TileId| {
         let bounds = tile_bounds_world(&tile);
-        [-world, 0.0, world].into_iter().any(|offset| {
-            let offset = DVec3::X * offset;
-            frustum.intersects_aabb(&WorldBounds::new(
+        let mut desired = None;
+        for wrap in [0, -1, 1] {
+            let offset = DVec3::X * f64::from(wrap) * world;
+            if !frustum.intersects_aabb(&WorldBounds::new(
                 (bounds.min.position + offset).into(),
                 (bounds.max.position + offset).into(),
-            ))
-        })
+            )) {
+                continue;
+            }
+            let zoom = perspective.map_or(max_zoom, |(cam, heuristic)| {
+                let distance = dist_to_tile_2d(
+                    cam.camera_x - f64::from(wrap),
+                    cam.camera_y,
+                    tile.x,
+                    tile.y,
+                    tile.zoom,
+                );
+                (heuristic.zoom_for_tile(distance).floor() as u8).clamp(min_zoom, max_zoom)
+            });
+            if zoom == max_zoom {
+                return Some(zoom);
+            }
+            desired = Some(desired.map_or(zoom, |current: u8| current.max(zoom)));
+        }
+        desired
     };
     let root = TileId::new(0, 0, 0);
-    if budget == 0 || min_zoom > max_zoom || !intersects(root) {
+    if budget == 0 || min_zoom > max_zoom {
         return Vec::new();
     }
+    let Some(root_zoom) = desired_zoom(root) else {
+        return Vec::new();
+    };
 
     let candidate = |tile: TileId| {
         Candidate(
@@ -1568,16 +1591,21 @@ pub(crate) fn visible_tiles_parallel(
             tile.zoom.min(min_zoom),
         )
     };
-    let mut pending = BinaryHeap::from([candidate(root)]);
+    let mut pending = BinaryHeap::from([(candidate(root), root_zoom)]);
     let mut leaves = Vec::new();
-    while let Some(Candidate(tile, ..)) = pending.pop() {
-        if tile.zoom < max_zoom {
+    while let Some((Candidate(tile, ..), zoom)) = pending.pop() {
+        if tile.zoom < zoom {
             let children = tile
                 .children()
-                .map(|child| intersects(child).then_some(child));
+                .map(|child| desired_zoom(child).map(|zoom| (child, zoom)));
             let count = children.iter().flatten().count();
             if count != 0 && leaves.len() + pending.len() + count <= budget {
-                pending.extend(children.into_iter().flatten().map(candidate));
+                pending.extend(
+                    children
+                        .into_iter()
+                        .flatten()
+                        .map(|(child, zoom)| (candidate(child), zoom)),
+                );
                 continue;
             }
         }
@@ -2096,6 +2124,17 @@ struct TileZoomHeuristic {
 }
 
 impl TileZoomHeuristic {
+    fn for_camera(cam: &CoveringCamera, requested_center_zoom: f64) -> Self {
+        let center_2d = (cam.center_x - cam.camera_x).hypot(cam.center_y - cam.camera_y);
+        let dist_z = cam.camera_to_center_z;
+        Self::new(
+            requested_center_zoom,
+            dist_z,
+            center_2d.hypot(dist_z),
+            cam.fov_deg,
+        )
+    }
+
     fn new(requested_center_zoom: f64, dist_z: f64, dist_center_3d: f64, fov_deg: f64) -> Self {
         const MAX_ZOOM_LEVELS_ON_SCREEN: f64 = 9.314;
         const TILE_COUNT_MAX_MIN_RATIO: f64 = 3.0;
@@ -2233,19 +2272,13 @@ pub fn visible_tiles_covering(
     let center_tx = num_tiles_f * cam.center_x;
     let center_ty = num_tiles_f * cam.center_y;
 
-    let dist_center_2d =
-        ((cam.center_x - cam.camera_x).powi(2) + (cam.center_y - cam.camera_y).powi(2)).sqrt();
-    let dist_z = cam.camera_to_center_z;
-    let dist_center_3d = (dist_center_2d * dist_center_2d + dist_z * dist_z).sqrt();
-
     let requested_center_zoom = cam.zoom
         + if cam.display_tile_size > 0 && opts.tile_size > 0 {
             (cam.display_tile_size as f64 / opts.tile_size as f64).log2()
         } else {
             0.0
         };
-    let tile_zoom_heuristic =
-        TileZoomHeuristic::new(requested_center_zoom, dist_z, dist_center_3d, cam.fov_deg);
+    let tile_zoom_heuristic = TileZoomHeuristic::for_camera(cam, requested_center_zoom);
 
     struct StackEntry {
         zoom: u8,

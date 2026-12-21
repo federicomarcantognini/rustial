@@ -788,15 +788,11 @@ impl MapState {
         rustial_math::CoveringCamera,
         rustial_math::CoveringTilesOptions,
     )> {
-        // MapLibre's `coveringTiles()` quadtree is used for every pitched
-        // perspective view, not just terrain.  At steep pitch the flat-view
-        // footprint stretches toward the horizon and its O(tiles × footprint
-        // points) ground-intersection scan blows the engine-update budget,
-        // whereas the covering traversal is bounded by `max_tiles` and emits
-        // variable-zoom tiles (distant tiles at lower zoom).  The traversal is
-        // additionally memoised/throttled by `cached_shared_covering_tiles`.
-        if !(self.camera.ground_pitch() > 0.3
-            && self.camera.mode() == crate::camera::CameraMode::Perspective)
+        // Streamed vectors retain the shared MapLibre-style traversal. Raster
+        // layers use their own coverage-preserving budgeted traversal.
+        if self.streamed_vector_sources.is_empty()
+            || !(self.camera.ground_pitch() > 0.3
+                && self.camera.mode() == crate::camera::CameraMode::Perspective)
         {
             return None;
         }
@@ -816,17 +812,31 @@ impl MapState {
         })
     }
 
-    pub(super) fn parallel_tile_frustum(&self) -> Option<Frustum> {
-        if self.camera.mode() != CameraMode::Orthographic
-            || self.camera.projection() != crate::CameraProjection::WebMercator
+    pub(super) fn raster_cover_view(
+        &self,
+    ) -> Option<(Frustum, Option<rustial_math::CoveringCamera>)> {
+        if self.camera.projection() != crate::CameraProjection::WebMercator
+            || self.camera.viewport_width() == 0
+            || self.camera.viewport_height() == 0
         {
             return None;
         }
+        let perspective = if self.camera.mode() == CameraMode::Perspective {
+            if self.camera.ground_pitch() <= 0.3 {
+                return None;
+            }
+            Some(self.camera.covering_camera(self.fractional_zoom())?)
+        } else {
+            None
+        };
         let vp = self.camera.absolute_view_projection_matrix();
         // Frustum extraction expects [-1, 1] depth; Camera uses [0, 1].
         let depth_remap = glam::DMat4::from_scale(glam::DVec3::new(1.0, 1.0, 2.0));
         let depth_remap = glam::DMat4::from_translation(-glam::DVec3::Z) * depth_remap;
-        Some(Frustum::from_view_projection(&(depth_remap * vp)))
+        Some((
+            Frustum::from_view_projection(&(depth_remap * vp)),
+            perspective,
+        ))
     }
 
     pub(super) fn active_covering_tile_budget(&self) -> usize {
@@ -1010,10 +1020,8 @@ impl MapState {
         let prefetch_route = self.prefetch_route.clone();
 
         let covering_params = self.covering_tile_params();
-        let parallel_frustum = self.parallel_tile_frustum();
+        let raster_cover = self.raster_cover_view();
         let shared_covering_tiles = self.cached_shared_covering_tiles(covering_params.as_ref());
-        let pending_async_covering =
-            self.async_pipeline.is_some() && self.covering_tiles_task.is_some();
 
         // -- Raster tile layers -------------------------------------------
 
@@ -1048,26 +1056,13 @@ impl MapState {
                     }
                     tile_layer.set_selection_config(sel);
 
-                    if let Some(frustum) = parallel_frustum.as_ref() {
-                        tile_layer.update_with_parallel_view(frustum, zoom_level, camera_world);
-                    } else if let Some(tiles) = shared_covering_tiles.as_deref() {
-                        tile_layer.update_with_preselected_covering_tiles(tiles, camera_world);
-                    } else if pending_async_covering {
-                        // A background covering traversal is still running and
-                        // no cached result is available yet. Keep tile coverage
-                        // safe with the view-based path instead of blocking or
-                        // selecting from an empty preselected covering set.
-                        tile_layer.update_with_view(
-                            &viewport_bounds,
+                    if let Some((frustum, perspective)) = &raster_cover {
+                        tile_layer.update_with_raster_cover(
+                            frustum,
                             zoom_level,
                             camera_world,
-                            camera_distance,
-                            flat_view.as_ref(),
+                            perspective.as_ref(),
                         );
-                    } else if let (Some(frustum), Some((ref cam, ref opts))) =
-                        (self.frustum.as_ref(), covering_params.as_ref())
-                    {
-                        tile_layer.update_with_covering(frustum, cam, opts, camera_world);
                     } else {
                         tile_layer.update_with_view(
                             &viewport_bounds,
@@ -1214,9 +1209,7 @@ impl MapState {
             if let Some(tiles) = shared_covering_tiles {
                 source_layer.update_with_preselected_covering_tiles(tiles, camera_world);
             } else if pending_async_covering {
-                // Mirror raster behavior: while covering recompute is in flight
-                // and no cached covering exists, keep streamed-source coverage
-                // moving with the view-based path.
+                // Use the view-based path until the first vector cover arrives.
                 source_layer.update_with_view(
                     viewport_bounds,
                     zoom_level,

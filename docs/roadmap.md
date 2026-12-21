@@ -63,8 +63,8 @@ documentation synchronized before any future release is declared complete.
 
 In short:
 
-1. Rustial is at workspace version `0.8.2`. Public publication/tag state must be
-  checked separately during release preparation.
+1. Rustial `0.8.3` passed the full release matrix and is released on GitHub as
+  `v0.8.3`; crates.io publication is not part of this GitHub-only release.
 2. All dedicated vector-layer GPU pipelines (line, fill, circle, heatmap,
    fill-extrusion, symbol) are complete in WGPU, including line-pattern and
    fill-pattern texture support.
@@ -479,16 +479,16 @@ The release execution has been completed:
 
 ### Current publication status
 
-The checked-in workspace declares `0.8.2`. Treat crates.io publication as
-unverified for roadmap purposes until a release validation log, git tag,
-workspace manifest version, changelog entry, and crates.io state all match.
+Rustial `0.8.3` is validated and released on GitHub. Crates.io publication was
+not requested and remains unverified; verify it separately before advertising
+crates.io availability.
 
 | Crate | crates.io | Status |
 |-------|-----------|--------|
-| `rustial-engine` | [crates.io/crates/rustial-engine](https://crates.io/crates/rustial-engine) | Verify before release |
-| `rustial-renderer-wgpu` | [crates.io/crates/rustial-renderer-wgpu](https://crates.io/crates/rustial-renderer-wgpu) | Verify before release |
-| `rustial-renderer-bevy` | [crates.io/crates/rustial-renderer-bevy](https://crates.io/crates/rustial-renderer-bevy) | Verify before release |
-| `rustial` | [crates.io/crates/rustial](https://crates.io/crates/rustial) | Verify before release |
+| `rustial-engine` | [crates.io/crates/rustial-engine](https://crates.io/crates/rustial-engine) | Not published by GitHub-only `v0.8.3` release |
+| `rustial-renderer-wgpu` | [crates.io/crates/rustial-renderer-wgpu](https://crates.io/crates/rustial-renderer-wgpu) | Not published by GitHub-only `v0.8.3` release |
+| `rustial-renderer-bevy` | [crates.io/crates/rustial-renderer-bevy](https://crates.io/crates/rustial-renderer-bevy) | Not published by GitHub-only `v0.8.3` release |
+| `rustial` | [crates.io/crates/rustial](https://crates.io/crates/rustial) | Not published by GitHub-only `v0.8.3` release |
 
 ### Acceptance criteria
 

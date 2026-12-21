@@ -10,7 +10,7 @@ records style parsing and resolution coverage.
 
 | Area | State | Notes |
 |---|---|---|
-| Workspace | Rustial 0.8.2 | Rust 1.97.1, Bevy 0.20.1, WGPU 30.0.2. |
+| Workspace | Rustial 0.8.3 | Rust 1.97.1, Bevy 0.20.1, WGPU 30.0.2. |
 | Engine boundary | Stable | `rustial-engine` owns geospatial state and frame output; it has no Bevy/WGPU dependency. |
 | Renderers | Separate | Bevy and WGPU consume engine output; Scena is a separate optional backend. |
 | Engine source layout | Grouped | `camera/`, `formats/`, `geometry/`, `interaction/`, `tiles/`, and `contracts/` group related modules; `layers/`, `map_state/`, `math/`, `models/`, `style/`, `symbols/`, `terrain/`, and `visualization/` remain dedicated domains. |
@@ -44,12 +44,14 @@ Record the exact targeted commands and results for each change here or in its
 pull request. Do not mark renderer parity complete based only on successful
 compilation; require draw-path tests for the relevant renderer and feature.
 
-Latest release validation for Rustial 0.8.2 (Windows):
+Latest release validation for Rustial 0.8.3 (Windows):
 
-- `.\scripts\release.ps1 -Stage Validate -Version 0.8.2` — passed the full
+- `.\scripts\release.ps1 -Stage Validate -Version 0.8.3` — passed the full
   build, test, Clippy (`-D warnings`), formatting, documentation, MSRV,
-  cross-parity compile and WebAssembly gates. The release evidence is under
-  `target/release-evidence/`.
+  cross-parity compile and WebAssembly gates. Evidence:
+  `target/release-evidence/validation-0.8.3-20261221_205353.md`.
+- After the shallow-view selection guard was tightened, all 1,858
+  `rustial-engine` tests passed and strict engine/WGPU Clippy passed.
 - `cargo audit` passed with two configured allowlisted unmaintained-dependency
   warnings: `rustybuzz` (`RUSTSEC-2026-0206`) and `ttf-parser`
   (`RUSTSEC-2026-0192`). No compiler or Clippy warnings were emitted.
