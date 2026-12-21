@@ -166,7 +166,7 @@ fn perspective_viewport_overscan(pitch: f64) -> f64 {
     1.3 + 0.5 * normalized_pitch
 }
 
-/// Per-axis safety cap (as a multiple of camera distance) applied to the
+/// View-aligned safety cap (as a multiple of camera distance) applied to the
 /// orthographic viewport footprint. A parallel view pitched close to the
 /// horizon projects its far viewport edge arbitrarily far; this cap keeps the
 /// enumerated tile count bounded without affecting normal pitched views (whose
@@ -2326,8 +2326,9 @@ impl MapState {
     /// the (narrower) perspective footprint and would crop a pitched parallel
     /// view back into a band — the pre-refactor bug where the orthographic
     /// branch ignored pitch entirely and returned a fixed top-down box. A
-    /// generous safety cap keeps the enumerated tile count bounded when a
-    /// parallel view is pitched close to the horizon.
+    /// generous view-aligned safety cap bounds consumers of the viewport AABB
+    /// near the horizon. The parallel Mercator raster cover instead uses the
+    /// actual clipped frustum and its own refinement budget.
     fn ground_viewport_bounds(&self, project: impl Fn(&GeoCoord) -> WorldCoord) -> WorldBounds {
         let w = self.camera.viewport_width() as f64;
         let h = self.camera.viewport_height() as f64;
@@ -2339,6 +2340,12 @@ impl MapState {
 
         let cam = &self.camera;
         let target_world = project(cam.target());
+        let parallel = cam.mode() == CameraMode::Orthographic;
+        let (sin, cos) = if parallel {
+            cam.yaw().sin_cos()
+        } else {
+            (0.0, 1.0)
+        };
 
         let mut min_x = f64::MAX;
         let mut min_y = f64::MAX;
@@ -2348,11 +2355,15 @@ impl MapState {
 
         for (sx, sy) in viewport_sample_points(w, h) {
             if let Some(geo) = cam.screen_to_geo(sx, sy) {
-                let world = project(&geo);
-                min_x = min_x.min(world.position.x);
-                min_y = min_y.min(world.position.y);
-                max_x = max_x.max(world.position.x);
-                max_y = max_y.max(world.position.y);
+                let mut pos = project(&geo).position;
+                if parallel {
+                    pos -= target_world.position;
+                    (pos.x, pos.y) = (cos * pos.x - sin * pos.y, sin * pos.x + cos * pos.y);
+                }
+                min_x = min_x.min(pos.x);
+                min_y = min_y.min(pos.y);
+                max_x = max_x.max(pos.x);
+                max_y = max_y.max(pos.y);
                 any_hit = true;
             }
         }
@@ -2381,16 +2392,17 @@ impl MapState {
         let hw = (max_x - min_x) * 0.5 * overscan;
         let hh = (max_y - min_y) * 0.5 * overscan;
 
-        if cam.mode() == CameraMode::Orthographic {
-            // Parallel projection: the sampled AABB is the exact footprint.
-            // Apply only a generous per-axis safety cap so a near-horizon
-            // parallel view cannot enumerate a runaway tile count.
+        if parallel {
             let max_half = cam.distance() * ORTHOGRAPHIC_FOOTPRINT_CAP_FACTOR;
             let hw = hw.min(max_half);
             let hh = hh.min(max_half);
+            let center = target_world.position
+                + glam::DVec3::new(cos * cx + sin * cy, -sin * cx + cos * cy, 0.0);
+            let dx = cos.abs() * hw + sin.abs() * hh;
+            let dy = sin.abs() * hw + cos.abs() * hh;
             return WorldBounds::new(
-                WorldCoord::new(cx - hw, cy - hh, 0.0),
-                WorldCoord::new(cx + hw, cy + hh, 0.0),
+                WorldCoord::new(center.x - dx, center.y - dy, 0.0),
+                WorldCoord::new(center.x + dx, center.y + dy, 0.0),
             );
         }
 

@@ -1501,6 +1501,95 @@ pub fn visible_tiles(bounds: &WorldBounds, zoom: u8) -> Vec<TileId> {
     tiles
 }
 
+pub(crate) fn tile_target_distance_sq(tile: TileId, target: (f64, f64)) -> f64 {
+    let bounds = tile_bounds_world(&tile);
+    let center = (bounds.min.position + bounds.max.position) * 0.5;
+    let world = WebMercator::world_size();
+    let dx = (center.x - target.0 + world * 0.5).rem_euclid(world) - world * 0.5;
+    dx * dx + (center.y - target.1).powi(2)
+}
+
+/// Refine a complete cover of the parallel frustum within the tile budget.
+/// Orthographic scale does not vary with depth: distance is a refinement
+/// priority, not an estimate of a tile's projected size.
+pub(crate) fn visible_tiles_parallel(
+    frustum: &crate::frustum::Frustum,
+    target: (f64, f64),
+    min_zoom: u8,
+    max_zoom: u8,
+    budget: usize,
+) -> Vec<TileId> {
+    use std::cmp::Ordering;
+    use std::collections::BinaryHeap;
+
+    struct Candidate(TileId, f64, u8);
+
+    impl Ord for Candidate {
+        fn cmp(&self, other: &Self) -> Ordering {
+            other
+                .2
+                .cmp(&self.2)
+                .then_with(|| other.1.total_cmp(&self.1))
+                .then_with(|| other.0.cmp(&self.0))
+        }
+    }
+    impl PartialOrd for Candidate {
+        fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+            Some(self.cmp(other))
+        }
+    }
+    impl PartialEq for Candidate {
+        fn eq(&self, other: &Self) -> bool {
+            self.cmp(other).is_eq()
+        }
+    }
+    impl Eq for Candidate {}
+
+    let world = WebMercator::world_size();
+    let intersects = |tile: TileId| {
+        let bounds = tile_bounds_world(&tile);
+        [-world, 0.0, world].into_iter().any(|offset| {
+            let offset = DVec3::X * offset;
+            frustum.intersects_aabb(&WorldBounds::new(
+                (bounds.min.position + offset).into(),
+                (bounds.max.position + offset).into(),
+            ))
+        })
+    };
+    let root = TileId::new(0, 0, 0);
+    if budget == 0 || min_zoom > max_zoom || !intersects(root) {
+        return Vec::new();
+    }
+
+    let candidate = |tile: TileId| {
+        Candidate(
+            tile,
+            tile_target_distance_sq(tile, target),
+            tile.zoom.min(min_zoom),
+        )
+    };
+    let mut pending = BinaryHeap::from([candidate(root)]);
+    let mut leaves = Vec::new();
+    while let Some(Candidate(tile, ..)) = pending.pop() {
+        if tile.zoom < max_zoom {
+            let children = tile
+                .children()
+                .map(|child| intersects(child).then_some(child));
+            let count = children.iter().flatten().count();
+            if count != 0 && leaves.len() + pending.len() + count <= budget {
+                pending.extend(children.into_iter().flatten().map(candidate));
+                continue;
+            }
+        }
+        // Count even unavailable coarse leaves against the budget. They keep
+        // traversal bounded when a high source minimum makes coverage infeasible.
+        leaves.push(tile);
+    }
+    leaves.retain(|tile| tile.zoom >= min_zoom);
+    leaves.sort_by_cached_key(|&tile| std::cmp::Reverse(candidate(tile)));
+    leaves
+}
+
 /// Checked variant of [`visible_tiles`].
 pub fn visible_tiles_checked(bounds: &WorldBounds, zoom: u8) -> Option<Vec<TileId>> {
     if zoom > MAX_ZOOM {

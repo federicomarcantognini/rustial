@@ -816,6 +816,19 @@ impl MapState {
         })
     }
 
+    pub(super) fn parallel_tile_frustum(&self) -> Option<Frustum> {
+        if self.camera.mode() != CameraMode::Orthographic
+            || self.camera.projection() != crate::CameraProjection::WebMercator
+        {
+            return None;
+        }
+        let vp = self.camera.absolute_view_projection_matrix();
+        // Frustum extraction expects [-1, 1] depth; Camera uses [0, 1].
+        let depth_remap = glam::DMat4::from_scale(glam::DVec3::new(1.0, 1.0, 2.0));
+        let depth_remap = glam::DMat4::from_translation(-glam::DVec3::Z) * depth_remap;
+        Some(Frustum::from_view_projection(&(depth_remap * vp)))
+    }
+
     pub(super) fn active_covering_tile_budget(&self) -> usize {
         use crate::layers::TileLayer;
 
@@ -997,6 +1010,7 @@ impl MapState {
         let prefetch_route = self.prefetch_route.clone();
 
         let covering_params = self.covering_tile_params();
+        let parallel_frustum = self.parallel_tile_frustum();
         let shared_covering_tiles = self.cached_shared_covering_tiles(covering_params.as_ref());
         let pending_async_covering =
             self.async_pipeline.is_some() && self.covering_tiles_task.is_some();
@@ -1034,7 +1048,9 @@ impl MapState {
                     }
                     tile_layer.set_selection_config(sel);
 
-                    if let Some(tiles) = shared_covering_tiles.as_deref() {
+                    if let Some(frustum) = parallel_frustum.as_ref() {
+                        tile_layer.update_with_parallel_view(frustum, zoom_level, camera_world);
+                    } else if let Some(tiles) = shared_covering_tiles.as_deref() {
                         tile_layer.update_with_preselected_covering_tiles(tiles, camera_world);
                     } else if pending_async_covering {
                         // A background covering traversal is still running and

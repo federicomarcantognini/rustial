@@ -130,6 +130,26 @@ impl TileLayer {
         }
     }
 
+    pub(crate) fn update_with_parallel_view(
+        &mut self,
+        frustum: &Frustum,
+        zoom: u8,
+        target: (f64, f64),
+    ) {
+        let config = self.selection_config();
+        let budget = config
+            .effective_visible_tile_budget(self.cache_capacity())
+            .min(config.effective_draw_budget());
+        let tiles = crate::tile::visible_tiles_parallel(
+            frustum,
+            target,
+            config.source_min_zoom,
+            zoom.min(config.source_max_zoom),
+            budget,
+        );
+        self.update_with_preselected_covering_tiles(&tiles, target);
+    }
+
     /// The set of tiles visible in the last update.
     pub fn visible_tiles(&self) -> &VisibleTileSet {
         &self.last_visible_set

@@ -1644,6 +1644,12 @@ impl TileManager {
         };
 
         stats.raw_candidate_tiles = display_tiles.len();
+        if flat_view.is_none() && display_tiles.len() > draw_budget {
+            display_tiles.sort_by_cached_key(|&tile| {
+                let distance = crate::tile::tile_target_distance_sq(tile, camera_world);
+                (distance.to_bits(), tile)
+            });
+        }
         if display_tiles.len() > max_tiles {
             stats.budget_hit = true;
             stats.dropped_by_budget = stats.raw_candidate_tiles - max_tiles;
@@ -2431,6 +2437,9 @@ impl TileManager {
             let Some(parent) = current.parent() else {
                 break;
             };
+            if parent.zoom < self.selection_config.source_min_zoom {
+                break;
+            }
             match self.cache.get(&parent) {
                 Some(entry)
                     if entry.is_renderable() || entry.is_pending() || entry.is_reloading() =>
@@ -3329,6 +3338,24 @@ mod tests {
     }
 
     #[test]
+    fn bounds_selection_keeps_target_tile_across_both_budget_cuts() {
+        let target = TileId::new(2, 2, 3);
+        let mut mgr = TileManager::new_with_config(
+            Box::new(FailingSource),
+            512,
+            TileSelectionConfig {
+                visible_tile_budget: 4,
+                max_visible_per_frame: 1,
+                ..TileSelectionConfig::default()
+            },
+        );
+        mgr.update(&full_world_bounds(), 2, tile_center(target), 0.0);
+        assert_eq!(mgr.desired_tiles(), &HashSet::from([target]));
+        assert_eq!(mgr.last_selection_stats().dropped_by_budget, 12);
+        assert_eq!(mgr.last_selection_stats().dropped_by_draw_budget, 3);
+    }
+
+    #[test]
     fn selection_stats_report_exact_hits_and_requests() {
         let mut mgr = TileManager::new(Box::new(MockSource::new()), 100);
 
@@ -3544,8 +3571,12 @@ mod tests {
             rustial_math::WorldCoord::new(half, half, 0.0),
         );
 
-        let _ = mgr.update(&viewport, 19, (0.0, 0.0), 0.0);
-        let result = mgr.update(&viewport, 19, (0.0, 0.0), 0.0);
+        let mut result = mgr.update(&viewport, 19, (0.0, 0.0), 0.0);
+        // A centered selection spans four source quadrants, so bootstrap
+        // parents can consume the first frame's request budget.
+        for _ in 0..4 {
+            result = mgr.update(&viewport, 19, (0.0, 0.0), 0.0);
+        }
 
         let on_screen = rustial_math::visible_tiles(&viewport, 19).len();
         assert!(!result.is_empty());
@@ -3553,6 +3584,7 @@ mod tests {
         for tile in result.iter() {
             assert_eq!(tile.target.zoom, 19);
             assert_eq!(tile.actual.zoom, 6);
+            assert!(tile.data.is_some());
         }
     }
 

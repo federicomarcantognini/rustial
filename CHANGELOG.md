@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.2] - 2026-12-21
+
+### Fixed
+- Tilted Parallel maps retain coarse raster coverage across the rotated
+  viewport while refining tiles near the camera target within budget.
+- Bounds-based tile selection keeps tiles nearest the map target before
+  applying cache and draw limits.
+
 ## [0.8.1] - 2026-12-19
 
 ### Added

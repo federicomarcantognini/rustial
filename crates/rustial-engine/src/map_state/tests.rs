@@ -882,6 +882,58 @@ mod tests {
     }
 
     #[test]
+    fn tilted_orthographic_raster_covers_viewport_within_draw_budget() {
+        const BUDGET: usize = 48;
+        let target = GeoCoord::from_lat_lon(46.4182, 7.9210);
+        for use_async in [false, true] {
+            let mut state = MapState::new();
+            if use_async {
+                state.set_task_pool(Arc::new(ThreadDataTaskPool::new()));
+            }
+            state.set_viewport(1920, 1080);
+            state.set_camera_mode(CameraMode::Orthographic);
+            state.set_camera_target(target);
+            state.set_camera_distance(300.0);
+            state.set_camera_yaw(37.0_f64.to_radians());
+            state.set_camera_pitch(85.0_f64.to_radians());
+            state.push_layer(Box::new(TileLayer::new_with_selection_config(
+                "raster",
+                Box::new(RecordingTileSource::default()),
+                256,
+                TileSelectionConfig {
+                    max_visible_per_frame: BUDGET,
+                    source_min_zoom: 12,
+                    source_max_zoom: 18,
+                    ..TileSelectionConfig::default()
+                },
+            )));
+            state.update();
+
+            let tiles: HashSet<_> = state
+                .visible_tiles()
+                .iter()
+                .map(|tile| tile.target)
+                .collect();
+            assert!(tiles.len() <= BUDGET);
+            assert!(tiles.contains(&rustial_math::geo_to_tile(&target, 18).tile_id()));
+            assert!(tiles.iter().any(|tile| tile.zoom < 18));
+            assert!(tiles.iter().all(|tile| (12..=18).contains(&tile.zoom)));
+            for (x, y) in viewport_sample_points(1920.0, 1080.0) {
+                let mut tile = rustial_math::geo_to_tile(
+                    &state.camera().screen_to_geo(x, y).expect("ground hit"),
+                    18,
+                )
+                .tile_id();
+                while !tiles.contains(&tile) {
+                    tile = tile.parent().unwrap_or_else(|| {
+                        panic!("uncovered parallel ground sample ({x}, {y}), async={use_async}")
+                    });
+                }
+            }
+        }
+    }
+
+    #[test]
     fn viewport_bounds_cover_dense_hits_for_pitched_orthographic() {
         let mut state = MapState::new();
         state.set_viewport(1280, 720);

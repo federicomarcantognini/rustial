@@ -94,6 +94,7 @@ impl MapState {
             let viewport_bounds = self.viewport_bounds;
 
             let covering_params = self.covering_tile_params();
+            let parallel_frustum = self.parallel_tile_frustum();
             let shared_covering_tiles = self.cached_shared_covering_tiles(covering_params.as_ref());
             let pending_async_covering =
                 self.async_pipeline.is_some() && self.covering_tiles_task.is_some();
@@ -122,7 +123,9 @@ impl MapState {
                         }
                         tile_layer.set_selection_config(selection);
 
-                        if let Some(tiles) = shared_covering_tiles.as_deref() {
+                        if let Some(frustum) = parallel_frustum.as_ref() {
+                            tile_layer.update_with_parallel_view(frustum, zoom_level, camera_world);
+                        } else if let Some(tiles) = shared_covering_tiles.as_deref() {
                             tile_layer.update_with_preselected_covering_tiles(tiles, camera_world);
                         } else if pending_async_covering {
                             // While the background covering traversal is still
