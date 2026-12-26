@@ -5,15 +5,37 @@ Bevy renderer integration for Rustial.
 This crate bridges retained frame output from `rustial-engine` into Bevy 0.20
 so client applications can use Rustial through a Bevy-native renderer path.
 
-The native renderer uses Bevy's `zstd_c` decoder for KTX2 textures, retaining
-the default 2D, 3D, UI, audio, animation, and glTF capabilities. Bevy 0.20's
-`default`/`3d` feature bundles instead select the pure-Rust `ruzstd` decoder
-(`zstd_rust`), whose releases before 0.9.1 are affected by
-[RUSTSEC-2026-0344](https://rustsec.org/advisories/RUSTSEC-2026-0344), so those
-capabilities are selected explicitly instead of enabling that bundle.
-Hosts should also set `default-features = false` on their Bevy dependency;
-a host that does enable `zstd_rust` must lock `ruzstd` 0.9.1 or newer.
-The separate WGPU-only WebAssembly build does not depend on this native decoder.
+Rustial selects Bevy's 2D, 3D, UI, audio, animation, and glTF capabilities
+explicitly rather than through Bevy 0.20's `default`/`3d` bundles, which force
+the pure-Rust `ruzstd` decoder; its releases before 0.9.1 are affected by
+[RUSTSEC-2026-0344](https://rustsec.org/advisories/RUSTSEC-2026-0344).
+Hosts should also set `default-features = false` on their Bevy dependency.
+
+Zstd is only needed for Bevy's compressed tonemapping and SMAA lookup tables
+(`tonemapping_luts`, `smaa_luts`). Rustial's own camera uses
+`Tonemapping::None`, so the decoder is a feature choice:
+
+| Feature | Decoder | Notes |
+| --- | --- | --- |
+| `zstd_c` (default) | `zstd-sys` | Compiles C; wasm32 builds need clang. |
+| `zstd_rust` | `ruzstd` | Pure Rust; lock `ruzstd` 0.9.1 or newer. |
+| neither | none | No LUT-based tonemappers or SMAA LUTs. |
+
+Through the `rustial` facade, `bevy-renderer` enables no decoder; add
+`bevy-zstd-c` or `bevy-zstd-rust` to choose one.
+
+## WebAssembly
+
+The renderer builds for `wasm32-unknown-unknown` with Bevy's `webgl2` or
+`webgpu` feature. Ground tiles, terrain, and hillshade read their per-instance
+data from a float texture rather than a storage buffer, so the same shaders run
+on WebGL2, which has no vertex-stage storage buffers. Hosts targeting both can
+enable Bevy's `webgpu` feature: browsers with WebGPU use it, and the rest fall
+back to WebGL2.
+
+While Bevy registers `bevy_pbr::render::mesh_bindings` during startup, the
+browser console may log "module not found" once for each Rustial shader. Bevy
+retries those pipelines when the module arrives, so the warning is harmless.
 
 See the workspace README for project-level usage and release notes.
 

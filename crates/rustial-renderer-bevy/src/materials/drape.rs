@@ -11,7 +11,7 @@
 //! uniforms — only the bound shader.
 
 use bevy::prelude::*;
-use bevy::render::render_resource::AsBindGroup;
+use bevy::render::render_resource::{AsBindGroup, CompareFunction};
 use bevy::shader::ShaderRef;
 
 /// Material used to render drapeable vector batches into the drape atlas.
@@ -51,8 +51,12 @@ impl Material for DrapeMaterial {
     ) -> Result<(), bevy::render::render_resource::SpecializedMeshPipelineError> {
         // Drape geometry is 2-D, double-sided.
         descriptor.primitive.cull_mode = None;
-        // Drape pass renders to an off-screen colour-only target — no depth.
-        descriptor.depth_stencil = None;
+        // The drape camera's 3-D pass still binds a depth attachment, so the
+        // pipeline keeps its format but neither tests nor writes depth.
+        if let Some(depth) = descriptor.depth_stencil.as_mut() {
+            depth.depth_write_enabled = Some(false);
+            depth.depth_compare = Some(CompareFunction::Always);
+        }
         Ok(())
     }
 }

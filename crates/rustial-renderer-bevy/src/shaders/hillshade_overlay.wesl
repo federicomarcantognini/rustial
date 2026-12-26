@@ -47,10 +47,30 @@ var hillshade_texture: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(2)
 var hillshade_sampler: sampler;
 @group(constants::MATERIAL_BIND_GROUP) @binding(3)
-var<storage, read> instances: array<GroundInstance>;
+var ground_instances: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(4)
 var height_texture: texture_2d<f32>;
 
+const GROUND_INSTANCES_PER_ROW: u32 = 256u;
+
+fn ground_instance(slot: u32) -> GroundInstance {
+    let origin = vec2<i32>(
+        i32((slot % GROUND_INSTANCES_PER_ROW) * 7u),
+        i32(slot / GROUND_INSTANCES_PER_ROW),
+    );
+    let state = textureLoad(ground_instances, origin + vec2<i32>(6, 0), 0);
+    return GroundInstance(
+        textureLoad(ground_instances, origin, 0),
+        textureLoad(ground_instances, origin + vec2<i32>(1, 0), 0),
+        textureLoad(ground_instances, origin + vec2<i32>(2, 0), 0),
+        textureLoad(ground_instances, origin + vec2<i32>(3, 0), 0),
+        textureLoad(ground_instances, origin + vec2<i32>(4, 0), 0),
+        textureLoad(ground_instances, origin + vec2<i32>(5, 0), 0),
+        state.x,
+        state.y,
+        state.zw,
+    );
+}
 fn sample_height_bilinear(uv: vec2<f32>, region: vec4<f32>) -> f32 {
     let dims_u = textureDimensions(height_texture);
     let dims = vec2<f32>(dims_u);
@@ -76,7 +96,7 @@ fn sample_height_bilinear(uv: vec2<f32>, region: vec4<f32>) -> f32 {
 fn vertex(vertex: Vertex) -> VertexOutput {
     var out: VertexOutput;
     out.slot = mesh_functions::get_tag(vertex.instance_index);
-    let terrain = instances[out.slot];
+    let terrain = ground_instance(out.slot);
     let world_from_local = mesh_functions::get_world_from_local(vertex.instance_index);
 
     if terrain.options.x > 0.5 {
@@ -157,7 +177,7 @@ fn hillshade_light_dir(params: vec4<f32>) -> vec3<f32> {
 fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     // Skirts are not real ground; the hillshade overlay must not paint
     // them or they appear as bright vertical fins at the horizon.
-    let terrain = instances[in.slot];
+    let terrain = ground_instance(in.slot);
     let region_valid = all(terrain.elev_region.zw > terrain.elev_region.xy);
     let source_uv = clamp(
         mix(terrain.elev_region.xy, terrain.elev_region.zw, in.uv),

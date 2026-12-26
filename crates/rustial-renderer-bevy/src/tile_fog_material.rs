@@ -2,7 +2,7 @@
 //!
 //! [`TileFogMaterial`] replaces `StandardMaterial` for tile entities.
 //! Materials own textures only. Ground shaders share a frame uniform and
-//! index a separate instance buffer via Bevy's mesh tag.
+//! index a shared instance texture via Bevy's mesh tag.
 //!
 //! This eliminates the visible per-tile fade boundaries that occur
 //! when fog is applied by modifying `base_color.alpha` uniformly
@@ -14,11 +14,12 @@ use bevy::prelude::*;
 use bevy::render::render_asset::RenderAssets;
 use bevy::render::render_resource::{
     AsBindGroup, AsBindGroupError, BindGroupBuilder, BindGroupLayout, BindGroupLayoutEntry,
-    BindingType, BufferBindingType, BufferSize, SamplerBindingType, ShaderStages, ShaderType,
-    TextureSampleType, TextureViewDimension, UniformBuffer, UnpreparedBindingResource,
+    BindingType, BufferBindingType, Extent3d, SamplerBindingType, ShaderStages, ShaderType,
+    TexelCopyBufferLayout, Texture, TextureDescriptor, TextureDimension, TextureFormat,
+    TextureSampleType, TextureUsages, TextureView, TextureViewDescriptor, TextureViewDimension,
+    UniformBuffer, UnpreparedBindingResource,
 };
-use bevy::render::renderer::RenderDevice;
-use bevy::render::storage::ShaderBuffer;
+use bevy::render::renderer::{RenderDevice, RenderQueue};
 use bevy::render::texture::GpuImage;
 use bevy::shader::ShaderRef;
 use bytemuck::{Pod, Zeroable};
@@ -134,8 +135,120 @@ pub struct TerrainParams {
 #[derive(Resource, Default)]
 pub struct GroundBuffer(pub UniformBuffer<FogUniforms>);
 
-#[derive(Resource, Clone)]
-pub struct GroundInstances(pub Handle<ShaderBuffer>);
+/// Ground instances per texture row. Must match `GROUND_INSTANCES_PER_ROW`
+/// in `tile_fog.wesl` and `hillshade_overlay.wesl`.
+pub const GROUND_INSTANCES_PER_ROW: u32 = 256;
+const GROUND_INSTANCE_TEXELS: u32 = (size_of::<GroundInstance>() / 16) as u32;
+const _: () =
+    assert!(size_of::<GroundInstance>().is_multiple_of(16) && GROUND_INSTANCE_TEXELS == 7);
+
+/// Ground instance rows, indexed by each ground mesh's [`MeshTag`].
+#[derive(Resource, Debug, Clone, PartialEq)]
+pub struct GroundInstances {
+    pub rows: Vec<GroundInstance>,
+    /// Allocated texture rows. Grows by powers of two and never shrinks, so
+    /// streaming does not recreate the texture that ground bind groups hold.
+    pub texture_rows: u32,
+}
+
+impl Default for GroundInstances {
+    fn default() -> Self {
+        Self {
+            rows: vec![GroundInstance::default()],
+            texture_rows: 1,
+        }
+    }
+}
+
+impl GroundInstances {
+    /// Replaces the rows and returns whether the texture must grow.
+    pub fn set_rows(&mut self, rows: impl IntoIterator<Item = GroundInstance>) -> bool {
+        self.rows.clear();
+        self.rows.extend(rows);
+        let needed = (self.rows.len().max(1) as u32)
+            .div_ceil(GROUND_INSTANCES_PER_ROW)
+            .next_power_of_two();
+        let grew = needed > self.texture_rows;
+        self.texture_rows = self.texture_rows.max(needed);
+        grew
+    }
+}
+
+/// Render-world `Rgba32Float` texture holding [`GroundInstances`].
+///
+/// WebGL2 has no storage buffers and its 16 KiB uniform blocks cannot hold
+/// every ground instance, so the shaders read rows with `textureLoad`.
+#[derive(Resource, Default)]
+pub struct GroundInstanceTexture {
+    instances: GroundInstances,
+    gpu: Option<(u32, Texture, TextureView)>,
+    dirty: bool,
+}
+
+impl GroundInstanceTexture {
+    pub(crate) fn extract(&mut self, source: &GroundInstances) {
+        if self.instances != *source {
+            self.instances.clone_from(source);
+            self.dirty = true;
+        }
+    }
+
+    pub(crate) fn upload(&mut self, device: &RenderDevice, queue: &RenderQueue) {
+        let rows = self.instances.texture_rows;
+        let width = GROUND_INSTANCES_PER_ROW * GROUND_INSTANCE_TEXELS;
+        if self
+            .gpu
+            .as_ref()
+            .is_none_or(|(allocated, ..)| *allocated != rows)
+        {
+            let texture = device.create_texture(&TextureDescriptor {
+                label: Some("rustial_ground_instances"),
+                size: Extent3d {
+                    width,
+                    height: rows,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: TextureDimension::D2,
+                format: TextureFormat::Rgba32Float,
+                usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+                view_formats: &[],
+            });
+            let view = texture.create_view(&TextureViewDescriptor::default());
+            self.gpu = Some((rows, texture, view));
+            self.dirty = true;
+        }
+        if !self.dirty {
+            return;
+        }
+        let (_, texture, _) = self.gpu.as_ref().expect("ground instance texture");
+        let used_rows =
+            (self.instances.rows.len().max(1) as u32).div_ceil(GROUND_INSTANCES_PER_ROW);
+        let row_bytes = width * 16;
+        let mut data = bytemuck::cast_slice::<_, u8>(&self.instances.rows).to_vec();
+        data.resize((used_rows * row_bytes) as usize, 0);
+        queue.write_texture(
+            texture.as_image_copy(),
+            &data,
+            TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(row_bytes),
+                rows_per_image: Some(used_rows),
+            },
+            Extent3d {
+                width,
+                height: used_rows,
+                depth_or_array_layers: 1,
+            },
+        );
+        self.dirty = false;
+    }
+
+    fn view(&self) -> Option<&TextureView> {
+        self.gpu.as_ref().map(|(_, _, view)| view)
+    }
+}
 
 #[derive(Resource, Default)]
 pub struct GroundAtlas(pub Handle<Image>);
@@ -181,7 +294,7 @@ impl<T: GroundTextures> AsBindGroup for GroundMaterial<T> {
     type Param = (
         T::Param,
         SRes<GroundBuffer>,
-        SRes<GroundInstances>,
+        SRes<GroundInstanceTexture>,
         SRes<GroundAtlas>,
         SRes<RenderAssets<GpuImage>>,
     );
@@ -209,10 +322,10 @@ impl<T: GroundTextures> AsBindGroup for GroundMaterial<T> {
         entries.push(BindGroupLayoutEntry {
             binding: 3,
             visibility: ShaderStages::VERTEX_FRAGMENT,
-            ty: BindingType::Buffer {
-                ty: BufferBindingType::Storage { read_only: true },
-                has_dynamic_offset: false,
-                min_binding_size: BufferSize::new(size_of::<GroundInstance>() as u64),
+            ty: BindingType::Texture {
+                sample_type: TextureSampleType::Float { filterable: false },
+                view_dimension: TextureViewDimension::D2,
+                multisampled: false,
             },
             count: None,
         });
@@ -249,14 +362,14 @@ impl<T: GroundTextures> AsBindGroup for GroundMaterial<T> {
     ) -> Result<(), AsBindGroupError> {
         let (textures, frame, instances, atlas, images) = param;
         T::build_bind_group(self, layout, device, textures, force, output)?;
-        let Some(buffer) = frame.0.buffer() else {
+        let (Some(buffer), Some(instances)) = (frame.0.buffer(), instances.view()) else {
             return Err(AsBindGroupError::RetryNextUpdate);
         };
         let bindings = &mut output.binding_resources.0;
         bindings.push((0, UnpreparedBindingResource::Buffer(buffer.clone())));
         bindings.push((
             3,
-            UnpreparedBindingResource::ShaderBuffer(instances.0.clone()),
+            UnpreparedBindingResource::TextureView(TextureViewDimension::D2, instances.clone()),
         ));
         if T::DRAPED {
             let image = images

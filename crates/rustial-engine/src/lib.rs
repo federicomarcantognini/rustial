@@ -360,7 +360,6 @@ pub use style::{
     StyleSource,
     StyleSourceId,
     StyleSourceKind,
-    StyleValue,
     SymbolStyleLayer,
     TerrainSource,
     // Style transition types.
@@ -416,10 +415,10 @@ pub use shapefile_parser::{parse_shapefile, ShapefileError};
 
 pub use geometry_ops::{
     bearing, classify_rings, clip_line_to_bbox, clip_polygon_to_bbox, convex_hull, geometry_bbox,
-    geometry_centroid, geometry_contains_point, geometry_distance, initial_bearing,
-    interpolate_great_circle, line_intersects_polygon, linestring_length, nearest_point_on_line,
-    nearest_point_on_segment, point_in_multi_polygon, point_in_polygon, point_in_ring,
-    point_to_line_distance, point_to_segment_distance, point_to_segment_distance_sq, polygon_area,
+    geometry_centroid, geometry_contains_point, geometry_distance, interpolate_great_circle,
+    line_intersects_polygon, linestring_length, nearest_point_on_line, nearest_point_on_segment,
+    point_in_multi_polygon, point_in_polygon, point_in_ring, point_to_line_distance,
+    point_to_segment_distance, point_to_segment_distance_sq, polygon_area,
     polygon_intersects_polygon, polylabel, ring_area, segment_intersection, segments_intersect,
     NearestPointResult,
 };

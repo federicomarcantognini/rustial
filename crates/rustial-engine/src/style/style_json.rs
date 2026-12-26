@@ -10,7 +10,7 @@ use crate::style::{
     HeatmapStyleLayer, HillshadeStyleLayer, LightConfig, LineStyleLayer, ModelStyleLayer,
     PrecipitationConfig, RasterParticleStyleLayer, RasterStyleLayer, SkyConfig, StyleDocument,
     StyleError, StyleLayer, StyleLayerMeta, StyleProjection, StyleSource, StyleSourceId,
-    StyleSourceKind, StyleValue, SymbolStyleLayer, VectorStyleLayer,
+    StyleSourceKind, SymbolStyleLayer, VectorStyleLayer,
 };
 use crate::symbols::{
     SymbolAnchor, SymbolIconTextFit, SymbolPlacement, SymbolTextJustify, SymbolTextTransform,
@@ -1722,7 +1722,7 @@ impl StyleSpecLayer {
         Ok(meta)
     }
 
-    fn opacity_value(&self) -> Result<Option<StyleValue<f32>>, StyleSpecError> {
+    fn opacity_value(&self) -> Result<Option<Expression<f32>>, StyleSpecError> {
         let keys = match self.layer_type {
             StyleSpecLayerType::Background => &["background-opacity"][..],
             StyleSpecLayerType::Hillshade => &["hillshade-opacity"],
@@ -2449,7 +2449,7 @@ fn audit_value_expressions(path: &str, value: &Value, report: &mut StyleCompatib
 fn paint_color(
     map: &Map<String, Value>,
     key: &'static str,
-) -> Result<Option<StyleValue<[f32; 4]>>, StyleSpecError> {
+) -> Result<Option<Expression<[f32; 4]>>, StyleSpecError> {
     map.get(key)
         .map(|value| color_value_from_json(key, key, value))
         .transpose()
@@ -2458,19 +2458,19 @@ fn paint_color(
 fn paint_f32(
     map: &Map<String, Value>,
     key: &'static str,
-) -> Result<Option<StyleValue<f32>>, StyleSpecError> {
+) -> Result<Option<Expression<f32>>, StyleSpecError> {
     map.get(key)
         .map(|value| f32_value_from_json(key, key, value))
         .transpose()
 }
 
-fn string_value(value: Option<&Value>) -> Result<Option<StyleValue<String>>, StyleSpecError> {
+fn string_value(value: Option<&Value>) -> Result<Option<Expression<String>>, StyleSpecError> {
     value
         .map(|value| string_value_from_json("symbol", "text-field", value))
         .transpose()
 }
 
-fn bool_value(value: Option<&Value>) -> Result<Option<StyleValue<bool>>, StyleSpecError> {
+fn bool_value(value: Option<&Value>) -> Result<Option<Expression<bool>>, StyleSpecError> {
     value
         .map(|value| bool_value_from_json("symbol", "allow-overlap", value))
         .transpose()
@@ -2478,7 +2478,7 @@ fn bool_value(value: Option<&Value>) -> Result<Option<StyleValue<bool>>, StyleSp
 
 fn first_string_from_array(
     value: Option<&Value>,
-) -> Result<Option<StyleValue<String>>, StyleSpecError> {
+) -> Result<Option<Expression<String>>, StyleSpecError> {
     let Some(value) = value else {
         return Ok(None);
     };
@@ -2649,12 +2649,12 @@ fn symbol_anchor(value: Option<&Value>) -> Result<Option<SymbolAnchor>, StyleSpe
 
 fn symbol_text_justify(
     value: Option<&Value>,
-) -> Result<Option<StyleValue<SymbolTextJustify>>, StyleSpecError> {
+) -> Result<Option<Expression<SymbolTextJustify>>, StyleSpecError> {
     let Some(value) = value else {
         return Ok(None);
     };
     Ok(Some(match value {
-        Value::String(text) => StyleValue::Constant(parse_symbol_text_justify(text)?),
+        Value::String(text) => Expression::Constant(parse_symbol_text_justify(text)?),
         Value::Object(object) => {
             parse_zoom_stops("symbol", "text-justify", object, |id, field, value| {
                 let text = value.as_str().ok_or_else(|| StyleSpecError::InvalidField {
@@ -2678,12 +2678,12 @@ fn symbol_text_justify(
 
 fn symbol_icon_text_fit(
     value: Option<&Value>,
-) -> Result<Option<StyleValue<SymbolIconTextFit>>, StyleSpecError> {
+) -> Result<Option<Expression<SymbolIconTextFit>>, StyleSpecError> {
     let Some(value) = value else {
         return Ok(None);
     };
     Ok(Some(match value {
-        Value::String(text) => StyleValue::Constant(parse_symbol_icon_text_fit(text)?),
+        Value::String(text) => Expression::Constant(parse_symbol_icon_text_fit(text)?),
         Value::Object(object) => {
             parse_zoom_stops("symbol", "icon-text-fit", object, |id, field, value| {
                 let text = value.as_str().ok_or_else(|| StyleSpecError::InvalidField {
@@ -2706,12 +2706,12 @@ fn symbol_icon_text_fit(
 
 fn symbol_text_transform(
     value: Option<&Value>,
-) -> Result<Option<StyleValue<SymbolTextTransform>>, StyleSpecError> {
+) -> Result<Option<Expression<SymbolTextTransform>>, StyleSpecError> {
     let Some(value) = value else {
         return Ok(None);
     };
     Ok(Some(match value {
-        Value::String(text) => StyleValue::Constant(parse_symbol_text_transform(text)?),
+        Value::String(text) => Expression::Constant(parse_symbol_text_transform(text)?),
         Value::Object(object) => {
             parse_zoom_stops("symbol", "text-transform", object, |id, field, value| {
                 let text = value.as_str().ok_or_else(|| StyleSpecError::InvalidField {
@@ -2820,9 +2820,9 @@ fn bool_value_from_json(
     id: &str,
     field: &'static str,
     value: &Value,
-) -> Result<StyleValue<bool>, StyleSpecError> {
+) -> Result<Expression<bool>, StyleSpecError> {
     match value {
-        Value::Bool(value) => Ok(StyleValue::Constant(*value)),
+        Value::Bool(value) => Ok(Expression::Constant(*value)),
         Value::Object(object) => parse_zoom_stops(id, field, object, parse_bool_constant),
         Value::Array(arr) if is_expression_array(arr) => parse_expression_bool(id, field, arr),
         _ => Err(StyleSpecError::InvalidField {
@@ -2837,10 +2837,10 @@ fn f32_value_from_json(
     id: &str,
     field: &'static str,
     value: &Value,
-) -> Result<StyleValue<f32>, StyleSpecError> {
+) -> Result<Expression<f32>, StyleSpecError> {
     match value {
         Value::Number(number) => {
-            Ok(StyleValue::Constant(
+            Ok(Expression::Constant(
                 number
                     .as_f64()
                     .ok_or_else(|| StyleSpecError::InvalidField {
@@ -2864,9 +2864,9 @@ fn string_value_from_json(
     id: &str,
     field: &'static str,
     value: &Value,
-) -> Result<StyleValue<String>, StyleSpecError> {
+) -> Result<Expression<String>, StyleSpecError> {
     match value {
-        Value::String(text) => Ok(StyleValue::Constant(text.clone())),
+        Value::String(text) => Ok(Expression::Constant(text.clone())),
         Value::Object(object) => parse_zoom_stops(id, field, object, parse_string_constant),
         Value::Array(arr) if is_expression_array(arr) => parse_expression_string(id, field, arr),
         _ => Err(StyleSpecError::InvalidField {
@@ -2881,13 +2881,13 @@ fn color_value_from_json(
     id: &str,
     field: &'static str,
     value: &Value,
-) -> Result<StyleValue<[f32; 4]>, StyleSpecError> {
+) -> Result<Expression<[f32; 4]>, StyleSpecError> {
     match value {
-        Value::String(text) => Ok(StyleValue::Constant(parse_color_string(id, field, text)?)),
+        Value::String(text) => Ok(Expression::Constant(parse_color_string(id, field, text)?)),
         Value::Array(array) if is_expression_array(array) => {
             parse_expression_color(id, field, array)
         }
-        Value::Array(array) => Ok(StyleValue::Constant(parse_color_array(id, field, array)?)),
+        Value::Array(array) => Ok(Expression::Constant(parse_color_array(id, field, array)?)),
         Value::Object(object) => {
             parse_zoom_stops(id, field, object, |id, field, value| match value {
                 Value::String(text) => parse_color_string(id, field, text),
@@ -2912,7 +2912,7 @@ fn parse_zoom_stops<T>(
     field: &'static str,
     object: &Map<String, Value>,
     parse_value: impl Fn(&str, &'static str, &Value) -> Result<T, StyleSpecError>,
-) -> Result<StyleValue<T>, StyleSpecError> {
+) -> Result<Expression<T>, StyleSpecError> {
     let Some(stops) = object.get("stops").and_then(Value::as_array) else {
         return Err(StyleSpecError::InvalidField {
             id: id.to_owned(),
@@ -2947,7 +2947,7 @@ fn parse_zoom_stops<T>(
         let value = parse_value(id, field, &pair[1])?;
         parsed.push((zoom, value));
     }
-    Ok(StyleValue::ZoomStops(parsed))
+    Ok(Expression::ZoomStops(parsed))
 }
 
 fn parse_f32_constant(id: &str, field: &'static str, value: &Value) -> Result<f32, StyleSpecError> {
@@ -3211,7 +3211,7 @@ fn parse_expression_f32(
     id: &str,
     field: &'static str,
     arr: &[Value],
-) -> Result<StyleValue<f32>, StyleSpecError> {
+) -> Result<Expression<f32>, StyleSpecError> {
     let op = arr[0].as_str().unwrap_or("");
     match op {
         "literal" if arr.len() == 2 => {
@@ -3270,7 +3270,7 @@ fn parse_expression_color(
     id: &str,
     field: &'static str,
     arr: &[Value],
-) -> Result<StyleValue<[f32; 4]>, StyleSpecError> {
+) -> Result<Expression<[f32; 4]>, StyleSpecError> {
     let op = arr[0].as_str().unwrap_or("");
     match op {
         "literal" if arr.len() == 2 => {
@@ -3298,7 +3298,7 @@ fn parse_expression_string(
     id: &str,
     field: &'static str,
     arr: &[Value],
-) -> Result<StyleValue<String>, StyleSpecError> {
+) -> Result<Expression<String>, StyleSpecError> {
     let op = arr[0].as_str().unwrap_or("");
     match op {
         "literal" if arr.len() == 2 => {
@@ -3345,7 +3345,7 @@ fn parse_expression_bool(
     id: &str,
     field: &'static str,
     arr: &[Value],
-) -> Result<StyleValue<bool>, StyleSpecError> {
+) -> Result<Expression<bool>, StyleSpecError> {
     let op = arr[0].as_str().unwrap_or("");
     match op {
         "literal" if arr.len() == 2 => {
@@ -3906,7 +3906,7 @@ fn parse_interpolate_f32(
     id: &str,
     field: &'static str,
     arr: &[Value],
-) -> Result<StyleValue<f32>, StyleSpecError> {
+) -> Result<Expression<f32>, StyleSpecError> {
     // arr[0] = "interpolate", arr[1] = interpolation type, arr[2] = input, arr[3..] = stop pairs
     if arr.len() < 5 || !(arr.len() - 3).is_multiple_of(2) {
         return Err(expr_err(id, field, "interpolate with even stop pairs"));
@@ -3933,7 +3933,7 @@ fn parse_step_f32(
     id: &str,
     field: &'static str,
     arr: &[Value],
-) -> Result<StyleValue<f32>, StyleSpecError> {
+) -> Result<Expression<f32>, StyleSpecError> {
     if arr.len() < 3 {
         return Err(expr_err(id, field, "step expression"));
     }
@@ -3965,7 +3965,7 @@ fn parse_case_f32(
     id: &str,
     field: &'static str,
     arr: &[Value],
-) -> Result<StyleValue<f32>, StyleSpecError> {
+) -> Result<Expression<f32>, StyleSpecError> {
     // arr = ["case", cond1, val1, ..., condN, valN, fallback]
     // After "case": (arr.len()-1) interior elements = pairs + 1 fallback → must be odd, i.e. (arr.len()-1) is odd.
     if arr.len() < 4 || (arr.len() - 1).is_multiple_of(2) {
@@ -3995,7 +3995,7 @@ fn parse_interpolate_color(
     id: &str,
     field: &'static str,
     arr: &[Value],
-) -> Result<StyleValue<[f32; 4]>, StyleSpecError> {
+) -> Result<Expression<[f32; 4]>, StyleSpecError> {
     if arr.len() < 5 || !(arr.len() - 3).is_multiple_of(2) {
         return Err(expr_err(id, field, "interpolate with even stop pairs"));
     }
@@ -4019,7 +4019,7 @@ fn parse_step_color(
     id: &str,
     field: &'static str,
     arr: &[Value],
-) -> Result<StyleValue<[f32; 4]>, StyleSpecError> {
+) -> Result<Expression<[f32; 4]>, StyleSpecError> {
     if arr.len() < 3 {
         return Err(expr_err(id, field, "step expression"));
     }
@@ -4047,7 +4047,7 @@ fn parse_match_color(
     id: &str,
     field: &'static str,
     arr: &[Value],
-) -> Result<StyleValue<[f32; 4]>, StyleSpecError> {
+) -> Result<Expression<[f32; 4]>, StyleSpecError> {
     if arr.len() < 4 {
         return Err(expr_err(id, field, "match expression"));
     }
@@ -4077,7 +4077,7 @@ fn parse_case_color(
     id: &str,
     field: &'static str,
     arr: &[Value],
-) -> Result<StyleValue<[f32; 4]>, StyleSpecError> {
+) -> Result<Expression<[f32; 4]>, StyleSpecError> {
     // arr = ["case", cond1, val1, ..., condN, valN, fallback] → need at least 4 elements
     if arr.len() < 4 || (arr.len() - 1).is_multiple_of(2) {
         return Err(expr_err(id, field, "case expression"));
@@ -4528,8 +4528,8 @@ mod tests {
 
         match &document.layers()[0] {
             StyleLayer::Circle(layer) => {
-                assert!(matches!(layer.radius, StyleValue::ZoomStops(_)));
-                assert!(matches!(layer.color, StyleValue::ZoomStops(_)));
+                assert!(matches!(layer.radius, Expression::ZoomStops(_)));
+                assert!(matches!(layer.color, Expression::ZoomStops(_)));
             }
             other => panic!("expected circle layer, got {other:?}"),
         }
@@ -4589,52 +4589,52 @@ mod tests {
         match &document.layers()[0] {
             StyleLayer::Symbol(layer) => {
                 assert_eq!(
-                    layer.text_allow_overlap.as_ref().map(StyleValue::evaluate),
+                    layer.text_allow_overlap.as_ref().map(Expression::evaluate),
                     Some(true)
                 );
                 assert_eq!(
-                    layer.icon_allow_overlap.as_ref().map(StyleValue::evaluate),
+                    layer.icon_allow_overlap.as_ref().map(Expression::evaluate),
                     Some(false)
                 );
                 assert_eq!(
-                    layer.text_optional.as_ref().map(StyleValue::evaluate),
+                    layer.text_optional.as_ref().map(Expression::evaluate),
                     Some(true)
                 );
                 assert_eq!(
-                    layer.icon_optional.as_ref().map(StyleValue::evaluate),
+                    layer.icon_optional.as_ref().map(Expression::evaluate),
                     Some(false)
                 );
                 assert_eq!(
                     layer
                         .text_ignore_placement
                         .as_ref()
-                        .map(StyleValue::evaluate),
+                        .map(Expression::evaluate),
                     Some(true)
                 );
                 assert_eq!(
                     layer
                         .icon_ignore_placement
                         .as_ref()
-                        .map(StyleValue::evaluate),
+                        .map(Expression::evaluate),
                     Some(false)
                 );
                 assert_eq!(
-                    layer.radial_offset.as_ref().map(StyleValue::evaluate),
+                    layer.radial_offset.as_ref().map(Expression::evaluate),
                     Some(2.0)
                 );
                 assert_eq!(layer.anchor, SymbolAnchor::TopRight);
                 assert_eq!(layer.justify.evaluate(), SymbolTextJustify::Auto);
                 assert_eq!(layer.transform.evaluate(), SymbolTextTransform::Uppercase);
                 assert_eq!(
-                    layer.max_width.as_ref().map(StyleValue::evaluate),
+                    layer.max_width.as_ref().map(Expression::evaluate),
                     Some(8.0)
                 );
                 assert_eq!(
-                    layer.line_height.as_ref().map(StyleValue::evaluate),
+                    layer.line_height.as_ref().map(Expression::evaluate),
                     Some(1.5)
                 );
                 assert_eq!(
-                    layer.letter_spacing.as_ref().map(StyleValue::evaluate),
+                    layer.letter_spacing.as_ref().map(Expression::evaluate),
                     Some(0.25)
                 );
                 assert_eq!(layer.icon_text_fit.evaluate(), SymbolIconTextFit::Both);
@@ -4646,7 +4646,7 @@ mod tests {
                         (SymbolAnchor::Bottom, [3.0, 4.0]),
                     ])
                 );
-                assert_eq!(layer.sort_key.as_ref().map(StyleValue::evaluate), Some(7.0));
+                assert_eq!(layer.sort_key.as_ref().map(Expression::evaluate), Some(7.0));
                 assert_eq!(layer.placement, SymbolPlacement::Line);
                 assert_eq!(layer.spacing.evaluate(), 320.0);
                 assert_eq!(layer.max_angle.evaluate(), 90.0);

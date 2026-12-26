@@ -372,7 +372,6 @@ impl From<GeoBounds> for [f64; 4] {
 /// | Method | Description |
 /// |--------|-------------|
 /// | [`new`](Self::new) | From explicit min/max corners |
-/// | [`from_min_max`](Self::from_min_max) | Alias for `new` |
 ///
 /// # Display
 ///
@@ -390,12 +389,6 @@ impl WorldBounds {
     /// Create a world-space bounding box from explicit min/max corners.
     #[inline]
     pub fn new(min: WorldCoord, max: WorldCoord) -> Self {
-        Self { min, max }
-    }
-
-    /// Alias for [`new`](Self::new).
-    #[inline]
-    pub fn from_min_max(min: WorldCoord, max: WorldCoord) -> Self {
         Self { min, max }
     }
 

@@ -15,6 +15,10 @@ documentation = "https://docs.rs/rustial-engine"
 all-features = true
 rustdoc-args = ["--cfg", "docsrs"]
 
+[package.metadata.cargo-machete]
+# Shapefile reads use `shapefile::dbase`; this direct dependency enables its `yore` code pages.
+ignored = ["dbase"]
+
 [features]
 default = []
 serde = ["dep:serde"]

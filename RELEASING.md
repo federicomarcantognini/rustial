@@ -54,6 +54,8 @@ core (engine + wgpu), the Bevy + wgpu column, and the scena + wgpu column:
 - `cargo audit`
 - `cargo test --package rustial --features cross-parity --no-run`
 - `cargo build --target wasm32-unknown-unknown -p rustial --features wgpu-renderer --no-default-features`
+- `cargo build --target wasm32-unknown-unknown -p rustial --no-default-features --features bevy-renderer,terrain-rgb,geojson`
+- `cargo build --target wasm32-unknown-unknown -p rustial-renderer-bevy --no-default-features --features http-tiles,bevy/webgpu`
 
 The serialized `-j 1` build and test commands are intentional for release validation on Windows. They avoid a toolchain/linker stability issue seen when many example binaries are compiled in parallel.
 

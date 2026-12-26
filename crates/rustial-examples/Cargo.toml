@@ -17,19 +17,18 @@ description = "Example binaries for the rustial library"
 default = ["bevy-examples", "wgpu-examples"]
 bevy-examples = [
     "rustial/bevy-renderer",
+    "rustial/bevy-zstd-c",
     "dep:rustial-renderer-bevy",
     "dep:bevy",
 ]
 wgpu-examples = [
     "rustial/wgpu-renderer",
-    "dep:rustial-renderer-wgpu",
     "dep:wgpu",
     "dep:winit",
     "dep:pollster",
 ]
 scena-examples = [
     "rustial/scena-renderer",
-    "dep:rustial-renderer-scena",
     "dep:winit",
 ]
 
@@ -142,9 +141,7 @@ test = false
 [dependencies]
 rustial = { workspace = true, features = ["geojson", "geopackage", "terrain-rgb"] }
 rustial-engine.workspace = true
-rustial-renderer-wgpu = { workspace = true, optional = true }
 rustial-renderer-bevy = { workspace = true, optional = true }
-rustial-renderer-scena = { workspace = true, optional = true }
 
 bevy = { workspace = true, optional = true }
 wgpu = { workspace = true, optional = true }

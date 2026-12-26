@@ -2,6 +2,7 @@ use super::layers::{vector_style_from_fill_layer, vector_style_from_line_layer};
 use super::transition::ease_cubic_in_out;
 use super::*;
 use crate::cluster::ClusterOptions;
+use crate::expression::Expression;
 use crate::geometry::{Feature, FeatureCollection, Geometry, Point, PropertyValue};
 use crate::layers::{DynamicImageOverlayLayer, VectorLayer};
 use crate::query::FeatureState;
@@ -170,7 +171,7 @@ fn style_document_reports_source_usage() {
 fn feature_state_value_returns_fallback_with_zoom_only_context() {
     // When evaluating a FeatureState value without a full context, the
     // fallback is returned because there is no feature-state map to query.
-    let value = StyleValue::<f32>::feature_state_key("opacity", 0.5);
+    let value = Expression::<f32>::feature_state_key("opacity", 0.5);
     let result = value.evaluate_with_context(StyleEvalContext::new(10.0));
     assert!((result - 0.5).abs() < f32::EPSILON);
 }
@@ -182,7 +183,7 @@ fn feature_state_value_resolves_with_full_context() {
     let mut state = HashMap::new();
     state.insert("opacity".to_string(), PropertyValue::Number(0.8));
 
-    let value = StyleValue::<f32>::feature_state_key("opacity", 0.5);
+    let value = Expression::<f32>::feature_state_key("opacity", 0.5);
     let ctx = StyleEvalContext::new(10.0).with_feature_state(&state);
     let result = value.evaluate_with_full_context(&ctx);
     assert!((result - 0.8).abs() < f32::EPSILON);
@@ -194,7 +195,7 @@ fn feature_state_value_falls_back_when_key_absent() {
     // the fallback value is used.
     let state: FeatureState = HashMap::new();
 
-    let value = StyleValue::<f32>::feature_state_key("opacity", 0.5);
+    let value = Expression::<f32>::feature_state_key("opacity", 0.5);
     let ctx = StyleEvalContext::new(10.0).with_feature_state(&state);
     let result = value.evaluate_with_full_context(&ctx);
     assert!((result - 0.5).abs() < f32::EPSILON);
@@ -207,7 +208,7 @@ fn feature_state_bool_resolves_hover_flag() {
     let mut state = HashMap::new();
     state.insert("hover".to_string(), PropertyValue::Bool(true));
 
-    let value = StyleValue::<bool>::feature_state_key("hover", false);
+    let value = Expression::<bool>::feature_state_key("hover", false);
     let ctx = StyleEvalContext::new(14.0).with_feature_state(&state);
     assert!(value.evaluate_with_full_context(&ctx));
 }
@@ -220,17 +221,17 @@ fn feature_state_color_array_always_returns_fallback() {
     state.insert("color".to_string(), PropertyValue::Number(1.0));
 
     let fallback = [0.1, 0.2, 0.3, 1.0];
-    let value = StyleValue::<[f32; 4]>::feature_state_key("color", fallback);
+    let value = Expression::<[f32; 4]>::feature_state_key("color", fallback);
     let ctx = StyleEvalContext::new(14.0).with_feature_state(&state);
     assert_eq!(value.evaluate_with_full_context(&ctx), fallback);
 }
 
 #[test]
 fn is_feature_state_driven_flag() {
-    let constant: StyleValue<f32> = StyleValue::Constant(1.0);
+    let constant: Expression<f32> = Expression::Constant(1.0);
     assert!(!constant.is_feature_state_driven());
 
-    let driven: StyleValue<f32> = StyleValue::feature_state_key("opacity", 1.0);
+    let driven: Expression<f32> = Expression::feature_state_key("opacity", 1.0);
     assert!(driven.is_feature_state_driven());
 }
 
@@ -241,10 +242,10 @@ fn constant_and_zoom_stops_unchanged_with_full_context() {
     let state: FeatureState = HashMap::new();
     let ctx = StyleEvalContext::new(5.0).with_feature_state(&state);
 
-    let constant = StyleValue::Constant(42.0_f32);
+    let constant = Expression::Constant(42.0_f32);
     assert!((constant.evaluate_with_full_context(&ctx) - 42.0).abs() < f32::EPSILON);
 
-    let stops = StyleValue::ZoomStops(vec![(0.0, 0.0_f32), (10.0, 100.0)]);
+    let stops = Expression::ZoomStops(vec![(0.0, 0.0_f32), (10.0, 100.0)]);
     let result = stops.evaluate_with_full_context(&ctx);
     assert!((result - 50.0).abs() < f32::EPSILON);
 }
@@ -273,7 +274,7 @@ fn fill_layer_resolves_with_feature_state() {
     // state-provided value when hover triggers a numeric override.
     let mut layer = FillStyleLayer::new("buildings", "source");
     // Use a feature-state-driven outline width so we can verify resolution.
-    layer.outline_width = StyleValue::feature_state_key("width", 1.0);
+    layer.outline_width = Expression::feature_state_key("width", 1.0);
 
     // Without hover state: fallback (1.0).
     let empty_state: FeatureState = HashMap::new();
@@ -294,7 +295,7 @@ fn line_layer_resolves_with_feature_state() {
     let mut layer = LineStyleLayer::new("roads", "source")
         .with_direction_arrows(72.0, 9.0)
         .with_screen_facing_direction_arrows();
-    layer.width = StyleValue::feature_state_key("highlight_width", 2.0);
+    layer.width = Expression::feature_state_key("highlight_width", 2.0);
 
     let mut state = HashMap::new();
     state.insert("highlight_width".to_string(), PropertyValue::Number(6.0));
@@ -329,7 +330,7 @@ fn line_layer_maps_casing_arrows_and_depth_policy_to_vector_style() {
 #[test]
 fn circle_layer_resolves_with_feature_state() {
     let mut layer = CircleStyleLayer::new("points", "source");
-    layer.radius = StyleValue::feature_state_key("size", 5.0);
+    layer.radius = Expression::feature_state_key("size", 5.0);
 
     let mut state = HashMap::new();
     state.insert("size".to_string(), PropertyValue::Number(12.0));
@@ -345,7 +346,7 @@ fn has_feature_state_driven_paint_detects_driven_fields() {
     assert!(!fill_layer.has_feature_state_driven_paint());
 
     // Make outline_width feature-state-driven.
-    fill.outline_width = StyleValue::feature_state_key("width", 1.0);
+    fill.outline_width = Expression::feature_state_key("width", 1.0);
     let fill_layer = StyleLayer::Fill(fill);
     assert!(fill_layer.has_feature_state_driven_paint());
 }
@@ -369,7 +370,7 @@ fn resolve_style_with_feature_state_returns_none_for_background() {
 #[test]
 fn resolve_style_with_feature_state_dispatches_fill() {
     let mut fill = FillStyleLayer::new("buildings", "source");
-    fill.outline_width = StyleValue::feature_state_key("width", 1.0);
+    fill.outline_width = Expression::feature_state_key("width", 1.0);
 
     let mut state = HashMap::new();
     state.insert("width".to_string(), PropertyValue::Number(5.0));

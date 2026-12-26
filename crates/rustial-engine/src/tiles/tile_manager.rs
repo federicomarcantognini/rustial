@@ -887,26 +887,11 @@ pub struct TileManagerCounters {
     /// Total number of speculative prefetch tile requests.
     pub speculative_requested_tiles: u64,
     /// Cumulative count of pending requests cancelled because their tile
-    /// id was no longer in the desired set (semantic name: `cancel_no_longer_desired`).
+    /// id was no longer in the desired set.
     pub cancelled_stale_pending: u64,
     /// Cumulative count of pending requests cancelled because their cache
-    /// entry was evicted while still in flight (semantic name:
-    /// `cancel_evicted_while_pending`).
+    /// entry was evicted while still in flight.
     pub cancelled_evicted_pending: u64,
-}
-
-impl TileManagerCounters {
-    /// Semantic alias for `cancelled_stale_pending`.
-    #[inline]
-    pub fn cancel_no_longer_desired(&self) -> u64 {
-        self.cancelled_stale_pending
-    }
-
-    /// Semantic alias for `cancelled_evicted_pending`.
-    #[inline]
-    pub fn cancel_evicted_while_pending(&self) -> u64 {
-        self.cancelled_evicted_pending
-    }
 }
 
 // ---------------------------------------------------------------------------

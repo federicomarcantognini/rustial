@@ -267,7 +267,7 @@ fn reuses_uploaded_exact_tile_texture_across_entity_rebuilds() {
 }
 
 #[test]
-fn terrain_uses_loaded_ancestor_texture_when_exact_tile_is_missing() {
+fn terrain_uses_overzoomed_ancestor_texture_when_exact_tile_is_missing() {
     let mut app = test_app();
     let parent = TileId {
         zoom: 3,
@@ -275,9 +275,9 @@ fn terrain_uses_loaded_ancestor_texture_when_exact_tile_is_missing() {
         y: 2,
     };
     let child = TileId {
-        zoom: 4,
-        x: 8,
-        y: 4,
+        zoom: 9,
+        x: 256,
+        y: 128,
     };
 
     {

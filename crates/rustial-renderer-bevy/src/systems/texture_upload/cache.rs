@@ -56,6 +56,7 @@ impl UploadedRasterTexture {
 
 impl UploadedTileTextures {
     /// Drop all retained uploaded tile textures.
+    #[cfg(feature = "http-tiles")]
     pub fn clear_all(&mut self) {
         self.handles.clear();
         self.fallback_unused_frames.clear();
@@ -79,6 +80,7 @@ pub struct UploadedHillshadeTextures {
 
 impl UploadedHillshadeTextures {
     /// Drop all retained uploaded hillshade textures.
+    #[cfg(feature = "http-tiles")]
     pub fn clear_all(&mut self) {
         self.handles.clear();
     }

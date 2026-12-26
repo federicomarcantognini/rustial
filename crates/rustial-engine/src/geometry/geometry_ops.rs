@@ -8,7 +8,7 @@
 //! - **Centroid** -- [`geometry_centroid`], [`Geometry::centroid`]
 //! - **Area** -- [`polygon_area`], [`ring_area`], [`Geometry::area`]
 //! - **Length** -- [`linestring_length`], [`Geometry::length`]
-//! - **Bearing** -- [`bearing`], [`initial_bearing`]
+//! - **Bearing** -- [`bearing`]
 //! - **Interpolation** -- [`interpolate_great_circle`]
 //! - **Spatial predicates** -- [`point_in_polygon`], [`point_in_ring`],
 //!   [`geometry_contains_point`], [`polygon_intersects_polygon`],
@@ -341,11 +341,6 @@ pub fn bearing(from: &GeoCoord, to: &GeoCoord) -> f64 {
     let y = dlon.sin() * lat2.cos();
     let x = lat1.cos() * lat2.sin() - lat1.sin() * lat2.cos() * dlon.cos();
     (y.atan2(x).to_degrees() + 360.0) % 360.0
-}
-
-/// Alias for [`bearing`] -- initial (forward) azimuth in degrees.
-pub fn initial_bearing(from: &GeoCoord, to: &GeoCoord) -> f64 {
-    bearing(from, to)
 }
 
 // ---------------------------------------------------------------------------

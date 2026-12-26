@@ -70,16 +70,6 @@ impl From<Srgba> for LinearRgba {
     }
 }
 
-/// Public style-property value alias.
-///
-/// [`StyleValue<T>`] is the renderer-facing name for [`Expression<T>`](crate::Expression),
-/// the typed expression engine. It supports `StyleValue::Constant(...)`,
-/// `StyleValue::ZoomStops(...)`, `StyleValue::FeatureState { .. }`, and
-/// the richer expression variants (`GetProperty`, `Interpolate`, `Step`,
-/// `Match`, `Case`, etc.) for data-driven styling.
-///
-pub type StyleValue<T> = crate::expression::Expression<T>;
-
 /// Conversion from a [`PropertyValue`] stored in feature-state to a concrete
 /// style value type.
 ///
@@ -180,7 +170,7 @@ impl FromFeatureStateProperty for SymbolIconTextFit {
 /// Interpolation behaviour for style values.
 ///
 /// Implementors must also provide [`FromFeatureStateProperty`] so that
-/// feature-state-driven [`StyleValue::FeatureState`] variants can attempt
+/// feature-state-driven [`Expression::FeatureState`](crate::Expression::FeatureState) variants can attempt
 /// conversion from [`PropertyValue`] during evaluation.
 pub trait StyleInterpolatable: Clone + FromFeatureStateProperty {
     /// Sample between two stop values.

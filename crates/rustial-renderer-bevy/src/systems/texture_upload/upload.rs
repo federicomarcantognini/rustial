@@ -2,7 +2,7 @@
 
 use super::assign::{
     assign_cached_tile_fallback, assign_tile_material, find_best_texture_for_render_key,
-    find_best_texture_for_tile,
+    find_best_texture_for_terrain,
 };
 use super::cache::{UploadedTextureKey, UploadedTileTextures};
 use super::image::get_or_create_uploaded_image;
@@ -328,7 +328,7 @@ pub fn upload_textures(
     for (mut terrain, mut instance, material_handle, mut visibility) in queries.p1().iter_mut() {
         let tile_id = terrain.tile_id;
         let Some((actual_id, img)) =
-            find_best_texture_for_tile(tile_id, &by_target, &loaded_by_actual)
+            find_best_texture_for_terrain(tile_id, &by_target, &loaded_by_actual)
         else {
             continue;
         };

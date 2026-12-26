@@ -126,12 +126,12 @@ pub mod layers {
 /// Feature geometry and dataset I/O.
 pub mod geometry {
     pub use rustial_engine::{
-        bearing, geometry_bbox, geometry_centroid, initial_bearing, interpolate_great_circle,
-        linestring_length, polygon_area, ring_area, simplify_douglas_peucker,
-        simplify_polygon_ring, stroke_line, triangulate_polygon, triangulate_polygon_with_holes,
-        validate_feature, validate_geometry, validate_polygon, Feature, FeatureCollection,
-        Geometry, GeometryValidationError, LineString, MultiLineString, MultiPoint, MultiPolygon,
-        Point, Polygon, PropertyValue, RingWinding,
+        bearing, geometry_bbox, geometry_centroid, interpolate_great_circle, linestring_length,
+        polygon_area, ring_area, simplify_douglas_peucker, simplify_polygon_ring, stroke_line,
+        triangulate_polygon, triangulate_polygon_with_holes, validate_feature, validate_geometry,
+        validate_polygon, Feature, FeatureCollection, Geometry, GeometryValidationError,
+        LineString, MultiLineString, MultiPoint, MultiPolygon, Point, Polygon, PropertyValue,
+        RingWinding,
     };
 
     #[cfg(feature = "geojson")]
@@ -318,10 +318,10 @@ pub use camera::{
     EaseToOptions, FitBoundsOptions, FitBoundsPadding, FlyToOptions, FreeCamera, InputEvent,
 };
 pub use geometry::{
-    bearing, geometry_bbox, geometry_centroid, initial_bearing, interpolate_great_circle,
-    linestring_length, polygon_area, ring_area, simplify_douglas_peucker, simplify_polygon_ring,
-    stroke_line, triangulate_polygon, triangulate_polygon_with_holes, Feature, FeatureCollection,
-    Geometry, LineString, MultiLineString, MultiPoint, MultiPolygon, Point, Polygon, PropertyValue,
+    bearing, geometry_bbox, geometry_centroid, interpolate_great_circle, linestring_length,
+    polygon_area, ring_area, simplify_douglas_peucker, simplify_polygon_ring, stroke_line,
+    triangulate_polygon, triangulate_polygon_with_holes, Feature, FeatureCollection, Geometry,
+    LineString, MultiLineString, MultiPoint, MultiPolygon, Point, Polygon, PropertyValue,
 };
 pub use layers::{
     BackgroundLayer, HillshadeLayer, HillshadeParams, ImageOverlayLayer, Layer, LayerId,

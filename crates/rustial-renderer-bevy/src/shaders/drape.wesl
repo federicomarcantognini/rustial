@@ -25,7 +25,6 @@ fn vertex(vertex: Vertex) -> VertexOutput {
     );
     out.position = position_world_to_clip(out.world_position.xyz);
     out.world_normal = vec3<f32>(0.0, 0.0, 1.0);
-    out.uv = vertex.uv;
     @if(VERTEX_COLORS)
     out.color = vertex.color;
     return out;

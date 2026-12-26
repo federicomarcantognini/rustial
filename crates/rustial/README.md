@@ -29,7 +29,9 @@ assert_eq!(handle.read().camera.zoom, 10.0);
 | Flag | Default | Description |
 |---|---|---|
 | `wgpu-renderer` | yes | Enables the pure WGPU renderer integration. |
-| `bevy-renderer` | no | Enables the Bevy renderer integration. |
+| `bevy-renderer` | no | Enables the Bevy renderer integration, without a zstd backend or tonemapping LUTs. |
+| `bevy-zstd-c` | no | Adds Bevy's C zstd backend and tonemapping/SMAA LUTs. |
+| `bevy-zstd-rust` | no | Adds Bevy's pure-Rust zstd backend and tonemapping/SMAA LUTs. |
 | `geojson` | no | Enables GeoJSON vector file import through `rustial::data::open_dataset`, plus direct parsing support. |
 | `geopackage` | no | Enables GeoPackage vector layer import through `rustial::data::open_dataset`, with CRS/schema metadata, property projection, and WGS84/source-CRS spatial reads. |
 | `style-json` | no | Enables style-document parsing support. |

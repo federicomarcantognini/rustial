@@ -40,6 +40,7 @@
 
 use bevy::camera::visibility::RenderLayers;
 use bevy::camera::{ImageRenderTarget, RenderTarget, ScalingMode};
+use bevy::core_pipeline::tonemapping::{DebandDither, Tonemapping};
 use bevy::image::{Image, ImageSampler};
 use bevy::prelude::*;
 use bevy::render::render_resource::{TextureFormat, TextureUsages};
@@ -62,7 +63,11 @@ pub const DRAPE_RENDER_LAYER: usize = 5;
 pub const DRAPE_ATLAS_SIZE: u32 = 2048;
 
 /// Drape atlas pixel format.
-pub const DRAPE_ATLAS_FORMAT: TextureFormat = TextureFormat::Rgba8Unorm;
+///
+/// Sampling decodes back to the linear colours the drape pass wrote. An sRGB
+/// format also keeps Bevy's view target from requesting an sRGB view format,
+/// which WebGL2 does not support (`DownlevelFlags::VIEW_FORMATS`).
+pub const DRAPE_ATLAS_FORMAT: TextureFormat = TextureFormat::Rgba8UnormSrgb;
 
 /// Resource describing the drape atlas: render-target handle and the
 /// world-XY AABB it covers this frame.
@@ -128,6 +133,9 @@ pub fn init_drape_atlas(
             is_active: false,
             ..default()
         },
+        // The atlas stores untonemapped vector colours for terrain compositing.
+        Tonemapping::None,
+        DebandDither::Disabled,
         RenderTarget::Image(ImageRenderTarget {
             handle,
             scale_factor: 1.0,

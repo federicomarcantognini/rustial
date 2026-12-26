@@ -261,15 +261,15 @@ function Invoke-Validation {
         # Bevy + wgpu column, and the scena + wgpu column.
         @("cargo", "build", "-p", "rustial-engine", "-p", "rustial-renderer-wgpu", "--all-features", "-j", "1"),
         @("cargo", "test", "-p", "rustial-engine", "-p", "rustial-renderer-wgpu", "--all-features", "-j", "1", "--", "--test-threads=1"),
-        @("cargo", "clippy", "-p", "rustial-engine", "-p", "rustial-renderer-wgpu", "--all-features", "--all-targets", "--", "-D", "warnings"),
+        @("cargo", "clippy", "-j", "2", "-p", "rustial-engine", "-p", "rustial-renderer-wgpu", "--all-features", "--all-targets", "--", "-D", "warnings"),
         @("cargo", "test", "-p", "rustial", "--no-default-features", "--features", "bevy-renderer,wgpu-renderer,geojson,geopackage,shapefile,style-json,disk-cache,terrain-rgb,gltf,obj", "-j", "1", "--", "--test-threads=1"),
-        @("cargo", "clippy", "-p", "rustial", "--no-default-features", "--features", "bevy-renderer,wgpu-renderer,geojson,geopackage,shapefile,style-json,disk-cache,terrain-rgb,gltf,obj", "--all-targets", "--", "-D", "warnings"),
+        @("cargo", "clippy", "-j", "2", "-p", "rustial", "--no-default-features", "--features", "bevy-renderer,wgpu-renderer,geojson,geopackage,shapefile,style-json,disk-cache,terrain-rgb,gltf,obj", "--all-targets", "--", "-D", "warnings"),
         @("cargo", "test", "-p", "rustial-examples", "--no-default-features", "--features", "bevy-examples,wgpu-examples", "-j", "1", "--", "--test-threads=1"),
-        @("cargo", "clippy", "-p", "rustial-examples", "--no-default-features", "--features", "bevy-examples,wgpu-examples", "--all-targets", "--", "-D", "warnings"),
+        @("cargo", "clippy", "-j", "2", "-p", "rustial-examples", "--no-default-features", "--features", "bevy-examples,wgpu-examples", "--all-targets", "--", "-D", "warnings"),
         @("cargo", "test", "-p", "rustial", "--no-default-features", "--features", "scena-renderer,wgpu-renderer,geojson,geopackage,shapefile,style-json,disk-cache,terrain-rgb,gltf,obj", "-j", "1", "--", "--test-threads=1"),
-        @("cargo", "clippy", "-p", "rustial", "--no-default-features", "--features", "scena-renderer,wgpu-renderer,geojson,geopackage,shapefile,style-json,disk-cache,terrain-rgb,gltf,obj", "--all-targets", "--", "-D", "warnings"),
+        @("cargo", "clippy", "-j", "2", "-p", "rustial", "--no-default-features", "--features", "scena-renderer,wgpu-renderer,geojson,geopackage,shapefile,style-json,disk-cache,terrain-rgb,gltf,obj", "--all-targets", "--", "-D", "warnings"),
         @("cargo", "test", "-p", "rustial-examples", "--no-default-features", "--features", "scena-examples,wgpu-examples", "-j", "1", "--", "--test-threads=1"),
-        @("cargo", "clippy", "-p", "rustial-examples", "--no-default-features", "--features", "scena-examples,wgpu-examples", "--all-targets", "--", "-D", "warnings"),
+        @("cargo", "clippy", "-j", "2", "-p", "rustial-examples", "--no-default-features", "--features", "scena-examples,wgpu-examples", "--all-targets", "--", "-D", "warnings"),
         @("cargo", "fmt", "--all", "--", "--check"),
         @("cargo", "doc", "-p", "rustial-engine", "-p", "rustial-renderer-wgpu", "--no-deps", "--all-features"),
         @("cargo", "doc", "-p", "rustial", "--no-default-features", "--features", "bevy-renderer,wgpu-renderer,geojson,geopackage,shapefile,style-json,disk-cache,terrain-rgb,gltf,obj", "--no-deps"),
@@ -279,7 +279,9 @@ function Invoke-Validation {
         @("cargo", "+1.97.1", "check", "-p", "rustial", "--no-default-features", "--features", "scena-renderer,wgpu-renderer,geojson,geopackage,shapefile,style-json,disk-cache,terrain-rgb,gltf,obj"),
         @("cargo", "audit"),
         @("cargo", "test", "--package", "rustial", "--features", "cross-parity", "--no-run"),
-        @("cargo", "build", "--target", "wasm32-unknown-unknown", "-p", "rustial", "--features", "wgpu-renderer", "--no-default-features")
+        @("cargo", "build", "--target", "wasm32-unknown-unknown", "-p", "rustial", "--features", "wgpu-renderer", "--no-default-features"),
+        @("cargo", "build", "--target", "wasm32-unknown-unknown", "-p", "rustial", "--no-default-features", "--features", "bevy-renderer,terrain-rgb,geojson"),
+        @("cargo", "build", "--target", "wasm32-unknown-unknown", "-p", "rustial-renderer-bevy", "--no-default-features", "--features", "http-tiles,bevy/webgpu")
     )
 
     $status = "PASS"

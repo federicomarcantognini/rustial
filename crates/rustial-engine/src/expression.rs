@@ -18,10 +18,6 @@
 //! JSON-based style documents (MapLibre/Mapbox `.json`) are parsed into
 //! `Expression<T>` by the `style-json` feature's deserialiser, making JSON
 //! an input format rather than the core representation.
-//!
-//! # StyleValue API
-//!
-//! [`StyleValue<T>`](crate::StyleValue) is the public style-property alias for `Expression<T>`.
 
 use crate::geometry::{Geometry, PropertyValue};
 use crate::query::FeatureState;
@@ -124,16 +120,10 @@ impl<'a> ExprEvalContext<'a> {
 /// This is the core representation for all style property values. The
 /// variants range from plain literals to data-driven expressions that
 /// depend on feature properties, zoom level, and feature state.
-///
-/// # StyleValue API
-///
-/// `StyleValue<T>` is a type alias for this type, so code may use
-/// `StyleValue::Constant(...)`, `StyleValue::ZoomStops(...)`, and
-/// `StyleValue::FeatureState { .. }` as the public style-property API.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Expression<T> {
     // =======================================================================
-    // Core StyleValue variants
+    // Core variants
     // =======================================================================
     /// Constant literal value.
     Constant(T),
@@ -683,7 +673,7 @@ impl<T: super::style::StyleInterpolatable> Expression<T> {
     /// Core evaluation entry point.
     pub fn eval_full(&self, ctx: &ExprEvalContext<'_>) -> T {
         match self {
-            // --- Original StyleValue variants (unchanged behavior) ---
+            // --- Core variants ---
             Expression::Constant(value) => value.clone(),
 
             Expression::ZoomStops(stops) => eval_stops(stops, ctx.zoom),

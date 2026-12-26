@@ -20,7 +20,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.8.3"
+version = "0.9.0"
 edition = "2021"
 rust-version = "1.97.1"
 license = "MIT"
@@ -30,11 +30,11 @@ categories = ["graphics", "game-development", "science::geo"]
 
 [workspace.dependencies]
 # Internal crates
-rustial-engine = { path = "crates/rustial-engine", version = "0.8.3" }
-rustial-renderer-wgpu = { path = "crates/rustial-renderer-wgpu", version = "0.8.3" }
-rustial-renderer-bevy = { path = "crates/rustial-renderer-bevy", version = "0.8.3" }
-rustial-renderer-scena = { path = "crates/rustial-renderer-scena", version = "0.8.3" }
-rustial = { path = "crates/rustial", version = "0.8.3" }
+rustial-engine = { path = "crates/rustial-engine", version = "0.9.0" }
+rustial-renderer-wgpu = { path = "crates/rustial-renderer-wgpu", version = "0.9.0" }
+rustial-renderer-bevy = { path = "crates/rustial-renderer-bevy", version = "0.9.0", default-features = false }
+rustial-renderer-scena = { path = "crates/rustial-renderer-scena", version = "0.9.0" }
+rustial = { path = "crates/rustial", version = "0.9.0" }
 
 # Math and linear algebra
 glam = { version = "0.33", features = ["serde"] }
@@ -47,9 +47,10 @@ bytemuck = { version = "1", features = ["derive"] }
 # `bevy_gltf` 0.20 when the Bevy and scena renderers are built together.
 scena = "~1.7"
 
-# Keep Bevy's 2D/UI/audio/3D capabilities, using its native Zstd decoder.
+# Keep Bevy's 2D/UI/audio/3D capabilities without choosing a Zstd decoder.
 # The 0.20 `3d`/`3d_api` bundles force the unpatched ruzstd dependency, so
-# select the equivalent 3D capabilities explicitly instead.
+# select the equivalent 3D capabilities explicitly instead. Zstd-compressed
+# LUTs are opt-in through `rustial-renderer-bevy`'s `zstd_c`/`zstd_rust`.
 bevy = { version = "0.20", default-features = false, features = [
     "2d",
     "ui",
@@ -59,13 +60,10 @@ bevy = { version = "0.20", default-features = false, features = [
     "ktx2",
     "morph_animation",
     "morph",
-    "smaa_luts",
-    "tonemapping_luts",
     "bevy_anti_alias",
     "bevy_gltf",
     "bevy_pbr",
     "gltf_animation",
-    "zstd_c",
     "serialize",
 ] }
 # Logging

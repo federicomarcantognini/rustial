@@ -19,7 +19,6 @@ rustdoc-args = ["--cfg", "docsrs"]
 rustial-engine.workspace = true
 scena.workspace = true
 glam.workspace = true
-log.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]

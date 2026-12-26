@@ -39,20 +39,20 @@ enabled through its feature flags and re-exported from it.
 
 ```toml
 [dependencies]
-rustial = { git = "https://github.com/federicomarcantognini/rustial.git", tag = "v0.8.3", features = ["gltf", "obj"] }
+rustial = { git = "https://github.com/federicomarcantognini/rustial.git", tag = "v0.9.0", features = ["gltf", "obj"] }
 
 # Rustial ships fixed wgpu/naga/Bevy crates under `patches/`. Cargo never applies
 # `[patch]` sections declared by dependencies, so applications must repeat this
 # block. Keep every line on the same tag as the `rustial` dependency.
 [patch.crates-io]
-wgpu = { git = "https://github.com/federicomarcantognini/rustial.git", tag = "v0.8.3" }
-naga = { git = "https://github.com/federicomarcantognini/rustial.git", tag = "v0.8.3" }
+wgpu = { git = "https://github.com/federicomarcantognini/rustial.git", tag = "v0.9.0" }
+naga = { git = "https://github.com/federicomarcantognini/rustial.git", tag = "v0.9.0" }
 # Only with the `bevy-renderer` feature (Cargo warns about unused patches otherwise):
-bevy_render  = { git = "https://github.com/federicomarcantognini/rustial.git", tag = "v0.8.3" }
-bevy_pbr     = { git = "https://github.com/federicomarcantognini/rustial.git", tag = "v0.8.3" }
+bevy_render  = { git = "https://github.com/federicomarcantognini/rustial.git", tag = "v0.9.0" }
+bevy_pbr     = { git = "https://github.com/federicomarcantognini/rustial.git", tag = "v0.9.0" }
 # Only when the application itself depends on these crates:
-bevy_egui        = { git = "https://github.com/federicomarcantognini/rustial.git", tag = "v0.8.3" }
-bevy_mod_outline = { git = "https://github.com/federicomarcantognini/rustial.git", tag = "v0.8.3" }
+bevy_egui        = { git = "https://github.com/federicomarcantognini/rustial.git", tag = "v0.9.0" }
+bevy_mod_outline = { git = "https://github.com/federicomarcantognini/rustial.git", tag = "v0.9.0" }
 ```
 
 The repository is private: Cargo must fetch through the system `git` so your
@@ -63,7 +63,8 @@ GitHub credentials are used. Add this to the application's `.cargo/config.toml`:
 git-fetch-with-cli = true
 ```
 
-- For Bevy apps, use Bevy 0.20 (Rust 1.97.1 or newer), enable `bevy-renderer` (optionally with
+- For Bevy apps, use Bevy 0.20 (Rust 1.97.1 or newer), enable `bevy-renderer`
+  with `bevy-zstd-c` or `bevy-zstd-rust` (optionally with
   `default-features = false` to drop the standalone WGPU renderer), and add
   `RustialBevyPlugin`. The plugin owns the 3D camera; do not spawn another
   `Camera3d`.
@@ -97,7 +98,9 @@ local-scale maps and set an application-specific HTTP user agent; see
 | Flag | Default | Description |
 |---|---|---|
 | `wgpu-renderer` | yes | Pure WGPU renderer |
-| `bevy-renderer` | | Bevy Engine renderer |
+| `bevy-renderer` | | Bevy Engine renderer (no zstd backend or tonemapping LUTs; add one of the next two) |
+| `bevy-zstd-c` | | Bevy zstd through `zstd-sys` plus tonemapping and SMAA LUTs; native apps |
+| `bevy-zstd-rust` | | Bevy zstd through pure-Rust `ruzstd` plus the same LUTs; no C toolchain |
 | `scena-renderer` | | Scena scene-graph renderer |
 | `terrain-rgb` | | Built-in AWS / MapTiler / Mapbox terrain elevation sources (reqwest + image) |
 | `geojson` | | GeoJSON vector file import through `rustial::data::open_dataset`, plus direct parsing support |

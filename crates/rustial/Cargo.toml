@@ -35,7 +35,11 @@ name = "rustial"
 [features]
 default = ["wgpu-renderer"]
 wgpu-renderer = ["dep:rustial-renderer-wgpu"]
-bevy-renderer = ["dep:rustial-renderer-bevy"]
+bevy-renderer = ["dep:rustial-renderer-bevy", "rustial-renderer-bevy/http-tiles"]
+# Zstd decoder for Bevy's compressed tonemapping/SMAA LUTs; see the
+# rustial-renderer-bevy README. Leave both off to build without Zstd.
+bevy-zstd-c = ["bevy-renderer", "rustial-renderer-bevy/zstd_c"]
+bevy-zstd-rust = ["bevy-renderer", "rustial-renderer-bevy/zstd_rust"]
 scena-renderer = ["dep:rustial-renderer-scena"]
 cross-parity = ["wgpu-renderer", "bevy-renderer", "dep:bevy"]
 geojson = ["rustial-engine/geojson"]
@@ -53,7 +57,6 @@ rustial-renderer-wgpu = { workspace = true, optional = true }
 rustial-renderer-bevy = { workspace = true, optional = true }
 rustial-renderer-scena = { workspace = true, optional = true }
 glam.workspace = true
-log.workspace = true
 thiserror.workspace = true
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"], optional = true }
 image = { version = "0.25", default-features = false, features = ["png"], optional = true }

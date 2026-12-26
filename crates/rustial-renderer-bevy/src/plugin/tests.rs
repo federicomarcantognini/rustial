@@ -216,12 +216,10 @@ fn settled_tiles_emit_no_modifications_when_idle_or_rotating() {
 fn camera_pan_keeps_terrain_instances_and_materials_clean() {
     use crate::tile_fog_material::{FogUniforms, GroundInstance, GroundInstances};
     use bevy::mesh::MeshTag;
-    use bevy::render::storage::ShaderBuffer;
     use rustial_engine::{TerrainConfig, TerrainManager};
     let mut app = test_app();
     app.add_plugins(AssetPlugin::default())
-        .init_asset::<TileFogMaterial>()
-        .init_asset::<ShaderBuffer>();
+        .init_asset::<TileFogMaterial>();
     crate::systems::distance_fog::register(&mut app);
     app.configure_sets(PreUpdate, crate::RustialSet::Engine.run_if(|| false));
     app.update();
@@ -247,11 +245,7 @@ fn camera_pan_keeps_terrain_instances_and_materials_clean() {
     app.update();
     let world = app.world_mut();
     let mut query = world.query::<(&TerrainEntity, &GroundInstance, &MeshTag)>();
-    let buffer = world
-        .resource::<Assets<ShaderBuffer>>()
-        .get(&world.resource::<GroundInstances>().0)
-        .unwrap();
-    let rows = buffer.cast_slice::<GroundInstance>().unwrap();
+    let rows = world.resource::<GroundInstances>().rows.clone();
     let mut slots = std::collections::HashSet::new();
     for (terrain, instance, tag) in query.iter(world) {
         assert!(terrain.gpu_displaced);
@@ -262,9 +256,7 @@ fn camera_pan_keeps_terrain_instances_and_materials_clean() {
     let mut materials = world
         .resource::<Messages<AssetEvent<TileFogMaterial>>>()
         .get_cursor_current();
-    let mut buffers = world
-        .resource::<Messages<AssetEvent<ShaderBuffer>>>()
-        .get_cursor_current();
+    let texture_rows = world.resource::<GroundInstances>().texture_rows;
     let initial = world.resource::<FogUniforms>().origin;
     for lon in [159.082, 159.083, 159.083] {
         {
@@ -277,9 +269,43 @@ fn camera_pan_keeps_terrain_instances_and_materials_clean() {
         app.update();
         let world = app.world();
         assert_eq!(materials.read(world.resource()).count(), 0);
-        assert_eq!(buffers.read(world.resource()).count(), 0);
+        assert_eq!(
+            world.resource::<GroundInstances>().texture_rows,
+            texture_rows
+        );
     }
     assert_ne!(app.world().resource::<FogUniforms>().origin, initial);
+}
+
+#[test]
+fn ground_instance_texture_growth_reprepares_ground_materials() {
+    use crate::tile_fog_material::{GroundInstance, GroundInstances, GROUND_INSTANCES_PER_ROW};
+    let mut app = App::new();
+    app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+        .init_asset::<TileFogMaterial>();
+    crate::systems::distance_fog::register(&mut app);
+    let _material = app
+        .world_mut()
+        .resource_mut::<Assets<TileFogMaterial>>()
+        .add(TileFogMaterial::default());
+    app.world_mut()
+        .spawn_batch((0..GROUND_INSTANCES_PER_ROW).map(|_| GroundInstance::default()));
+    app.update();
+    let mut events = app
+        .world()
+        .resource::<Messages<AssetEvent<TileFogMaterial>>>()
+        .get_cursor_current();
+    assert_eq!(app.world().resource::<GroundInstances>().texture_rows, 1);
+
+    app.world_mut().spawn(GroundInstance::default());
+    app.update();
+
+    let instances = app.world().resource::<GroundInstances>();
+    assert_eq!(instances.rows.len(), GROUND_INSTANCES_PER_ROW as usize + 1);
+    assert_eq!(instances.texture_rows, 2);
+    assert!(events
+        .read(app.world().resource())
+        .any(|event| matches!(event, AssetEvent::Modified { .. })));
 }
 
 #[test]

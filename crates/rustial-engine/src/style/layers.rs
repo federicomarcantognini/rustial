@@ -4,9 +4,8 @@ use super::error::{StyleError, StyleLayerId, StyleSourceId};
 use super::eval::{StyleEvalContext, StyleEvalContextFull};
 use super::sources::{ModelSource, RasterSourceFactory, StyleSource};
 use super::transition::TransitionSpec;
-use super::value::StyleValue;
 use super::weather::RasterParticleConfig;
-use crate::expression::{BoolExpression, ExprEvalContext};
+use crate::expression::{BoolExpression, ExprEvalContext, Expression};
 use crate::geometry::FeatureCollection;
 use crate::layer::Layer;
 use crate::layers::{
@@ -98,9 +97,9 @@ pub struct StyleLayerMeta {
     /// Human-readable layer name.
     pub name: String,
     /// Whether the layer is visible.
-    pub visible: StyleValue<bool>,
+    pub visible: Expression<bool>,
     /// Layer opacity in `[0, 1]`.
-    pub opacity: StyleValue<f32>,
+    pub opacity: Expression<f32>,
     /// Optional minimum zoom for visibility.
     pub min_zoom: Option<f32>,
     /// Optional maximum zoom for visibility.
@@ -125,8 +124,8 @@ impl StyleLayerMeta {
         Self {
             name: id.clone(),
             id,
-            visible: StyleValue::Constant(true),
-            opacity: StyleValue::Constant(1.0),
+            visible: Expression::Constant(true),
+            opacity: Expression::Constant(1.0),
             min_zoom: None,
             max_zoom: None,
             filter: None,
@@ -155,12 +154,12 @@ impl StyleLayerMeta {
 #[derive(Debug, Clone)]
 pub struct BackgroundStyleLayer {
     pub meta: StyleLayerMeta,
-    pub color: StyleValue<[f32; 4]>,
+    pub color: Expression<[f32; 4]>,
 }
 
 impl BackgroundStyleLayer {
     /// Create a background style layer with the given id and fill colour.
-    pub fn new(id: impl Into<String>, color: impl Into<StyleValue<[f32; 4]>>) -> Self {
+    pub fn new(id: impl Into<String>, color: impl Into<Expression<[f32; 4]>>) -> Self {
         Self {
             meta: StyleLayerMeta::new(id),
             color: color.into(),
@@ -173,12 +172,12 @@ impl BackgroundStyleLayer {
 #[derive(Debug, Clone)]
 pub struct HillshadeStyleLayer {
     pub meta: StyleLayerMeta,
-    pub highlight_color: StyleValue<[f32; 4]>,
-    pub shadow_color: StyleValue<[f32; 4]>,
-    pub accent_color: StyleValue<[f32; 4]>,
-    pub illumination_direction_deg: StyleValue<f32>,
-    pub illumination_altitude_deg: StyleValue<f32>,
-    pub exaggeration: StyleValue<f32>,
+    pub highlight_color: Expression<[f32; 4]>,
+    pub shadow_color: Expression<[f32; 4]>,
+    pub accent_color: Expression<[f32; 4]>,
+    pub illumination_direction_deg: Expression<f32>,
+    pub illumination_altitude_deg: Expression<f32>,
+    pub exaggeration: Expression<f32>,
 }
 
 impl HillshadeStyleLayer {
@@ -222,9 +221,9 @@ pub struct VectorStyleLayer {
     pub source: StyleSourceId,
     /// Optional source-layer name for vector-tile-like sources.
     pub source_layer: Option<String>,
-    pub fill_color: StyleValue<[f32; 4]>,
-    pub stroke_color: StyleValue<[f32; 4]>,
-    pub stroke_width: StyleValue<f32>,
+    pub fill_color: Expression<[f32; 4]>,
+    pub stroke_color: Expression<[f32; 4]>,
+    pub stroke_width: Expression<f32>,
 }
 
 impl VectorStyleLayer {
@@ -249,9 +248,9 @@ pub struct FillStyleLayer {
     pub source: StyleSourceId,
     /// Optional source-layer name for vector-tile-like sources.
     pub source_layer: Option<String>,
-    pub fill_color: StyleValue<[f32; 4]>,
-    pub outline_color: StyleValue<[f32; 4]>,
-    pub outline_width: StyleValue<f32>,
+    pub fill_color: Expression<[f32; 4]>,
+    pub outline_color: Expression<[f32; 4]>,
+    pub outline_width: Expression<f32>,
     /// Optional repeating pattern image for fill-pattern rendering.
     ///
     /// When set, the fill is textured with the given pattern instead
@@ -283,8 +282,8 @@ pub struct LineStyleLayer {
     pub source: StyleSourceId,
     /// Optional source-layer name for vector-tile-like sources.
     pub source_layer: Option<String>,
-    pub color: StyleValue<[f32; 4]>,
-    pub width: StyleValue<f32>,
+    pub color: Expression<[f32; 4]>,
+    pub width: Expression<f32>,
     /// Line cap style (default: butt).
     pub line_cap: LineCap,
     /// Line join style (default: miter).
@@ -368,10 +367,10 @@ pub struct CircleStyleLayer {
     pub source: StyleSourceId,
     /// Optional source-layer name for vector-tile-like sources.
     pub source_layer: Option<String>,
-    pub color: StyleValue<[f32; 4]>,
-    pub radius: StyleValue<f32>,
-    pub stroke_color: StyleValue<[f32; 4]>,
-    pub stroke_width: StyleValue<f32>,
+    pub color: Expression<[f32; 4]>,
+    pub radius: Expression<f32>,
+    pub stroke_color: Expression<[f32; 4]>,
+    pub stroke_width: Expression<f32>,
 }
 
 impl CircleStyleLayer {
@@ -398,9 +397,9 @@ pub struct HeatmapStyleLayer {
     pub source: StyleSourceId,
     /// Optional source-layer name for vector-tile-like sources.
     pub source_layer: Option<String>,
-    pub color: StyleValue<[f32; 4]>,
-    pub radius: StyleValue<f32>,
-    pub intensity: StyleValue<f32>,
+    pub color: Expression<[f32; 4]>,
+    pub radius: Expression<f32>,
+    pub intensity: Expression<f32>,
 }
 
 impl HeatmapStyleLayer {
@@ -426,9 +425,9 @@ pub struct FillExtrusionStyleLayer {
     pub source: StyleSourceId,
     /// Optional source-layer name for vector-tile-like sources.
     pub source_layer: Option<String>,
-    pub color: StyleValue<[f32; 4]>,
-    pub base: StyleValue<f32>,
-    pub height: StyleValue<f32>,
+    pub color: Expression<[f32; 4]>,
+    pub base: Expression<f32>,
+    pub height: Expression<f32>,
 }
 
 impl FillExtrusionStyleLayer {
@@ -454,57 +453,57 @@ pub struct SymbolStyleLayer {
     pub source: StyleSourceId,
     /// Optional source-layer name for vector-tile-like sources.
     pub source_layer: Option<String>,
-    pub color: StyleValue<[f32; 4]>,
-    pub halo_color: StyleValue<[f32; 4]>,
-    pub size: StyleValue<f32>,
-    pub text_field: Option<StyleValue<String>>,
-    pub icon_image: Option<StyleValue<String>>,
-    pub font_stack: StyleValue<String>,
-    pub padding: StyleValue<f32>,
+    pub color: Expression<[f32; 4]>,
+    pub halo_color: Expression<[f32; 4]>,
+    pub size: Expression<f32>,
+    pub text_field: Option<Expression<String>>,
+    pub icon_image: Option<Expression<String>>,
+    pub font_stack: Expression<String>,
+    pub padding: Expression<f32>,
     /// Shared overlap fallback for simplified callers.
-    pub allow_overlap: StyleValue<bool>,
+    pub allow_overlap: Expression<bool>,
     /// Explicit text overlap control from the style specification.
-    pub text_allow_overlap: Option<StyleValue<bool>>,
+    pub text_allow_overlap: Option<Expression<bool>>,
     /// Explicit icon overlap control from the style specification.
-    pub icon_allow_overlap: Option<StyleValue<bool>>,
+    pub icon_allow_overlap: Option<Expression<bool>>,
     /// Whether text may be dropped while keeping the icon.
-    pub text_optional: Option<StyleValue<bool>>,
+    pub text_optional: Option<Expression<bool>>,
     /// Whether the icon may be dropped while keeping the text.
-    pub icon_optional: Option<StyleValue<bool>>,
+    pub icon_optional: Option<Expression<bool>>,
     /// Whether text may be placed without blocking later symbols.
-    pub text_ignore_placement: Option<StyleValue<bool>>,
+    pub text_ignore_placement: Option<Expression<bool>>,
     /// Whether the icon may be placed without blocking later symbols.
-    pub icon_ignore_placement: Option<StyleValue<bool>>,
+    pub icon_ignore_placement: Option<Expression<bool>>,
     /// Radial text offset measured in text-size units.
-    pub radial_offset: Option<StyleValue<f32>>,
+    pub radial_offset: Option<Expression<f32>>,
     /// Explicit per-anchor offsets for variable anchor placement.
     pub variable_anchor_offsets: Option<Vec<(SymbolAnchor, [f32; 2])>>,
     /// Default anchor when variable anchors are not in use.
     pub anchor: SymbolAnchor,
     /// Requested text justification.
-    pub justify: StyleValue<SymbolTextJustify>,
+    pub justify: Expression<SymbolTextJustify>,
     /// Text transformation applied before shaping and measurement.
-    pub transform: StyleValue<SymbolTextTransform>,
+    pub transform: Expression<SymbolTextTransform>,
     /// Maximum point-label width before wrapping.
-    pub max_width: Option<StyleValue<f32>>,
+    pub max_width: Option<Expression<f32>>,
     /// Preferred wrapped text line height.
-    pub line_height: Option<StyleValue<f32>>,
+    pub line_height: Option<Expression<f32>>,
     /// Extra spacing between adjacent glyphs.
-    pub letter_spacing: Option<StyleValue<f32>>,
+    pub letter_spacing: Option<Expression<f32>>,
     /// Icon sizing mode relative to text.
-    pub icon_text_fit: StyleValue<SymbolIconTextFit>,
+    pub icon_text_fit: Expression<SymbolIconTextFit>,
     /// Padding applied when fitting an icon around text.
     pub icon_text_fit_padding: [f32; 4],
     /// Placement priority for symbol ordering.
-    pub sort_key: Option<StyleValue<f32>>,
+    pub sort_key: Option<Expression<f32>>,
     /// Whether symbols are placed at points or anchored along lines.
     pub placement: SymbolPlacement,
     /// Preferred spacing for repeated line-placed symbols.
-    pub spacing: StyleValue<f32>,
+    pub spacing: Expression<f32>,
     /// Maximum cumulative turn angle tolerated for a line-placed label.
-    pub max_angle: StyleValue<f32>,
+    pub max_angle: Expression<f32>,
     /// Whether line-placed text should be flipped to remain upright.
-    pub keep_upright: StyleValue<bool>,
+    pub keep_upright: Expression<bool>,
     pub variable_anchors: Vec<SymbolAnchor>,
     pub writing_mode: SymbolWritingMode,
     pub offset: [f32; 2],
@@ -1562,7 +1561,7 @@ fn effective_symbol_anchor_order(
 //
 // Each function mirrors its `vector_style_from_*` counterpart but accepts a
 // `StyleEvalContextFull` and calls `evaluate_with_full_context` so that
-// `StyleValue::FeatureState` variants resolve against the per-feature state
+// `Expression::FeatureState` variants resolve against the per-feature state
 // map instead of always returning the fallback.
 //
 // These are used by the public `resolve_style_with_feature_state` entry

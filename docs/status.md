@@ -83,6 +83,11 @@ Latest vector-import and independent-metre validation (Windows, Rust 1.97.1):
   with `wasm-bindgen-test-runner` and LLVM `clang` — 3 tests passed inside
   WebAssembly (UTM reprojection of 716 features, CRS override, error paths).
   `rustial` also builds for the web with `geojson,geopackage,shapefile`.
+- Bevy renderer on the web: the facade with `bevy-renderer,terrain-rgb,geojson`
+  and the renderer with `bevy/webgpu` build for `wasm32-unknown-unknown` without
+  a C toolchain. A terrain, hillshade, fill, dashed-line, and circle scene
+  renders without validation errors in Edge over WebGL2 (ANGLE D3D11) and
+  browser WebGPU.
 - `cargo fmt --all -- --check` and release/style contract validation — passed.
 
 The [import guide](../crates/rustial-engine/README.md#vector-dataset-import)

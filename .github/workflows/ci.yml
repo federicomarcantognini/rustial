@@ -344,6 +344,10 @@ jobs:
       # GeoPackage compiles SQLite C with the runner's preinstalled clang.
       - name: Build facade crate for WASM with dataset import
         run: cargo build --target wasm32-unknown-unknown -p rustial --no-default-features --features wgpu-renderer,geojson,geopackage,shapefile
+      - name: Build Bevy renderer for WASM (WebGL2, no zstd)
+        run: cargo build --target wasm32-unknown-unknown -p rustial --no-default-features --features bevy-renderer,terrain-rgb,geojson
+      - name: Build Bevy renderer for WASM (WebGPU)
+        run: cargo build --target wasm32-unknown-unknown -p rustial-renderer-bevy --no-default-features --features http-tiles,bevy/webgpu
       - name: Resolve locked wasm-bindgen version
         run: echo "WASM_BINDGEN_VERSION=$(cargo metadata --format-version 1 | jq -r '.packages[] | select(.name == "wasm-bindgen") | .version')" >> "$GITHUB_ENV"
       - name: Install wasm-bindgen test runner

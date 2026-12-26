@@ -51,7 +51,7 @@ pub use sources::{
     VectorTileSource, VectorTileSourceFactory, VideoSource,
 };
 pub use transition::{LayerTransitionState, ResolvedTransitions, TransitionSpec, Transitioning};
-pub use value::{FromFeatureStateProperty, LinearRgba, Srgba, StyleInterpolatable, StyleValue};
+pub use value::{FromFeatureStateProperty, LinearRgba, Srgba, StyleInterpolatable};
 pub use weather::{
     compute_precipitation, compute_raster_particle, ComputedPrecipitation, ComputedRasterParticle,
     FlowField, PrecipitationConfig, PrecipitationType, RasterParticleConfig,

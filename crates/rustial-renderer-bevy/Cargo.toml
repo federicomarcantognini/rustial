@@ -16,9 +16,14 @@ all-features = true
 rustdoc-args = ["--cfg", "docsrs"]
 
 [features]
-default = ["http-tiles"]
+default = ["http-tiles", "zstd_c"]
 http-tiles = ["dep:reqwest", "dep:tokio", "dep:wasm-bindgen-futures"]
 style-json = ["rustial-engine/style-json"]
+# Zstd decoders for Bevy's compressed tonemapping and SMAA lookup tables.
+# `zstd_c` compiles C (needs clang on wasm32); `zstd_rust` is pure Rust and
+# requires `ruzstd` 0.9.1 or newer (RUSTSEC-2026-0344).
+zstd_c = ["bevy/zstd_c", "bevy/tonemapping_luts", "bevy/smaa_luts"]
+zstd_rust = ["bevy/zstd_rust", "bevy/tonemapping_luts", "bevy/smaa_luts"]
 
 [dependencies]
 rustial-engine.workspace = true

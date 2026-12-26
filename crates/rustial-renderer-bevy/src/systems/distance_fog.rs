@@ -3,23 +3,19 @@
 use bevy::mesh::MeshTag;
 use bevy::prelude::*;
 use bevy::render::renderer::{RenderDevice, RenderQueue};
-use bevy::render::storage::ShaderBuffer;
 use bevy::render::{Extract, ExtractSchedule, Render, RenderApp, RenderStartup, RenderSystems};
 
 use crate::drape::DrapeAtlas;
+use crate::hillshade_material::HillshadeMaterial;
 use crate::plugin::MapStateResource;
 use crate::systems::camera_sync::clamped_eye_z;
 use crate::tile_fog_material::{
-    FogUniforms, GroundAtlas, GroundBuffer, GroundInstance, GroundInstances, TileFogMaterial,
+    FogUniforms, GroundAtlas, GroundBuffer, GroundInstance, GroundInstanceTexture, GroundInstances,
+    TileFogMaterial,
 };
 
 pub(crate) fn register(app: &mut App) {
-    let instances = GroundInstances(
-        app.world_mut()
-            .resource_mut::<Assets<ShaderBuffer>>()
-            .add(ShaderBuffer::from(vec![GroundInstance::default()])),
-    );
-    app.insert_resource(instances.clone()).add_systems(
+    app.init_resource::<GroundInstances>().add_systems(
         PostUpdate,
         sync_instances
             .after(super::texture_upload::upload_textures)
@@ -27,11 +23,11 @@ pub(crate) fn register(app: &mut App) {
     );
     if let Some(render) = app.get_sub_app_mut(RenderApp) {
         render
-            .insert_resource(instances)
             .init_resource::<GroundAtlas>()
             .init_resource::<FogUniforms>()
             .add_systems(RenderStartup, |mut commands: Commands| {
                 commands.insert_resource(GroundBuffer::default());
+                commands.insert_resource(GroundInstanceTexture::default());
             })
             .add_systems(ExtractSchedule, extract_ground)
             .add_systems(Render, upload_ground.before(RenderSystems::PrepareAssets));
@@ -43,30 +39,30 @@ fn extract_ground(
     mut frame: ResMut<FogUniforms>,
     atlas: Extract<Res<DrapeAtlas>>,
     mut texture: ResMut<GroundAtlas>,
+    instances: Extract<Res<GroundInstances>>,
+    mut instance_texture: ResMut<GroundInstanceTexture>,
 ) {
     frame.set_if_neq(**source);
     if texture.0 != atlas.texture {
         texture.0 = atlas.texture.clone();
     }
+    instance_texture.extract(&instances);
 }
 
 // Publish tags and their rows together, after texture selection and before
-// asset extraction. Grow geometrically so streaming doesn't churn bind groups.
+// asset extraction. Ground bind groups hold the instance texture view, so a
+// texture growth must re-prepare every ground material.
 fn sync_instances(
     changed: Query<(), Changed<GroundInstance>>,
     mut meshes: Query<(&GroundInstance, &mut MeshTag)>,
-    instances: Res<GroundInstances>,
-    mut buffers: ResMut<Assets<ShaderBuffer>>,
+    mut instances: ResMut<GroundInstances>,
+    tile_materials: Option<ResMut<Assets<TileFogMaterial>>>,
+    hillshade_materials: Option<ResMut<Assets<HillshadeMaterial>>>,
 ) {
     if changed.is_empty() {
         return;
     }
-    let mut buffer = buffers
-        .get_mut(&instances.0)
-        .expect("ground instance buffer");
-    let capacity = buffer.buffer_size();
-    buffer.clear();
-    buffer.extend(
+    let grew = instances.set_rows(
         meshes
             .iter_mut()
             .enumerate()
@@ -75,9 +71,15 @@ fn sync_instances(
                 *instance
             }),
     );
-    let stride = size_of::<GroundInstance>() as u64;
-    let count = buffer.buffer_size() / stride;
-    buffer.resize_buffer(capacity.max(count.next_power_of_two() * stride));
+    if grew {
+        // Iterating mutably emits `AssetEvent::Modified` for every material.
+        if let Some(mut materials) = tile_materials {
+            for (_, _material) in materials.iter_mut() {}
+        }
+        if let Some(mut materials) = hillshade_materials {
+            for (_, _material) in materials.iter_mut() {}
+        }
+    }
 }
 
 pub(crate) fn sync_tile_phases(
@@ -103,6 +105,7 @@ pub(crate) fn sync_tile_phases(
 fn upload_ground(
     frame: Res<FogUniforms>,
     mut buffer: ResMut<GroundBuffer>,
+    mut instances: ResMut<GroundInstanceTexture>,
     device: Res<RenderDevice>,
     queue: Res<RenderQueue>,
 ) {
@@ -110,6 +113,7 @@ fn upload_ground(
         buffer.0.set(*frame);
         buffer.0.write_buffer(&device, &queue);
     }
+    instances.upload(&device, &queue);
 }
 
 pub(crate) fn sync_horizon_fade(

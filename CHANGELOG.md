@@ -7,6 +7,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-26
+
+### Removed
+- `StyleValue<T>`, a second name for `Expression<T>`; style layer fields and
+  constructors use `Expression<T>` directly.
+- `initial_bearing`; use `bearing`.
+- `WorldBounds::from_min_max`; use `WorldBounds::new`.
+- `TileManagerCounters::cancel_no_longer_desired()` and
+  `cancel_evicted_while_pending()`; read the `cancelled_stale_pending` and
+  `cancelled_evicted_pending` fields.
+
+### Changed
+- The Bevy renderer's zstd backend is a feature: `zstd_c` (default) or
+  `zstd_rust`, exposed by the facade as `bevy-zstd-c` and `bevy-zstd-rust`.
+  The facade's `bevy-renderer` feature no longer selects one, so web builds
+  need no C toolchain. Bevy's tonemapping and SMAA LUTs follow the zstd
+  feature.
+
+### Fixed
+- The Bevy renderer runs on WebGL2: ground tile, terrain, and hillshade
+  instance data moved from a vertex-stage storage buffer to a float texture.
+  It also runs on browser WebGPU.
+- Bevy terrain finds imagery from up to eight ancestor zooms, matching the
+  WGPU renderer, so terrain finer than the raster source's maximum zoom is no
+  longer left blank.
+- Bevy raster drape: shaders no longer read mesh UVs that line and fill
+  meshes lack. The drape camera skips tonemapping, the atlas uses an sRGB
+  format, and the drape pipeline matches the main pass's depth format.
+
 ## [0.8.3] - 2026-12-21
 
 ### Fixed

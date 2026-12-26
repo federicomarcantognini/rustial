@@ -1713,7 +1713,7 @@ impl MapState {
         }
     }
 
-    /// Cumulative `cancel_evicted_while_pending` across all tile layers, or `None`
+    /// Cumulative `cancelled_evicted_pending` across all tile layers, or `None`
     /// if no tile layer is present.
     pub(crate) fn tile_pipeline_diagnostics_inner_evicted_count(&self) -> Option<u64> {
         use crate::layers::TileLayer;

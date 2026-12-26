@@ -16,9 +16,16 @@ use std::collections::HashMap;
 /// inside higher-zoom targets.
 const MAX_FALLBACK_DEPTH: u8 = 1;
 
-/// Find the best available texture for a tile, preferring exact matches
-/// but falling back to nearest loaded ancestors as necessary.
-pub(crate) fn find_best_texture_for_tile<'a>(
+/// Maximum ancestor depth for terrain imagery, matching the WGPU renderer.
+///
+/// Terrain LOD is driven by the DEM source and routinely selects tiles
+/// several zooms finer than the raster source's maximum zoom, so terrain must
+/// reach the raster pyramid's finest selected ancestor.
+const MAX_TERRAIN_FALLBACK_DEPTH: u8 = 8;
+
+/// Find the best available texture for a terrain tile, preferring exact
+/// matches but falling back to the nearest visible ancestor.
+pub(crate) fn find_best_texture_for_terrain<'a>(
     tile_id: TileId,
     by_target: &'a HashMap<TileId, (TileId, &'a rustial_engine::DecodedImage)>,
     loaded_by_actual: &'a HashMap<TileId, &'a rustial_engine::DecodedImage>,
@@ -33,10 +40,13 @@ pub(crate) fn find_best_texture_for_tile<'a>(
 
     let mut current = tile_id;
     let mut depth = 0u8;
-    while depth < MAX_FALLBACK_DEPTH {
+    while depth < MAX_TERRAIN_FALLBACK_DEPTH {
         let Some(parent) = current.parent() else {
             break;
         };
+        if let Some(&(actual, img)) = by_target.get(&parent) {
+            return Some((actual, img));
+        }
         if let Some(&img) = loaded_by_actual.get(&parent) {
             return Some((parent, img));
         }

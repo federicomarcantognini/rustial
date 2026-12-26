@@ -47,7 +47,7 @@ var tile_texture: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(2)
 var tile_sampler: sampler;
 @group(constants::MATERIAL_BIND_GROUP) @binding(3)
-var<storage, read> instances: array<GroundInstance>;
+var ground_instances: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(5)
 var height_texture: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(6)
@@ -55,6 +55,26 @@ var drape_texture: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(7)
 var drape_sampler: sampler;
 
+const GROUND_INSTANCES_PER_ROW: u32 = 256u;
+
+fn ground_instance(slot: u32) -> GroundInstance {
+    let origin = vec2<i32>(
+        i32((slot % GROUND_INSTANCES_PER_ROW) * 7u),
+        i32(slot / GROUND_INSTANCES_PER_ROW),
+    );
+    let state = textureLoad(ground_instances, origin + vec2<i32>(6, 0), 0);
+    return GroundInstance(
+        textureLoad(ground_instances, origin, 0),
+        textureLoad(ground_instances, origin + vec2<i32>(1, 0), 0),
+        textureLoad(ground_instances, origin + vec2<i32>(2, 0), 0),
+        textureLoad(ground_instances, origin + vec2<i32>(3, 0), 0),
+        textureLoad(ground_instances, origin + vec2<i32>(4, 0), 0),
+        textureLoad(ground_instances, origin + vec2<i32>(5, 0), 0),
+        state.x,
+        state.y,
+        state.zw,
+    );
+}
 fn sample_height_bilinear(uv: vec2<f32>, region: vec4<f32>) -> f32 {
     let dims_u = textureDimensions(height_texture);
     let dims = vec2<f32>(dims_u);
@@ -115,7 +135,7 @@ fn compute_terrain_normal(uv: vec2<f32>, terrain: GroundInstance) -> vec3<f32> {
 fn vertex(vertex: Vertex) -> VertexOutput {
     var out: VertexOutput;
     out.slot = mesh_functions::get_tag(vertex.instance_index);
-    let terrain = instances[out.slot];
+    let terrain = ground_instance(out.slot);
     let world_from_local = mesh_functions::get_world_from_local(vertex.instance_index);
 
     if terrain.options.x > 0.5 {
@@ -251,7 +271,7 @@ fn aerial_perspective(base: vec3<f32>, fog_rgb: vec3<f32>, fog_t: f32, slope: f3
 
 @fragment
 fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
-    let terrain = instances[in.slot];
+    let terrain = ground_instance(in.slot);
     // Default base color for tiles whose texture has not yet been
     // uploaded.  Using the engine's fog/background colour (instead of
     // a hard-coded olive green) makes "not-yet-loaded" tile quads

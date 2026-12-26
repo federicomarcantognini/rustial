@@ -2384,7 +2384,7 @@ mod tests {
     #[test]
     fn resolve_feature_style_uses_feature_state() {
         use crate::geometry::PropertyValue;
-        use crate::style::StyleValue;
+        use crate::Expression;
 
         // Build a style document with a fill layer whose outline_width is
         // driven by feature-state("width").
@@ -2396,7 +2396,7 @@ mod tests {
             )
             .expect("source added");
         let mut fill = FillStyleLayer::new("buildings", "places");
-        fill.outline_width = StyleValue::feature_state_key("width", 1.0);
+        fill.outline_width = Expression::feature_state_key("width", 1.0);
         document
             .add_layer(StyleLayer::Fill(fill))
             .expect("layer added");
