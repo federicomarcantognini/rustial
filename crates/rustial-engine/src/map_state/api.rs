@@ -64,12 +64,14 @@ impl MapState {
     pub fn try_set_line_animation_time(
         &mut self,
         seconds: f64,
-    ) -> Result<(), crate::robustness::RobustnessError> {
-        crate::robustness::require_finite("line_animation_time", seconds)?;
+    ) -> Result<(), crate::contracts::robustness::RobustnessError> {
+        crate::contracts::robustness::require_finite("line_animation_time", seconds)?;
         if seconds.abs() > f64::from(f32::MAX) {
-            return Err(crate::robustness::RobustnessError::InvalidBounds {
-                reason: "line_animation_time exceeds the GPU uniform's supported range",
-            });
+            return Err(
+                crate::contracts::robustness::RobustnessError::InvalidBounds {
+                    reason: "line_animation_time exceeds the GPU uniform's supported range",
+                },
+            );
         }
         self.line_animation_time = seconds;
         Ok(())
@@ -315,38 +317,38 @@ impl MapState {
             // Effective screen coverage: Σ(tile_pixel_area) / viewport_area.
             // Uses the camera's flat tile view when available so the figure
             // tracks projected on-screen tile footprints.
-            let (effective_screen_coverage, recommended_visible_tiles) = if let Some(view) =
-                self.camera.flat_tile_view()
-            {
-                let vw = view.viewport_width.max(1);
-                let vh = view.viewport_height.max(1);
-                let viewport_area = (vw as f32) * (vh as f32);
-                let coverage = if viewport_area > 0.0 {
-                    let total: f32 = visible
-                        .tiles
-                        .iter()
-                        .map(|t| view.tile_screen_pixel_area(&t.target))
-                        .sum();
-                    total / viewport_area
+            let (effective_screen_coverage, recommended_visible_tiles) =
+                if let Some(view) = self.camera.flat_tile_view() {
+                    let vw = view.viewport_width.max(1);
+                    let vh = view.viewport_height.max(1);
+                    let viewport_area = (vw as f32) * (vh as f32);
+                    let coverage = if viewport_area > 0.0 {
+                        let total: f32 = visible
+                            .tiles
+                            .iter()
+                            .map(|t| view.tile_screen_pixel_area(&t.target))
+                            .sum();
+                        total / viewport_area
+                    } else {
+                        0.0
+                    };
+                    // Pitch-aware horizon fill factor: steeper pitch = more
+                    // tiles fanning toward the horizon.
+                    let pitch = self.camera.ground_pitch().abs();
+                    let fill = if pitch > 0.7 {
+                        1.6
+                    } else if pitch > 0.4 {
+                        1.3
+                    } else {
+                        1.0
+                    };
+                    let rec = crate::tiles::tile_manager::recommended_expected_visible_tiles(
+                        vw, vh, 192.0, fill,
+                    );
+                    (coverage, rec)
                 } else {
-                    0.0
+                    (0.0, 0usize)
                 };
-                // Pitch-aware horizon fill factor: steeper pitch = more
-                // tiles fanning toward the horizon.
-                let pitch = self.camera.ground_pitch().abs();
-                let fill = if pitch > 0.7 {
-                    1.6
-                } else if pitch > 0.4 {
-                    1.3
-                } else {
-                    1.0
-                };
-                let rec =
-                    crate::tile_manager::recommended_expected_visible_tiles(vw, vh, 192.0, fill);
-                (coverage, rec)
-            } else {
-                (0.0, 0usize)
-            };
 
             let visible_tile_budget_undersized = self.budget_undersized_recent_frames >= 15;
 
@@ -707,7 +709,7 @@ impl MapState {
     /// tile selection to diverge and tiles to stop rendering.
     pub fn try_set_camera_target(&mut self, target: GeoCoord) -> Result<(), RobustnessError> {
         self.camera
-            .set_target(crate::camera_animator::normalize_target(target)?);
+            .set_target(crate::camera::camera_animator::normalize_target(target)?);
         Ok(())
     }
 
@@ -739,7 +741,7 @@ impl MapState {
     /// the horizon by default, or up to `PI` (looking straight up from below
     /// the target) when [`CameraConstraints::allows_subsurface_orbit`].
     pub fn try_set_camera_pitch(&mut self, pitch: f64) -> Result<(), RobustnessError> {
-        crate::robustness::require_finite("pitch", pitch)?;
+        crate::contracts::robustness::require_finite("pitch", pitch)?;
         self.camera
             .try_set_pitch(pitch.min(self.constraints.pitch_ceiling()))
     }
@@ -1947,7 +1949,7 @@ impl MapState {
     /// high-level [`InteractionEvent`](crate::InteractionEvent)s each frame.
     pub fn set_interaction_manager(
         &mut self,
-        manager: crate::interaction_manager::InteractionManager,
+        manager: crate::interaction::interaction_manager::InteractionManager,
     ) {
         self.interaction_manager = Some(manager);
     }
@@ -1955,12 +1957,14 @@ impl MapState {
     /// Remove the attached interaction manager, returning it if present.
     pub fn take_interaction_manager(
         &mut self,
-    ) -> Option<crate::interaction_manager::InteractionManager> {
+    ) -> Option<crate::interaction::interaction_manager::InteractionManager> {
         self.interaction_manager.take()
     }
 
     /// Read-only access to the attached interaction manager.
-    pub fn interaction_manager(&self) -> Option<&crate::interaction_manager::InteractionManager> {
+    pub fn interaction_manager(
+        &self,
+    ) -> Option<&crate::interaction::interaction_manager::InteractionManager> {
         self.interaction_manager.as_ref()
     }
 
@@ -1969,7 +1973,7 @@ impl MapState {
     /// Use this to feed pointer events and drain emitted interaction events.
     pub fn interaction_manager_mut(
         &mut self,
-    ) -> Option<&mut crate::interaction_manager::InteractionManager> {
+    ) -> Option<&mut crate::interaction::interaction_manager::InteractionManager> {
         self.interaction_manager.as_mut()
     }
 

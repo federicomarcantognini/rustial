@@ -1,7 +1,7 @@
 //! Callback-based event subscription for [`MapState`](crate::MapState).
 //!
 //! Complements the existing poll-based
-//! [`InteractionManager::drain_events`](crate::interaction_manager::InteractionManager::drain_events)
+//! [`InteractionManager::drain_events`](crate::interaction::interaction_manager::InteractionManager::drain_events)
 //! model with a subscribe/unsubscribe API that mirrors
 //! `map.on(type, listener)` / `map.off(type, listener)` from
 //! MapLibre GL JS.
@@ -33,7 +33,7 @@ struct Listener {
 ///
 /// Embed in [`MapState`](crate::MapState) and call
 /// [`dispatch`](Self::dispatch) each frame with the events drained
-/// from [`InteractionManager`](crate::interaction_manager::InteractionManager).
+/// from [`InteractionManager`](crate::interaction::interaction_manager::InteractionManager).
 pub struct EventEmitter {
     listeners: Vec<Listener>,
     next_id: u64,

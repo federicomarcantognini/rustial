@@ -142,7 +142,7 @@ pub enum InputEvent {
     /// A raw touch contact event.
     ///
     /// The host application emits one `Touch` per finger per phase
-    /// change.  The engine's [`GestureRecognizer`](crate::gesture::GestureRecognizer)
+    /// change.  The engine's [`GestureRecognizer`](crate::interaction::gesture::GestureRecognizer)
     /// accumulates these into high-level `Pan` / `Zoom` / `Rotate`
     /// events.
     Touch(TouchContact),

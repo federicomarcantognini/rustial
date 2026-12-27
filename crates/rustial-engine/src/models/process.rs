@@ -4,7 +4,7 @@ use super::{
     ModelAsset, ModelBounds, ModelGeometryId, ModelNodeId, ModelPlacement, ModelPrimitive,
     ModelProcessError, ModelSceneId, PbrMaterial,
 };
-use crate::camera_projection::CameraProjection;
+use crate::camera::camera_projection::CameraProjection;
 use crate::map_state::local_frame::projected_metric_frame;
 use glam::{DMat4, DQuat, DVec3, Mat4};
 use rustial_math::GeoCoord;

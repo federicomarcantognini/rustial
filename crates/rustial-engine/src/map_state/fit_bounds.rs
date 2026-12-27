@@ -3,7 +3,7 @@ use super::{
     FitBoundsOptions, GeoBounds, GeoCoord, RobustnessError, WorldCoord, MAX_ZOOM, TILE_PX,
     WGS84_CIRCUMFERENCE,
 };
-use crate::robustness::{require_positive, require_viewport};
+use crate::contracts::robustness::{require_positive, require_viewport};
 use glam::{DMat4, DVec3, DVec4};
 
 fn invalid(reason: &'static str) -> RobustnessError {

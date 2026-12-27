@@ -1,6 +1,6 @@
 //! CPU-side hillshade preparation from DEM grids.
 
-use crate::tile_source::DecodedImage;
+use crate::tiles::tile_source::DecodedImage;
 use rustial_math::{tile_bounds_world, ElevationGrid, TileId};
 use std::sync::Arc;
 

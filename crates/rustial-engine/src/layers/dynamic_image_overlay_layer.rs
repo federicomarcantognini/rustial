@@ -46,7 +46,7 @@
 //! let layer = DynamicImageOverlayLayer::new("video-feed", corners, Box::new(TestProvider));
 //! ```
 
-use crate::camera_projection::CameraProjection;
+use crate::camera::camera_projection::CameraProjection;
 use crate::layer::{Layer, LayerId, LayerKind};
 use crate::layers::image_overlay_layer::ImageOverlayData;
 use rustial_math::GeoCoord;

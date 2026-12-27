@@ -33,7 +33,7 @@ use crate::terrain::elevation_source::{
     ElevationSourceFailureDiagnostics, TerrainRgbEncoding,
 };
 use crate::terrain::error::TerrainError;
-use crate::tile_source::TileDecoder;
+use crate::tiles::tile_source::TileDecoder;
 use rustial_math::{ElevationGrid, TileId};
 use std::collections::{HashMap, VecDeque};
 use std::sync::Mutex;
@@ -358,13 +358,13 @@ mod tests {
 
         // Use a mock decoder that returns 2x2 image from any input.
         struct SeaLevelDecoder;
-        impl crate::tile_source::TileDecoder for SeaLevelDecoder {
+        impl crate::tiles::tile_source::TileDecoder for SeaLevelDecoder {
             fn decode(
                 &self,
                 bytes: &[u8],
-            ) -> Result<crate::tile_source::DecodedImage, crate::tile_source::TileError>
+            ) -> Result<crate::tiles::tile_source::DecodedImage, crate::tiles::tile_source::TileError>
             {
-                Ok(crate::tile_source::DecodedImage::new(
+                Ok(crate::tiles::tile_source::DecodedImage::new(
                     2,
                     2,
                     std::sync::Arc::new(bytes.to_vec()),

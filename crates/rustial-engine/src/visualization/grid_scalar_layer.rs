@@ -13,7 +13,7 @@ use crate::layer::{Layer, LayerId, LayerKind};
 /// This layer participates in the standard `MapState::pick` system:
 /// a geographic pick query resolves to the grid cell via
 /// [`GeoGrid::cell_at_geo`] and returns the cell index and scalar
-/// value in the [`PickHit`](crate::picking::PickHit) result.
+/// value in the [`PickHit`](crate::interaction::picking::PickHit) result.
 #[derive(Debug, Clone)]
 pub struct GridScalarLayer {
     id: LayerId,

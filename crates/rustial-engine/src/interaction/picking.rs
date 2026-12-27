@@ -76,11 +76,11 @@
 //! (`WebMercator` and `Equirectangular`), for both screen-coordinate and
 //! world-space-ray entry points.
 
-use crate::camera_projection::CameraProjection;
+use crate::camera::camera_projection::CameraProjection;
 use crate::geometry::PropertyValue;
-use crate::query::FeatureState;
+use crate::interaction::query::FeatureState;
 #[cfg(test)]
-use crate::query::QueryOptions;
+use crate::interaction::query::QueryOptions;
 use rustial_math::{GeoCoord, TileId};
 use std::collections::HashMap;
 

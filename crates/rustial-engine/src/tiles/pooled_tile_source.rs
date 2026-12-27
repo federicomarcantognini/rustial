@@ -23,7 +23,7 @@
 //! ```
 
 use crate::io::{FetchPool, HttpClient, HttpResponse};
-use crate::tile_source::{
+use crate::tiles::tile_source::{
     parse_http_date, DecodedImage, TileData, TileDecoder, TileError, TileFreshness, TileResponse,
     TileSource, TileSourceDiagnostics, TileSourceFailureDiagnostics,
 };
@@ -96,7 +96,7 @@ impl PooledRasterTileSourceConfig {
     /// raster source configuration in one step. The host still owns HTTP and UI.
     #[cfg(feature = "style-json")]
     pub fn from_style_source(
-        source: &crate::style_json::StyleSpecSource,
+        source: &crate::style::style_json::StyleSpecSource,
         fetched: Option<&crate::TileJson>,
     ) -> Result<Self, crate::TileJsonError> {
         Self::from_tilejson(&source.tilejson_metadata(fetched)?)
@@ -334,7 +334,7 @@ impl TileSource for PooledTileSource {
         self.pool.flush();
     }
 
-    fn request_revalidate(&self, id: TileId, hint: crate::tile_source::RevalidationHint) {
+    fn request_revalidate(&self, id: TileId, hint: crate::tiles::tile_source::RevalidationHint) {
         let url = self.tile_url(&id);
 
         if let Ok(mut pending) = self.pending.lock() {
@@ -360,7 +360,10 @@ impl TileSource for PooledTileSource {
         self.pool.flush();
     }
 
-    fn request_revalidate_many(&self, ids: &[(TileId, crate::tile_source::RevalidationHint)]) {
+    fn request_revalidate_many(
+        &self,
+        ids: &[(TileId, crate::tiles::tile_source::RevalidationHint)],
+    ) {
         if ids.is_empty() {
             return;
         }

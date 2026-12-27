@@ -11,8 +11,8 @@
 
 #[cfg(test)]
 mod tests {
+    use crate::camera::camera_projection::CameraProjection;
     use crate::camera::CameraMode;
-    use crate::camera_projection::CameraProjection;
     use crate::geometry::{Feature, FeatureCollection, Geometry, LineString, Point, PropertyValue};
     #[cfg(feature = "gltf")]
     use crate::models::load_gltf_asset;
@@ -166,7 +166,7 @@ mod tests {
     #[cfg(feature = "geojson")]
     #[test]
     fn geojson_parser_all_geometry_types() {
-        use crate::geojson::parse_geojson;
+        use crate::formats::geojson::parse_geojson;
 
         // Point
         let fc = parse_geojson(
@@ -232,7 +232,7 @@ mod tests {
     #[cfg(feature = "shapefile")]
     #[test]
     fn shapefile_parser_rejects_invalid() {
-        use crate::shapefile_parser::parse_shapefile;
+        use crate::formats::shapefile_parser::parse_shapefile;
         assert!(parse_shapefile(b"not a shapefile").is_err());
     }
 

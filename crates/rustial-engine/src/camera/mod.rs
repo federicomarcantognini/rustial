@@ -39,9 +39,13 @@
 //! The [`CameraAnimator`](crate::CameraAnimator) (in its own module) wraps
 //! smooth transitions and momentum on top of these primitives.
 
-use crate::camera_projection::CameraProjection;
-use crate::input::InputEvent;
-use crate::robustness::{require_positive, RobustnessError};
+pub(crate) mod camera_animator;
+pub(crate) mod camera_projection;
+pub(crate) mod free_camera;
+
+use crate::camera::camera_projection::CameraProjection;
+use crate::contracts::robustness::{require_positive, RobustnessError};
+use crate::interaction::input::InputEvent;
 use glam::{DMat4, DVec3, DVec4};
 use rustial_math::{Ellipsoid, GeoCoord, Globe, WorldCoord};
 
@@ -336,7 +340,7 @@ impl Camera {
 
     /// Fallibly set pitch in radians. Values are clamped to `[0, PI]`.
     pub fn try_set_pitch(&mut self, p: f64) -> Result<(), RobustnessError> {
-        crate::robustness::require_finite("pitch", p)?;
+        crate::contracts::robustness::require_finite("pitch", p)?;
         self.pitch = p.clamp(0.0, MAX_PITCH);
         Ok(())
     }
@@ -349,7 +353,7 @@ impl Camera {
 
     /// Fallibly set yaw / bearing in radians. Values are normalized to `[-?, ?]`.
     pub fn try_set_yaw(&mut self, y: f64) -> Result<(), RobustnessError> {
-        crate::robustness::require_finite("yaw", y)?;
+        crate::contracts::robustness::require_finite("yaw", y)?;
         self.yaw = normalize_yaw(y);
         Ok(())
     }
@@ -895,7 +899,7 @@ impl CameraConstraints {
 
     /// Validate a maximum pitch for these constraints.
     pub fn validate_max_pitch(&self, max_pitch: f64) -> Result<(), RobustnessError> {
-        crate::robustness::require_positive("max_pitch", max_pitch)?;
+        crate::contracts::robustness::require_positive("max_pitch", max_pitch)?;
         if max_pitch > MAX_PITCH {
             return Err(RobustnessError::InvalidBounds {
                 reason: "max_pitch must not exceed PI",
@@ -1073,7 +1077,7 @@ impl CameraController {
     ///
     /// [`Touch`](InputEvent::Touch) events are ignored here — they
     /// should be routed through the
-    /// [`GestureRecognizer`](crate::gesture::GestureRecognizer) first,
+    /// [`GestureRecognizer`](crate::interaction::gesture::GestureRecognizer) first,
     /// which produces derived Pan/Zoom/Rotate events.
     pub fn handle_event(camera: &mut Camera, event: InputEvent, constraints: &CameraConstraints) {
         match event {

@@ -1,7 +1,7 @@
 //! Geometry validation for editor and ingestion boundaries.
 
+use crate::geometry::geometry_ops::{point_in_ring, segments_intersect};
 use crate::geometry::{Feature, Geometry, Polygon};
-use crate::geometry_ops::{point_in_ring, segments_intersect};
 use rustial_math::GeoCoord;
 use thiserror::Error;
 

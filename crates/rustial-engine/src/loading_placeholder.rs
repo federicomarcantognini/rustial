@@ -40,7 +40,7 @@
 //! [`MapState`]: crate::MapState
 // ---------------------------------------------------------------------------
 
-use crate::tile_manager::VisibleTile;
+use crate::tiles::tile_manager::VisibleTile;
 use rustial_math::{tile_bounds_world, TileId, WorldBounds};
 
 // ---------------------------------------------------------------------------
@@ -230,7 +230,7 @@ impl PlaceholderGenerator {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tile_source::{DecodedImage, TileData};
+    use crate::tiles::tile_source::{DecodedImage, TileData};
     use rustial_math::TileId;
     use std::sync::Arc;
 

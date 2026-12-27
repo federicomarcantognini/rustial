@@ -1,6 +1,6 @@
 //! Terrain manager: fetches, caches, and generates terrain meshes.
 
-use crate::camera_projection::CameraProjection;
+use crate::camera::camera_projection::CameraProjection;
 use crate::terrain::backfill::{expand_with_clamped_border, patch_changed_tiles, BackfillState};
 use crate::terrain::config::TerrainConfig;
 use crate::terrain::elevation_source::ElevationSourceDiagnostics;
@@ -8,8 +8,8 @@ use crate::terrain::hillshade::{prepare_hillshade_raster, PreparedHillshadeRaste
 use crate::terrain::mesh::{
     build_terrain_descriptor_with_source_data, skirt_height, TerrainMeshData,
 };
-use crate::tile_manager::TileTextureRegion;
-use crate::tile_retry::TileRetryBackoff;
+use crate::tiles::tile_manager::TileTextureRegion;
+use crate::tiles::tile_retry::TileRetryBackoff;
 use rustial_math::{
     visible_tiles, visible_tiles_lod, ElevationGrid, GeoCoord, TileId, WorldBounds,
 };
@@ -1215,10 +1215,10 @@ impl TerrainManager {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::camera_projection::CameraProjection;
+    use crate::camera::camera_projection::CameraProjection;
     use crate::terrain::elevation_source::{ElevationSource, FlatElevationSource};
     use crate::terrain::error::TerrainError;
-    use crate::tile_retry::BASE_RETRY_DELAY;
+    use crate::tiles::tile_retry::BASE_RETRY_DELAY;
     use rustial_math::{WebMercator, WorldCoord};
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Mutex;

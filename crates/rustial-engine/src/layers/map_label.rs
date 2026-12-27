@@ -6,8 +6,8 @@ use std::hash::{Hash, Hasher};
 
 use thiserror::Error;
 
+use crate::contracts::robustness::{require_positive, RobustnessError};
 use crate::layer::{Layer, LayerId, LayerKind};
-use crate::robustness::{require_positive, RobustnessError};
 use rustial_math::GeoCoord;
 
 /// A fixed-screen-size label anchored at a geographic coordinate.

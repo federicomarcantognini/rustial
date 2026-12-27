@@ -15,10 +15,10 @@
 //! This projection operates on latitude/longitude only. Altitude (`z`) is
 //! passed through unchanged in both projection directions.
 
-use crate::bounds::GeoBounds;
-use crate::coord::{GeoCoord, WorldCoord, MAX_MERCATOR_LAT};
-use crate::ellipsoid::Ellipsoid;
-use crate::projection::Projection;
+use crate::math::bounds::GeoBounds;
+use crate::math::coord::{GeoCoord, WorldCoord, MAX_MERCATOR_LAT};
+use crate::math::ellipsoid::Ellipsoid;
+use crate::math::projection::Projection;
 use std::f64::consts::PI;
 
 /// Semi-major axis of the WGS-84 ellipsoid in meters.

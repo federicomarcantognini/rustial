@@ -39,9 +39,9 @@
 //!
 //! The full globe `±90° lat`, `±180° lon` is in the valid domain.
 
-use crate::coord::{GeoCoord, WorldCoord};
-use crate::ellipsoid::Ellipsoid;
-use crate::projection::Projection;
+use crate::math::coord::{GeoCoord, WorldCoord};
+use crate::math::ellipsoid::Ellipsoid;
+use crate::math::projection::Projection;
 
 /// Equal Earth projection — equal-area pseudocylindrical.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]

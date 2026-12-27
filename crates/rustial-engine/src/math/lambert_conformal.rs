@@ -48,10 +48,10 @@
 //! parallels are symmetric about the equator the cone degenerates into a
 //! cylinder (n = 0) and the constructor returns `None`.
 
-use crate::bounds::GeoBounds;
-use crate::coord::{GeoCoord, WorldCoord};
-use crate::ellipsoid::Ellipsoid;
-use crate::projection::Projection;
+use crate::math::bounds::GeoBounds;
+use crate::math::coord::{GeoCoord, WorldCoord};
+use crate::math::ellipsoid::Ellipsoid;
+use crate::math::projection::Projection;
 use std::f64::consts::FRAC_PI_4;
 
 /// Lambert Conformal Conic projection (spherical form).

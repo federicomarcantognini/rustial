@@ -179,11 +179,11 @@ impl MapState {
         // as TileData::RawVector.  Submit them to the async pipeline for
         // background protobuf decoding.
         {
-            use crate::tile_source::TileData;
+            use crate::tiles::tile_source::TileData;
             let pipeline = self.async_pipeline.as_mut().expect("checked above");
             for visible_tile in self.visible_tiles.iter() {
                 if let Some(TileData::RawVector(ref raw)) = visible_tile.data {
-                    let freshness = crate::tile_source::TileFreshness::default();
+                    let freshness = crate::tiles::tile_source::TileFreshness::default();
                     pipeline.dispatch_decode_with_budget(
                         visible_tile.actual,
                         raw,

@@ -20,7 +20,7 @@
 //! an input format rather than the core representation.
 
 use crate::geometry::{Geometry, PropertyValue};
-use crate::query::FeatureState;
+use crate::interaction::query::FeatureState;
 use std::collections::HashMap;
 use std::fmt;
 
@@ -482,7 +482,7 @@ impl NumericExpression {
             NumericExpression::Max(a, b) => a.eval(ctx).max(b.eval(ctx)),
             NumericExpression::Distance(ref_geometry) => ctx
                 .geometry
-                .map(|g| crate::geometry_ops::geometry_distance(g, ref_geometry))
+                .map(|g| crate::geometry::geometry_ops::geometry_distance(g, ref_geometry))
                 .unwrap_or(f64::INFINITY),
         }
     }
@@ -586,25 +586,33 @@ impl BoolExpression {
                     fn all_coords_within(g: &Geometry, reference: &Geometry) -> bool {
                         match g {
                             Geometry::Point(p) => {
-                                crate::geometry_ops::geometry_contains_point(reference, &p.coord)
+                                crate::geometry::geometry_ops::geometry_contains_point(
+                                    reference, &p.coord,
+                                )
                             }
                             Geometry::MultiPoint(mp) => mp.points.iter().all(|p| {
-                                crate::geometry_ops::geometry_contains_point(reference, &p.coord)
+                                crate::geometry::geometry_ops::geometry_contains_point(
+                                    reference, &p.coord,
+                                )
                             }),
                             Geometry::LineString(ls) => ls.coords.iter().all(|c| {
-                                crate::geometry_ops::geometry_contains_point(reference, c)
+                                crate::geometry::geometry_ops::geometry_contains_point(reference, c)
                             }),
                             Geometry::MultiLineString(mls) => mls.lines.iter().all(|ls| {
                                 ls.coords.iter().all(|c| {
-                                    crate::geometry_ops::geometry_contains_point(reference, c)
+                                    crate::geometry::geometry_ops::geometry_contains_point(
+                                        reference, c,
+                                    )
                                 })
                             }),
                             Geometry::Polygon(p) => p.exterior.iter().all(|c| {
-                                crate::geometry_ops::geometry_contains_point(reference, c)
+                                crate::geometry::geometry_ops::geometry_contains_point(reference, c)
                             }),
                             Geometry::MultiPolygon(mp) => mp.polygons.iter().all(|p| {
                                 p.exterior.iter().all(|c| {
-                                    crate::geometry_ops::geometry_contains_point(reference, c)
+                                    crate::geometry::geometry_ops::geometry_contains_point(
+                                        reference, c,
+                                    )
                                 })
                             }),
                             Geometry::GeometryCollection(gc) => {

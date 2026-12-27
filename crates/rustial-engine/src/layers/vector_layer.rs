@@ -17,11 +17,14 @@
 //! `heatmap`, `symbol`, and `fill-extrusion` are all currently lowered onto
 //! this shared engine primitive via [`VectorRenderMode`].
 
-use crate::camera_projection::CameraProjection;
+use crate::camera::camera_projection::CameraProjection;
 use crate::expression::{ExprEvalContext, Expression};
+use crate::geometry::tessellator;
 use crate::geometry::{Feature, FeatureCollection, Geometry, PropertyValue};
+use crate::interaction::query::{
+    feature_id_for_feature, intrinsic_feature_id, FeatureState, FeatureStateId,
+};
 use crate::layer::{Layer, LayerId};
-use crate::query::{feature_id_for_feature, intrinsic_feature_id, FeatureState, FeatureStateId};
 use crate::style::LinearRgba;
 #[cfg(feature = "text-shaping")]
 use crate::symbols::text_shaper::{
@@ -32,7 +35,6 @@ use crate::symbols::{
     SymbolTextTransform, SymbolWritingMode,
 };
 use crate::terrain::TerrainManager;
-use crate::tessellator;
 use crate::visualization::{ColorRamp, OverlayDepthPolicy};
 use rustial_math::{GeoBounds, GeoCoord, TileId, WorldCoord};
 use std::any::Any;
@@ -1594,7 +1596,7 @@ pub enum VectorFeatureEditError {
     InvalidGeometry {
         /// Validation failure from the geometry contract.
         #[source]
-        source: crate::geometry_validation::GeometryValidationError,
+        source: crate::geometry::geometry_validation::GeometryValidationError,
     },
     /// A requested layer does not exist.
     #[error("vector layer `{layer_name}` was not found")]
@@ -1713,7 +1715,7 @@ pub enum VectorLayerSnapshotError {
     InvalidGeometry {
         /// Validation failure.
         #[source]
-        source: crate::geometry_validation::GeometryValidationError,
+        source: crate::geometry::geometry_validation::GeometryValidationError,
     },
 }
 
@@ -1737,7 +1739,8 @@ impl FeatureSpatialGrid {
     fn rebuild(features: &FeatureCollection) -> Self {
         let mut grid = Self::default();
         for (index, feature) in features.features.iter().enumerate() {
-            let Some(bounds) = crate::geometry_ops::geometry_bbox(&feature.geometry) else {
+            let Some(bounds) = crate::geometry::geometry_ops::geometry_bbox(&feature.geometry)
+            else {
                 continue;
             };
             grid.insert_feature(index, bounds);
@@ -1991,7 +1994,7 @@ impl VectorLayer {
             });
         }
         for feature in &snapshot.features.features {
-            crate::geometry_validation::validate_feature(feature)
+            crate::geometry::geometry_validation::validate_feature(feature)
                 .map_err(|source| VectorLayerSnapshotError::InvalidGeometry { source })?;
         }
         self.set_shared_features_with_provenance(
@@ -2065,7 +2068,7 @@ impl VectorLayer {
             match edit {
                 VectorFeatureEdit::Insert { id, feature } => {
                     validate_id(id)?;
-                    crate::geometry_validation::validate_feature(feature)
+                    crate::geometry::geometry_validation::validate_feature(feature)
                         .map_err(|source| VectorFeatureEditError::InvalidGeometry { source })?;
                     if features
                         .features
@@ -2082,7 +2085,7 @@ impl VectorLayer {
                 }
                 VectorFeatureEdit::Update { id, feature } => {
                     validate_id(id)?;
-                    crate::geometry_validation::validate_feature(feature)
+                    crate::geometry::geometry_validation::validate_feature(feature)
                         .map_err(|source| VectorFeatureEditError::InvalidGeometry { source })?;
                     let index = feature_index(&features, id)?;
                     let mut feature = feature.clone();
@@ -4692,7 +4695,7 @@ impl Layer for VectorLayer {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::camera_projection::CameraProjection;
+    use crate::camera::camera_projection::CameraProjection;
     use crate::geometry::{
         Feature, LineString, MultiLineString, MultiPoint, MultiPolygon, Point, Polygon,
         PropertyValue,
@@ -5554,9 +5557,10 @@ mod tests {
     #[cfg(feature = "geojson")]
     #[test]
     fn graph_geojson_line_mesh_clamps_to_terrain() {
-        let features =
-            crate::geojson::parse_geojson(include_str!("../../../../assets/graph.geojson"))
-                .unwrap();
+        let features = crate::formats::geojson::parse_geojson(include_str!(
+            "../../../../assets/graph.geojson"
+        ))
+        .unwrap();
         assert!(!features.is_empty());
         assert!(features.total_coords() > 0);
 

@@ -7,9 +7,9 @@
 #[cfg(test)]
 mod tests {
     use crate::geometry::PropertyValue;
+    use crate::interaction::picking::{HitCategory, PickOptions, PickQuery};
     use crate::layer::Layer;
     use crate::models::AltitudeMode;
-    use crate::picking::{HitCategory, PickOptions, PickQuery};
     use crate::visualization::{
         AgentInstance, AgentInstanceLayer, AgentInstanceSet, AgentKind, ColorRamp, ColorStop,
         ColumnInstance, ColumnInstanceSet, ExtrusionParams, GeoGrid, GridExtrusionLayer,

@@ -19,7 +19,7 @@ pub mod grid_index;
 #[cfg(feature = "text-shaping")]
 pub mod text_shaper;
 
-use crate::camera_projection::CameraProjection;
+use crate::camera::camera_projection::CameraProjection;
 use rustial_math::{GeoCoord, TileId, WorldBounds};
 use std::collections::{BTreeSet, HashMap, HashSet};
 
@@ -2216,7 +2216,7 @@ fn blit_alpha(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::camera_projection::CameraProjection;
+    use crate::camera::camera_projection::CameraProjection;
     use rustial_math::GeoCoord;
 
     fn candidate(id: &str, lon: f64, text: &str) -> SymbolCandidate {

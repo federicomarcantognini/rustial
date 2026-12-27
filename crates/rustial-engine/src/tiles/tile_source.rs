@@ -732,7 +732,7 @@ pub struct RawVectorPayload {
     /// Raw PBF/MVT bytes as received from the network.
     pub bytes: Arc<Vec<u8>>,
     /// Decode options to apply (layer filter, etc.).
-    pub decode_options: crate::mvt::MvtDecodeOptions,
+    pub decode_options: crate::formats::mvt::MvtDecodeOptions,
 }
 
 /// The payload of a fetched tile.

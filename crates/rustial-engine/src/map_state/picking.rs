@@ -429,7 +429,7 @@ impl MapState {
 
             let candidate_bounds =
                 rustial_math::GeoBounds::from_center_radius(*coord, tolerance_meters);
-            let candidate_bbox = crate::query::GeoBBox::from_geo_coords(
+            let candidate_bbox = crate::interaction::query::GeoBBox::from_geo_coords(
                 &candidate_bounds.sw(),
                 &candidate_bounds.ne(),
             );
@@ -523,9 +523,9 @@ impl MapState {
         lon_span_hint_degrees: Option<f64>,
         options: &QueryOptions,
     ) -> Vec<QueriedFeature> {
+        use crate::interaction::query::{geometry_intersects_bbox, GeoBBox};
         use crate::layer::LayerKind;
         use crate::layers::VectorLayer;
-        use crate::query::{geometry_intersects_bbox, GeoBBox};
 
         let bbox = GeoBBox::from_geo_coords_with_lon_span_hint(a, b, lon_span_hint_degrees);
 

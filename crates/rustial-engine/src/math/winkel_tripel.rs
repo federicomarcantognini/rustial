@@ -45,9 +45,9 @@
 //!   for the inverse transformation of map projections using Jacobian
 //!   matrices.*
 
-use crate::coord::{GeoCoord, WorldCoord};
-use crate::ellipsoid::Ellipsoid;
-use crate::projection::Projection;
+use crate::math::coord::{GeoCoord, WorldCoord};
+use crate::math::ellipsoid::Ellipsoid;
+use crate::math::projection::Projection;
 
 /// Winkel Tripel compromise projection.
 ///

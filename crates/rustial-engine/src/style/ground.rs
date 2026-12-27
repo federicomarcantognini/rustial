@@ -6,7 +6,7 @@
 //! buried below the ground or terrain stays visible from above and the
 //! surface stays readable from below.
 
-use crate::robustness::RobustnessError;
+use crate::contracts::robustness::RobustnessError;
 
 /// Opacity of the ground surface seen from above and from below.
 ///

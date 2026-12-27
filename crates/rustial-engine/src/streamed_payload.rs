@@ -1,13 +1,13 @@
 use crate::expression::BoolExpression;
 use crate::geometry::{Feature, FeatureCollection, Geometry, PropertyValue};
-use crate::layer::LayerId;
-use crate::layers::FeatureProvenance;
-use crate::query::{
+use crate::interaction::query::{
     bbox_overlaps, geometry_bbox, merge_bboxes_conservative, streamed_feature_content_id, GeoBBox,
 };
+use crate::layer::LayerId;
+use crate::layers::FeatureProvenance;
 use crate::style::{feature_matches_filter, StyleEvalContext};
 use crate::symbols::{PlacedSymbol, SymbolAssetDependencies};
-use crate::tile_manager::VisibleTile;
+use crate::tiles::tile_manager::VisibleTile;
 use rustial_math::{GeoCoord, TileId};
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet};
@@ -159,7 +159,7 @@ pub(crate) fn fingerprint_streamed_vector_layer(
         let Some(vector) = visible
             .data
             .as_ref()
-            .and_then(crate::tile_source::TileData::as_vector)
+            .and_then(crate::tiles::tile_source::TileData::as_vector)
         else {
             continue;
         };
@@ -227,7 +227,7 @@ pub(crate) fn build_streamed_vector_layer_payload(
         let Some(vector) = visible
             .data
             .as_ref()
-            .and_then(crate::tile_source::TileData::as_vector)
+            .and_then(crate::tiles::tile_source::TileData::as_vector)
         else {
             continue;
         };
@@ -1049,12 +1049,12 @@ impl<'a> StreamedPayloadView<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::camera_projection::CameraProjection;
+    use crate::camera::camera_projection::CameraProjection;
     use crate::geometry::{Feature, Geometry, Point};
     use crate::symbols::{
         SymbolAnchor, SymbolCollisionBox, SymbolIconTextFit, SymbolPlacement, SymbolWritingMode,
     };
-    use crate::tile_source::{TileData, VectorTileData};
+    use crate::tiles::tile_source::{TileData, VectorTileData};
     use rustial_math::GeoCoord;
 
     fn point_feature(coord: GeoCoord, name: &str) -> Feature {

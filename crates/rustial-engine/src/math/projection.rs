@@ -1,7 +1,7 @@
 //! Map projection trait.
 
-use crate::bounds::GeoBounds;
-use crate::coord::{GeoCoord, WorldCoord};
+use crate::math::bounds::GeoBounds;
+use crate::math::coord::{GeoCoord, WorldCoord};
 
 /// A map projection that converts between geographic and projected coordinates.
 ///

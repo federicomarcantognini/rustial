@@ -22,8 +22,10 @@ mod tests {
         CircleStyleLayer, FillStyleLayer, GeoJsonSource, LightConfig, MapStyle, StyleDocument,
         StyleLayer, StyleSource, SymbolStyleLayer, VectorTileSource,
     };
-    use crate::tile_manager::TileSelectionConfig;
-    use crate::tile_source::{TileData, TileError, TileResponse, TileSource, VectorTileData};
+    use crate::tiles::tile_manager::TileSelectionConfig;
+    use crate::tiles::tile_source::{
+        TileData, TileError, TileResponse, TileSource, VectorTileData,
+    };
     use rustial_math::TileId;
     use std::collections::HashMap as StdHashMap;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -692,7 +694,7 @@ mod tests {
         assert_eq!(source.request_count(), first_attempts);
 
         std::thread::sleep(
-            crate::tile_retry::BASE_RETRY_DELAY + std::time::Duration::from_millis(50),
+            crate::tiles::tile_retry::BASE_RETRY_DELAY + std::time::Duration::from_millis(50),
         );
         state.update();
         assert!(
@@ -3023,11 +3025,9 @@ mod tests {
 
     /// Dummy 1x1 RGBA8 raster tile data for tests that need loaded visible tiles.
     fn dummy_raster_tile_data() -> Option<TileData> {
-        Some(TileData::Raster(crate::tile_source::DecodedImage::new(
-            1,
-            1,
-            Arc::new(vec![255, 255, 255, 255]),
-        )))
+        Some(TileData::Raster(
+            crate::tiles::tile_source::DecodedImage::new(1, 1, Arc::new(vec![255, 255, 255, 255])),
+        ))
     }
 
     fn test_tile_is_strict_descendant_of(

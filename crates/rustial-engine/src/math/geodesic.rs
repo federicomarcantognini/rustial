@@ -41,8 +41,8 @@
 //! Altitude (`alt`) is **not** used in the geodesic computation.  The direct
 //! solver copies the start point's altitude to the destination unchanged.
 
-use crate::coord::GeoCoord;
-use crate::ellipsoid::Ellipsoid;
+use crate::math::coord::GeoCoord;
+use crate::math::ellipsoid::Ellipsoid;
 use std::f64::consts::PI;
 use thiserror::Error;
 

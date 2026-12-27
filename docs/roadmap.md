@@ -77,8 +77,6 @@ Acceptance:
 These changes are tracked separately from features and must not change
 behaviour:
 
-- Replace the 52 `#[path]` attributes in `rustial-engine/src/lib.rs` with
-  ordinary nested modules, keeping the public re-exports.
 - Split the largest files: the WGPU `renderer.rs`, then `vector_layer.rs` and
   `style_json.rs`.
 

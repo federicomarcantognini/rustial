@@ -64,23 +64,27 @@ use crate::async_data::{
     AsyncDataPipeline, AsyncDispatchBudget, AsyncDispatchLimits, DataTaskPool, TerrainTaskInput,
     VectorCacheKey, VectorTaskInput,
 };
+use crate::camera::camera_animator::CameraAnimator;
+use crate::camera::camera_projection::CameraProjection;
 use crate::camera::{Camera, CameraConstraints, CameraController, CameraMode};
-use crate::camera_animator::CameraAnimator;
-use crate::camera_projection::CameraProjection;
+use crate::contracts::robustness::{
+    require_finite, require_positive, require_viewport, RobustnessError,
+};
 use crate::geo_wrap::wrap_lon_180;
 use crate::geometry::{FeatureCollection, PropertyValue};
-use crate::input::InputEvent;
+use crate::interaction::input::InputEvent;
+use crate::interaction::picking::{
+    HitCategory, HitProvenance, PickHit, PickOptions, PickQuery, PickResult,
+};
+use crate::interaction::query::{
+    feature_id_for_feature, geometry_hit_distance, FeatureState, FeatureStateId, QueriedFeature,
+    QueryOptions,
+};
 use crate::layer::Layer;
 use crate::layer::LayerId;
 use crate::layers::{LayerStack, VectorMeshData, VectorStyle};
 use crate::loading_placeholder::{LoadingPlaceholder, PlaceholderGenerator, PlaceholderStyle};
 use crate::models::{prepare_model_draws, ModelPlacement, PreparedModelDraw};
-use crate::picking::{HitCategory, HitProvenance, PickHit, PickOptions, PickQuery, PickResult};
-use crate::query::{
-    feature_id_for_feature, geometry_hit_distance, FeatureState, FeatureStateId, QueriedFeature,
-    QueryOptions,
-};
-use crate::robustness::{require_finite, require_positive, require_viewport, RobustnessError};
 use crate::streamed_payload::{
     collect_affected_symbol_payloads, fingerprint_streamed_vector_layer,
     prune_affected_symbol_payloads, resolve_streamed_vector_layer_refresh,
@@ -94,13 +98,13 @@ use crate::terrain::{
     PreparedHillshadeRaster, TerrainConfig, TerrainElevationSignature, TerrainManager,
     TerrainMeshData,
 };
-use crate::tile_cache::TileCacheStats;
-use crate::tile_lifecycle::TileLifecycleDiagnostics;
-use crate::tile_manager::{TileManagerCounters, TileSelectionStats, VisibleTile};
-use crate::tile_request_coordinator::{
+use crate::tiles::tile_cache::TileCacheStats;
+use crate::tiles::tile_lifecycle::TileLifecycleDiagnostics;
+use crate::tiles::tile_manager::{TileManagerCounters, TileSelectionStats, VisibleTile};
+use crate::tiles::tile_request_coordinator::{
     CoordinatorConfig, CoordinatorStats, SourcePriority, TileRequestCoordinator,
 };
-use crate::tile_source::TileSourceDiagnostics;
+use crate::tiles::tile_source::TileSourceDiagnostics;
 use rustial_math::{
     Frustum, GeoBounds, GeoCoord, TileId, WebMercator, WorldBounds, WorldCoord, MAX_ZOOM,
 };
@@ -1139,7 +1143,7 @@ pub struct MapState {
 
     /// Optional engine-owned interaction manager for automatic hover/leave/click
     /// lifecycle bookkeeping. Set via [`set_interaction_manager`](Self::set_interaction_manager).
-    interaction_manager: Option<crate::interaction_manager::InteractionManager>,
+    interaction_manager: Option<crate::interaction::interaction_manager::InteractionManager>,
 
     /// Sync-path per-layer vector tessellation cache.
     ///
@@ -1195,9 +1199,9 @@ pub struct MapState {
 
     /// Multi-touch gesture recognizer.
     ///
-    /// Converts raw [`TouchContact`](crate::input::TouchContact) events
+    /// Converts raw [`TouchContact`](crate::interaction::input::TouchContact) events
     /// into pan / zoom / rotate [`InputEvent`]s.
-    gesture_recognizer: crate::gesture::GestureRecognizer,
+    gesture_recognizer: crate::interaction::gesture::GestureRecognizer,
 
     /// Optional user fog/atmosphere override.
     fog_config: Option<crate::style::FogConfig>,
@@ -1351,7 +1355,7 @@ impl Default for MapState {
             prefetch_route: None,
             prefetch_route_auto: false,
             event_emitter: crate::event_emitter::EventEmitter::new(),
-            gesture_recognizer: crate::gesture::GestureRecognizer::new(),
+            gesture_recognizer: crate::interaction::gesture::GestureRecognizer::new(),
             fog_config: None,
             ground_translucency: None,
             auto_fog_enabled: true,
@@ -1707,7 +1711,7 @@ impl MapState {
     /// Forward an input event to the camera controller.
     ///
     /// [`Touch`](InputEvent::Touch) events are routed through the
-    /// built-in [`GestureRecognizer`](crate::gesture::GestureRecognizer),
+    /// built-in [`GestureRecognizer`](crate::interaction::gesture::GestureRecognizer),
     /// which converts multi-touch sequences into pan / zoom / rotate
     /// events before forwarding them to the camera controller.
     pub fn handle_input(&mut self, event: InputEvent) {
@@ -1737,8 +1741,8 @@ impl MapState {
         }
     }
 
-    /// Access the gesture recognizer (e.g. to call [`reset`](crate::gesture::GestureRecognizer::reset)).
-    pub fn gesture_recognizer(&self) -> &crate::gesture::GestureRecognizer {
+    /// Access the gesture recognizer (e.g. to call [`reset`](crate::interaction::gesture::GestureRecognizer::reset)).
+    pub fn gesture_recognizer(&self) -> &crate::interaction::gesture::GestureRecognizer {
         &self.gesture_recognizer
     }
 
@@ -1749,14 +1753,14 @@ impl MapState {
 
     /// Begin a fly-to animation.
     ///
-    /// When [`FlyToOptions::prefetch_route`](crate::camera_animator::FlyToOptions::prefetch_route)
+    /// When [`FlyToOptions::prefetch_route`](crate::camera::camera_animator::FlyToOptions::prefetch_route)
     /// is `true` (the default) and a target center is provided, the
     /// engine installs a great-circle prefetch polyline from the current
     /// camera target to the destination, then clears it automatically
     /// when the animation completes.  This causes the tile selection
     /// loop to start loading destination tiles mid-flight, hiding
     /// network latency at arrival.
-    pub fn fly_to(&mut self, options: crate::camera_animator::FlyToOptions) {
+    pub fn fly_to(&mut self, options: crate::camera::camera_animator::FlyToOptions) {
         if let Err(error) = self.try_fly_to(options) {
             log::warn!("Could not start camera flight: {error}");
         }
@@ -1765,7 +1769,7 @@ impl MapState {
     /// Begin a flight. Invalid options leave the current pose and animation unchanged.
     pub fn try_fly_to(
         &mut self,
-        mut options: crate::camera_animator::FlyToOptions,
+        mut options: crate::camera::camera_animator::FlyToOptions,
     ) -> Result<(), RobustnessError> {
         options.pitch = self.ceil_option_pitch(options.pitch);
         let origin = *self.camera.target();
@@ -1782,11 +1786,11 @@ impl MapState {
 
     /// Begin an ease-to animation.
     ///
-    /// When [`EaseToOptions::prefetch_route`](crate::camera_animator::EaseToOptions::prefetch_route)
+    /// When [`EaseToOptions::prefetch_route`](crate::camera::camera_animator::EaseToOptions::prefetch_route)
     /// is `true` (the default) and a target center is provided, the
     /// engine installs a great-circle prefetch polyline -- see
     /// [`Self::fly_to`] for details.
-    pub fn ease_to(&mut self, options: crate::camera_animator::EaseToOptions) {
+    pub fn ease_to(&mut self, options: crate::camera::camera_animator::EaseToOptions) {
         if let Err(error) = self.try_ease_to(options) {
             log::warn!("Could not start camera ease: {error}");
         }
@@ -1795,7 +1799,7 @@ impl MapState {
     /// Begin an ease. Invalid options leave the current pose and animation unchanged.
     pub fn try_ease_to(
         &mut self,
-        mut options: crate::camera_animator::EaseToOptions,
+        mut options: crate::camera::camera_animator::EaseToOptions,
     ) -> Result<(), RobustnessError> {
         options.pitch = self.ceil_option_pitch(options.pitch);
         let origin = *self.camera.target();
@@ -1884,7 +1888,7 @@ impl MapState {
         pitch: Option<f64>,
         yaw: Option<f64>,
     ) -> Result<(), RobustnessError> {
-        let target = crate::camera_animator::normalize_target(target)?;
+        let target = crate::camera::camera_animator::normalize_target(target)?;
         require_positive("distance", distance)?;
         if let Some(pitch) = pitch {
             require_finite("pitch", pitch)?;
@@ -2046,7 +2050,7 @@ impl MapState {
 
         if options.animate {
             let zoom = (WGS84_CIRCUMFERENCE / (fitted.meters_per_pixel() * TILE_PX)).log2();
-            let fly = crate::camera_animator::FlyToOptions {
+            let fly = crate::camera::camera_animator::FlyToOptions {
                 center: Some(*fitted.target()),
                 zoom: Some(zoom),
                 bearing: Some(fitted.yaw()),

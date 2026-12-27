@@ -39,15 +39,15 @@
 //! visible set are collected for rendering; off-screen buckets are retained
 //! in the cache for reuse when the camera pans back.
 
-use crate::camera_projection::CameraProjection;
+use crate::camera::camera_projection::CameraProjection;
 use crate::geometry::{Feature, FeatureCollection, Geometry};
+use crate::interaction::query::{FeatureState, FeatureStateId};
 #[cfg(test)]
 use crate::layers::elevation_samples_fingerprint;
 use crate::layers::{FeatureProvenance, VectorMeshData, VectorStyle};
-use crate::query::{FeatureState, FeatureStateId};
 use crate::symbols::SymbolCandidate;
 use crate::terrain::{PreparedHillshadeRaster, TerrainMeshData};
-use crate::tile_manager::TileTextureRegion;
+use crate::tiles::tile_manager::TileTextureRegion;
 use rustial_math::{geo_to_tile, ElevationGrid, GeoCoord, TileId};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -415,10 +415,11 @@ pub struct MvtDecodeOutput {
     /// The tile that was decoded.
     pub tile: TileId,
     /// Decode result -- either decoded vector data or an error.
-    pub result: Result<crate::tile_source::VectorTileData, crate::tile_source::TileError>,
+    pub result:
+        Result<crate::tiles::tile_source::VectorTileData, crate::tiles::tile_source::TileError>,
     /// Freshness metadata from the original HTTP response, carried through
     /// so that the promoted cache entry retains correct TTL information.
-    pub freshness: crate::tile_source::TileFreshness,
+    pub freshness: crate::tiles::tile_source::TileFreshness,
 }
 
 /// Cache key for a retained vector task result.
@@ -793,7 +794,7 @@ pub(crate) struct AsyncDataPipeline {
     /// Each entry is a `(TileId, TileResponse)` ready to replace the
     /// `TileData::RawVector` entry in the tile cache with a fully decoded
     /// `TileData::Vector`.
-    pub(crate) decoded_tiles: Vec<(TileId, crate::tile_source::TileResponse)>,
+    pub(crate) decoded_tiles: Vec<(TileId, crate::tiles::tile_source::TileResponse)>,
 }
 
 impl AsyncDataPipeline {
@@ -1311,8 +1312,8 @@ impl AsyncDataPipeline {
     pub(crate) fn dispatch_decode(
         &mut self,
         tile: TileId,
-        raw: &crate::tile_source::RawVectorPayload,
-        freshness: crate::tile_source::TileFreshness,
+        raw: &crate::tiles::tile_source::RawVectorPayload,
+        freshness: crate::tiles::tile_source::TileFreshness,
     ) -> bool {
         self.dispatch_decode_with_budget(tile, raw, freshness, None)
     }
@@ -1320,8 +1321,8 @@ impl AsyncDataPipeline {
     pub(crate) fn dispatch_decode_with_budget(
         &mut self,
         tile: TileId,
-        raw: &crate::tile_source::RawVectorPayload,
-        freshness: crate::tile_source::TileFreshness,
+        raw: &crate::tiles::tile_source::RawVectorPayload,
+        freshness: crate::tiles::tile_source::TileFreshness,
         budget: Option<&mut AsyncDispatchBudget>,
     ) -> bool {
         // Do not double-dispatch if already pending.
@@ -1340,9 +1341,11 @@ impl AsyncDataPipeline {
         let task_tile = tile;
 
         let receiver = self.pool.spawn_decode(Box::new(move || {
-            let result = crate::mvt::decode_mvt(&bytes, &task_tile, &opts)
-                .map(crate::tile_source::VectorTileData::new)
-                .map_err(|e| crate::tile_source::TileError::Decode(format!("MVT decode: {e}")));
+            let result = crate::formats::mvt::decode_mvt(&bytes, &task_tile, &opts)
+                .map(crate::tiles::tile_source::VectorTileData::new)
+                .map_err(|e| {
+                    crate::tiles::tile_source::TileError::Decode(format!("MVT decode: {e}"))
+                });
             MvtDecodeOutput {
                 tile: task_tile,
                 result,
@@ -1368,8 +1371,8 @@ impl AsyncDataPipeline {
                     Ok(vector_data) => {
                         self.decoded_tiles.push((
                             output.tile,
-                            crate::tile_source::TileResponse {
-                                data: crate::tile_source::TileData::Vector(vector_data),
+                            crate::tiles::tile_source::TileResponse {
+                                data: crate::tiles::tile_source::TileData::Vector(vector_data),
                                 freshness: output.freshness,
                                 not_modified: false,
                             },
@@ -1389,7 +1392,9 @@ impl AsyncDataPipeline {
     }
 
     /// Take all completed decode results, leaving the internal buffer empty.
-    pub(crate) fn take_decoded_tiles(&mut self) -> Vec<(TileId, crate::tile_source::TileResponse)> {
+    pub(crate) fn take_decoded_tiles(
+        &mut self,
+    ) -> Vec<(TileId, crate::tiles::tile_source::TileResponse)> {
         std::mem::take(&mut self.decoded_tiles)
     }
 
@@ -1654,11 +1659,11 @@ impl AsyncVisualizationPipeline {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::camera_projection::CameraProjection;
+    use crate::camera::camera_projection::CameraProjection;
     use crate::expression::{BoolExpression, Expression};
     use crate::geometry::{Feature, Geometry, LineString, Point, Polygon, PropertyValue};
+    use crate::interaction::query::FeatureStateId;
     use crate::layers::VectorStyle;
-    use crate::query::FeatureStateId;
     use rustial_math::{ElevationGrid, GeoCoord, TileId};
     use std::collections::HashMap;
 
@@ -2731,7 +2736,7 @@ mod tests {
 
     #[test]
     fn dispatch_and_poll_decode_produces_decoded_tile() {
-        use crate::tile_source::{RawVectorPayload, TileFreshness};
+        use crate::tiles::tile_source::{RawVectorPayload, TileFreshness};
         use std::sync::Arc;
 
         // Build a minimal valid MVT tile.
@@ -2794,7 +2799,7 @@ mod tests {
         let raw = RawVectorPayload {
             tile_id: tile,
             bytes: Arc::new(build_test_mvt()),
-            decode_options: crate::mvt::MvtDecodeOptions::default(),
+            decode_options: crate::formats::mvt::MvtDecodeOptions::default(),
         };
 
         pipeline.dispatch_decode(tile, &raw, TileFreshness::default());
@@ -2820,7 +2825,7 @@ mod tests {
 
     #[test]
     fn dispatch_decode_deduplicates() {
-        use crate::tile_source::{RawVectorPayload, TileFreshness};
+        use crate::tiles::tile_source::{RawVectorPayload, TileFreshness};
         use std::sync::Arc;
 
         let pool: Arc<dyn DataTaskPool> = Arc::new(ThreadDataTaskPool::new());
@@ -2830,7 +2835,7 @@ mod tests {
         let raw = RawVectorPayload {
             tile_id: tile,
             bytes: Arc::new(vec![]),
-            decode_options: crate::mvt::MvtDecodeOptions::default(),
+            decode_options: crate::formats::mvt::MvtDecodeOptions::default(),
         };
 
         pipeline.dispatch_decode(tile, &raw, TileFreshness::default());

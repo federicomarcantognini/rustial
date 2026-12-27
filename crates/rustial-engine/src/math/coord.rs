@@ -39,7 +39,7 @@
 //! [`WebMercator`]: crate::WebMercator
 //! [`Equirectangular`]: crate::Equirectangular
 
-use crate::robustness::RobustnessError;
+use crate::contracts::robustness::RobustnessError;
 use glam::DVec3;
 use std::fmt;
 

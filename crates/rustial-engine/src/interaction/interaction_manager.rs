@@ -21,12 +21,12 @@
 //! - **Backend-neutral.** Works identically in Bevy and pure WGPU integrations.
 
 use crate::geometry::PropertyValue;
+use crate::interaction::picking::{PickHit, PickOptions, PickQuery, PickResult};
+use crate::interaction::query::FeatureStateId;
 use crate::interaction::{
     InteractionButton, InteractionEvent, InteractionEventKind, InteractionModifiers,
     InteractionTarget, PointerKind, ScreenPoint,
 };
-use crate::picking::{PickHit, PickOptions, PickQuery, PickResult};
-use crate::query::FeatureStateId;
 use crate::MapState;
 use std::collections::HashSet;
 

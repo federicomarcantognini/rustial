@@ -1,5 +1,5 @@
 use super::*;
-use crate::tile_manager::ZoomPrefetchDirection;
+use crate::tiles::tile_manager::ZoomPrefetchDirection;
 use rustial_math::{
     visible_tiles, visible_tiles_flat_view_distance_capped_with_config, FlatTileSelectionConfig,
 };
@@ -337,7 +337,7 @@ impl MapState {
         for layer in self.layers.iter() {
             if let Some(tl) = layer.as_any().downcast_ref::<TileLayer>() {
                 let cap = tl.cache_capacity();
-                let reserved = crate::tile_manager::reserved_cache_headroom(cap);
+                let reserved = crate::tiles::tile_manager::reserved_cache_headroom(cap);
                 return Some(cap.saturating_sub(reserved).max(1));
             }
         }

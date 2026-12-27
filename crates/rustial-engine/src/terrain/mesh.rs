@@ -1,7 +1,7 @@
 //! CPU-side terrain mesh generation.
 
-use crate::camera_projection::CameraProjection;
-use crate::tile_manager::TileTextureRegion;
+use crate::camera::camera_projection::CameraProjection;
+use crate::tiles::tile_manager::TileTextureRegion;
 use rustial_math::{ElevationGrid, TileId};
 use std::sync::Arc;
 
@@ -575,7 +575,7 @@ fn add_skirt(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::camera_projection::CameraProjection;
+    use crate::camera::camera_projection::CameraProjection;
 
     #[test]
     fn flat_mesh_z_zero() {

@@ -16,7 +16,7 @@ use crate::symbols::{
     SymbolAnchor, SymbolIconTextFit, SymbolPlacement, SymbolTextJustify, SymbolTextTransform,
     SymbolWritingMode,
 };
-use crate::tile_manager::TileSelectionConfig;
+use crate::tiles::tile_manager::TileSelectionConfig;
 use crate::visualization::OverlayDepthPolicy;
 use std::borrow::Cow;
 use std::collections::HashMap;
