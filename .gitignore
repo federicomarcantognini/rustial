@@ -25,10 +25,6 @@ Thumbs.db
 # `resources/` rule in the rustsim workspace.
 resources/
 
-# Debug / trace output from example runs (~1.3 GB, 6800+ files).
-/docs/debug/**
-!/docs/debug/.gitkeep
-
 # Local agent config (untracked in rustsim too).
 .claude/
 

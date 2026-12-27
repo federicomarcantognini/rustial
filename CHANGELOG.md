@@ -7,6 +7,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- Bevy debug files (`DebugConfig::log_file_txt`, `log_file_csv`,
+  `log_file_jpg`) are now written to `target/rustial-debug` instead of
+  `docs/debug`. Insert the new `DebugOutputDir` resource before adding
+  `RustialBevyPlugin` to choose another directory.
+- Reorganised `docs/`: `docs/README.md` indexes guides, reference,
+  development notes, migrations and an archive. `roadmap.md` now lists open
+  work only and `status.md` describes the current release only; the previous
+  roadmap and validation log moved to `docs/archive/`. The new
+  `docs/reference/support-contract.md` lists every support claim with the
+  test that enforces it, plus the release gates.
+- `CONTRIBUTING.md` now describes the current crates, branch, test commands
+  and release process.
+
+### Fixed
+- The release scripts and `RELEASING.md` publish `rustial-renderer-scena`
+  before `rustial`, which depends on it.
+- The release contract fails when `docs/status.md` or `docs/roadmap.md`
+  describe a different version, and the README quick starts are compiled as
+  `rustial` doctests.
+- `patches/README.md` and the root README now agree on which patches a
+  consumer needs.
+- Replaced code comments that cited a `docs/fix.md` that never existed with
+  the reasoning itself, and fixed corrupted characters in several files.
+- Added the `style-json` flag to the README feature table.
+
 ## [0.9.1] - 2026-12-27
 
 ### Fixed
@@ -584,7 +610,7 @@ release is available as a Git tag, not on crates.io.
 - Roadmap section 5.2 (Precision and geospatial correctness) is COMPLETE.
 
 ### Support Contract
-- Added `docs/roadmap.md` �1 defining the explicit `v1.0` support contract for source families, data-format parsers, style-layer types, terrain sources, projection modes, camera modes, and renderer parity with stable/partial/experimental tier classifications.
+- Added `docs/roadmap.md` §1 defining the explicit `v1.0` support contract for source families, data-format parsers, style-layer types, terrain sources, projection modes, camera modes, and renderer parity with stable/partial/experimental tier classifications.
 - Merged `docs/supported_formats.md` and `docs/performance.md` into the unified `docs/roadmap.md`.
 - Added `crates/rustial-engine/src/support_contract.rs` with 36 engine-level validation tests exercising every stable claim in the support contract document.
 - Roadmap section 8.4 is COMPLETE.
@@ -604,11 +630,11 @@ release is available as a Git tag, not on crates.io.
 - Added `partition_features_by_tile()` that spatially bins features into per-tile sub-collections using each feature's representative coordinate (first vertex) and the current zoom level.
 - Added `AsyncDataPipeline::dispatch_vector_buckets()` to dispatch one background tessellation task per visible tile per layer with per-key deduplication.
 - Added `AsyncDataPipeline::poll_vector_buckets()` for non-blocking result polling.
-- Added `AsyncDataPipeline::collect_vector_buckets()` with visibility-filtered collection � only buckets whose tiles are in the visible set are assembled into the frame output.
+- Added `AsyncDataPipeline::collect_vector_buckets()` with visibility-filtered collection — only buckets whose tiles are in the visible set are assembled into the frame output.
 - Added `AsyncDataPipeline::prune_vector_buckets()` (layer-level) and `prune_vector_buckets_for_layer()` (per-layer tile-level) pruning strategies.
 - Per-layer `VectorCacheKey` path retained as backward-compatible fallback.
 - 11 new tests covering spatial partitioning, dispatch/receive, deduplication, cache-hit prevention, layer pruning, tile pruning, visibility-filtered collection, and representative-coordinate extraction for all geometry types.
-- Roadmap �3.8 retained vector buckets now at full parity (?) with MapLibre/Mapbox.
+- Roadmap §3.8 retained vector buckets now at full parity (?) with MapLibre/Mapbox.
 
 ### Tile Selection
 - Added `TileSelectionStats` and `TileManagerCounters` in `rustial-engine` for per-frame tile-selection diagnostics and cumulative tuning counters.

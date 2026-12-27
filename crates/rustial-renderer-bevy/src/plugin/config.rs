@@ -3,6 +3,7 @@
 use bevy::camera::Exposure;
 use bevy::core_pipeline::tonemapping::Tonemapping;
 use bevy::prelude::*;
+use std::path::PathBuf;
 
 /// Debug output switches for the Bevy renderer.
 ///
@@ -15,11 +16,11 @@ pub struct DebugConfig {
     pub overlay: bool,
     /// Emit once-per-second CPU-side stage timing and FPS lines to the log.
     pub log_console: bool,
-    /// Append the debug snapshot text to `docs/debug/rustial_debug_values.txt`.
+    /// Append the debug snapshot text to `rustial_debug_values.txt` in [`DebugOutputDir`].
     pub log_file_txt: bool,
-    /// Append structured debug snapshot rows to `docs/debug/rustial_debug_values.csv`.
+    /// Append structured debug snapshot rows to `rustial_debug_values.csv` in [`DebugOutputDir`].
     pub log_file_csv: bool,
-    /// Capture once-per-second application-window screenshots under `docs/debug/`.
+    /// Capture once-per-second application-window screenshots into [`DebugOutputDir`].
     pub log_file_jpg: bool,
     /// Emit a `perf_spike: …` `warn!` line for every frame whose
     /// `engine_update`, `update_stage`, or `post_update_stage` exceeds
@@ -40,6 +41,21 @@ pub struct DebugConfig {
     /// Useful for attributing stalls to a specific `sync_*` system,
     /// but should be left off in shipping builds.
     pub profile_update_systems: bool,
+}
+
+/// Directory for the debug files enabled by [`DebugConfig`].
+///
+/// Defaults to `target/rustial-debug`, resolved against the process working
+/// directory, so captures stay out of source trees. Insert this resource
+/// **before** adding [`RustialBevyPlugin`](crate::RustialBevyPlugin) to choose
+/// another directory; it is read once when the plugin is built.
+#[derive(Resource, Debug, Clone, PartialEq, Eq)]
+pub struct DebugOutputDir(pub PathBuf);
+
+impl Default for DebugOutputDir {
+    fn default() -> Self {
+        Self(PathBuf::from("target").join("rustial-debug"))
+    }
 }
 
 /// Configuration resource for the initial map view.
@@ -109,7 +125,8 @@ pub struct RustialBevyConfig {
     /// When `true`, the plugin watches the primary window's logical size
     /// and, on a >=10% change, re-applies a freshly recommended
     /// [`TileFetchConfig::for_horizon_viewport`](crate::TileFetchConfig::for_horizon_viewport) (or `for_overhead_viewport`
-    /// at low pitch) to the engine-owned tile layer.  See `docs/fix.md` §11.
+    /// at low pitch) to the engine-owned tile layer, since steep-pitch views
+    /// need a larger budget to fill toward the horizon.
     pub auto_size_tile_budget: bool,
     /// Enable atmospheric fog (pitch-adaptive horizon fade).
     ///

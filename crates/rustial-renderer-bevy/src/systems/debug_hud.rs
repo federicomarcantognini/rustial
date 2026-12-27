@@ -22,6 +22,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use crate::components::TileEntity;
+use crate::plugin::DebugOutputDir;
 use crate::plugin::MapStateResource;
 use crate::plugin::RustialBevyConfig;
 use crate::systems::terrain_sync::{
@@ -62,16 +63,22 @@ pub struct DebugFileCsvState {
     output_path: PathBuf,
 }
 
-impl Default for DebugFileCsvState {
-    fn default() -> Self {
+impl FromWorld for DebugFileCsvState {
+    fn from_world(world: &mut World) -> Self {
         Self {
             initialized: false,
             sample_index: 0,
-            output_path: PathBuf::from("docs")
-                .join("debug")
-                .join("rustial_debug_values.csv"),
+            output_path: debug_output_dir(world).join("rustial_debug_values.csv"),
         }
     }
+}
+
+fn debug_output_dir(world: &World) -> PathBuf {
+    world
+        .get_resource::<DebugOutputDir>()
+        .cloned()
+        .unwrap_or_default()
+        .0
 }
 
 #[derive(Debug, Clone)]
@@ -492,14 +499,14 @@ pub struct DebugFileJpgState {
     output_dir: PathBuf,
 }
 
-impl Default for DebugFileJpgState {
-    fn default() -> Self {
+impl FromWorld for DebugFileJpgState {
+    fn from_world(world: &mut World) -> Self {
         Self {
             sample_index: 0,
             request_in_flight: false,
             pending_request_entity: None,
             save_in_flight: Arc::new(AtomicBool::new(false)),
-            output_dir: PathBuf::from("docs").join("debug"),
+            output_dir: debug_output_dir(world),
         }
     }
 }
@@ -512,14 +519,12 @@ pub struct DebugFileTxtState {
     output_path: PathBuf,
 }
 
-impl Default for DebugFileTxtState {
-    fn default() -> Self {
+impl FromWorld for DebugFileTxtState {
+    fn from_world(world: &mut World) -> Self {
         Self {
             initialized: false,
             sample_index: 0,
-            output_path: PathBuf::from("docs")
-                .join("debug")
-                .join("rustial_debug_values.txt"),
+            output_path: debug_output_dir(world).join("rustial_debug_values.txt"),
         }
     }
 }
@@ -1276,9 +1281,9 @@ mod tests {
 
     #[test]
     fn csv_row_contains_sample_image_and_layer_name() {
-        let row = sample_record().csv_row(42, Path::new("docs/debug/sample_0042.jpg"));
+        let row = sample_record().csv_row(42, Path::new("target/rustial-debug/sample_0042.jpg"));
         assert!(row.contains("42,"));
-        assert!(row.contains("\"docs/debug/sample_0042.jpg\""));
+        assert!(row.contains("\"target/rustial-debug/sample_0042.jpg\""));
         assert!(row.contains("\"__rustial_builtin_http_tiles\""));
         assert!(row.contains(",false,"));
         assert!(row.contains(
@@ -1356,5 +1361,33 @@ mod tests {
         assert!(lines[2].contains("sample_0002.jpg"));
 
         let _ = fs::remove_file(output_path);
+    }
+
+    #[test]
+    fn debug_file_states_default_to_target_and_follow_output_dir() {
+        let mut world = World::new();
+        world.init_resource::<DebugFileTxtState>();
+        assert_eq!(
+            world.resource::<DebugFileTxtState>().output_path,
+            Path::new("target")
+                .join("rustial-debug")
+                .join("rustial_debug_values.txt")
+        );
+
+        let custom = std::env::temp_dir().join("rustial-debug-custom");
+        let mut world = World::new();
+        world.insert_resource(DebugOutputDir(custom.clone()));
+        world.init_resource::<DebugFileTxtState>();
+        world.init_resource::<DebugFileCsvState>();
+        world.init_resource::<DebugFileJpgState>();
+        assert_eq!(
+            world.resource::<DebugFileTxtState>().output_path,
+            custom.join("rustial_debug_values.txt")
+        );
+        assert_eq!(
+            world.resource::<DebugFileCsvState>().output_path,
+            custom.join("rustial_debug_values.csv")
+        );
+        assert_eq!(world.resource::<DebugFileJpgState>().output_dir, custom);
     }
 }

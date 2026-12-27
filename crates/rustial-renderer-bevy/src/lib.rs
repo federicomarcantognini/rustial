@@ -74,7 +74,9 @@ pub use components::{
 };
 pub use indoor::IndoorFloorPicker;
 pub use painter::{PainterSet, TerrainInteractionBuffersResource};
-pub use plugin::{DebugConfig, MapStateResource, RustialBevyConfig, RustialBevyPlugin};
+pub use plugin::{
+    DebugConfig, DebugOutputDir, MapStateResource, RustialBevyConfig, RustialBevyPlugin,
+};
 pub use rustial_engine::AltitudeMode;
 pub use schedule::RustialSet;
 pub use systems::light_sync::{RustialDirectionalLight, RustialFillLight};
@@ -95,12 +97,13 @@ pub mod prelude {
     pub use crate::{
         default_plugins, geo_to_vec3, AltitudeMode, AttributionOverlay, AttributionPlugin,
         AttributionRoot, AttributionSources, CooperativeGestureStatus, CooperativeGestures,
-        CooperativePromptKind, DebugConfig, GeoAltitudeMode, GeoFrame, GeoFrameAxes, GeoTransform,
-        GeoUiLabelRef, GeoUiMarker, GeoUiMarkerOccluder, HillshadeEntity, IndoorFloorPicker,
-        MapCamera, MapEntity, MapInputEnabled, MapStateResource, PainterSet,
-        PerformanceTraceSnapshot, PerformanceTraceState, PlaceholderEntity, RustialBevyConfig,
-        RustialBevyPlugin, RustialDirectionalLight, RustialFillLight, RustialSet,
-        SymbolIconProvider, SymbolIconTexture, SymbolIconTextureError, TerrainEntity, TileEntity,
+        CooperativePromptKind, DebugConfig, DebugOutputDir, GeoAltitudeMode, GeoFrame,
+        GeoFrameAxes, GeoTransform, GeoUiLabelRef, GeoUiMarker, GeoUiMarkerOccluder,
+        HillshadeEntity, IndoorFloorPicker, MapCamera, MapEntity, MapInputEnabled,
+        MapStateResource, PainterSet, PerformanceTraceSnapshot, PerformanceTraceState,
+        PlaceholderEntity, RustialBevyConfig, RustialBevyPlugin, RustialDirectionalLight,
+        RustialFillLight, RustialSet, SymbolIconProvider, SymbolIconTexture,
+        SymbolIconTextureError, TerrainEntity, TileEntity,
     };
 
     #[cfg(feature = "http-tiles")]

@@ -80,7 +80,7 @@ mod setup;
 #[cfg(test)]
 mod tests;
 
-pub use config::{DebugConfig, RustialBevyConfig};
+pub use config::{DebugConfig, DebugOutputDir, RustialBevyConfig};
 pub use resource::MapStateResource;
 
 /// Bevy plugin that integrates the rustial engine.

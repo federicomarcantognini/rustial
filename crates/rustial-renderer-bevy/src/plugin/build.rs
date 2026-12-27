@@ -1,6 +1,6 @@
 //! System / resource registration for [`RustialBevyPlugin`].
 
-use super::config::RustialBevyConfig;
+use super::config::{DebugOutputDir, RustialBevyConfig};
 use super::resource::MapStateResource;
 use super::setup::{
     advance_deferred_drop, mark_after_opaque_exclusive, setup_from_config,
@@ -260,6 +260,7 @@ pub(crate) fn register(app: &mut App) {
         .init_resource::<GridScalarSyncState>()
         .init_resource::<ConstructionGridSyncState>()
         .init_resource::<debug_hud::DebugHudState>()
+        .init_resource::<DebugOutputDir>()
         .init_resource::<debug_hud::DebugFileTxtState>()
         .init_resource::<debug_hud::DebugFileCsvState>()
         .init_resource::<debug_hud::DebugFileJpgState>()
