@@ -36,7 +36,15 @@ function Assert-Contains {
     }
 }
 
-$styleJson = Read-TextFile -Path (Join-Path $workspaceRoot "crates/rustial-engine/src/style/style_json.rs")
+$styleJsonDir = Join-Path $workspaceRoot "crates/rustial-engine/src/style/style_json"
+$styleJson = ""
+if (Test-Path $styleJsonDir) {
+    $styleJson = (Get-ChildItem -Path $styleJsonDir -Filter "*.rs" -Recurse |
+        Sort-Object FullName |
+        ForEach-Object { Get-Content -Raw -Path $_.FullName }) -join "`n"
+} else {
+    Add-ContractError "Required directory is missing: $styleJsonDir"
+}
 foreach ($required in @(
     "StyleCompatibilityStatus",
     "StyleCompatibilityEntry",
@@ -51,7 +59,7 @@ foreach ($required in @(
     "planned",
     "rejected"
 )) {
-    Assert-Contains -Name "crates/rustial-engine/src/style/style_json.rs" -Content $styleJson -Needle $required
+    Assert-Contains -Name "crates/rustial-engine/src/style/style_json/" -Content $styleJson -Needle $required
 }
 
 $lib = Read-TextFile -Path (Join-Path $workspaceRoot "crates/rustial-engine/src/lib.rs")

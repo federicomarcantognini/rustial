@@ -27,6 +27,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `formats`, `geometry`, `interaction`, `tiles`, `contracts`, `style`) instead
   of 54 `#[path]` attributes. Public paths such as `rustial_engine::mvt` and
   `rustial_engine::query` still resolve to the same items.
+- Split `rustial-engine`'s `layers/vector_layer.rs` and
+  `style/style_json.rs` into module directories with focused submodules
+  (style, mesh, edits, symbol placement, tessellation, draping; sources,
+  layers, ingestion, compatibility, values, expressions). Public paths are
+  unchanged.
 
 ### Fixed
 - The release scripts and `RELEASING.md` publish `rustial-renderer-scena`
