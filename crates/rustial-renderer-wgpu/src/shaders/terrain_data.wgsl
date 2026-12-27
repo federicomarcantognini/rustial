@@ -23,7 +23,7 @@ struct TileUniforms {
     // (u_min, v_min, u_max, v_max) of this tile's colour inside its atlas
     // page. The shared grid only carries tile-local UVs, so every pass that
     // samples an atlas must remap through this rect (see
-    // `terrain_atlas_uv_rect` in renderer.rs). Unused by passes without an
+    // `terrain_atlas_uv_rect` in renderer/terrain.rs). Unused by passes without an
     // atlas texture, but declared everywhere so all terrain passes share
     // one `TerrainTileUniform` layout.
     atlas_uv_rect: vec4<f32>,

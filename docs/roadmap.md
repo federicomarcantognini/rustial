@@ -77,8 +77,10 @@ Acceptance:
 These changes are tracked separately from features and must not change
 behaviour:
 
-- Split the largest remaining file: the WGPU `renderer.rs`. (`vector_layer.rs`
-  and `style_json.rs` are done: both are now module directories.)
+- Break up `WgpuMapRenderer::render_full` (about 1,570 lines in
+  `rustial-renderer-wgpu/src/renderer/frame.rs`) into per-stage methods. The
+  engine module layout, `vector_layer`, `style_json` and the WGPU `renderer`
+  file splits are done.
 
 ## Non-goals
 
