@@ -77,8 +77,8 @@ Acceptance:
 These changes are tracked separately from features and must not change
 behaviour:
 
-- Split the largest files: the WGPU `renderer.rs`, then `vector_layer.rs` and
-  `style_json.rs`.
+- Split the largest remaining file: the WGPU `renderer.rs`. (`vector_layer.rs`
+  and `style_json.rs` are done: both are now module directories.)
 
 ## Non-goals
 
