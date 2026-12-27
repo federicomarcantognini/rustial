@@ -150,13 +150,10 @@ For the Bevy 0.20 / WGPU 30 port, the standalone regressions pass: three Bevy
 error-handler tests and two Naga builtin-offset tests. Rustial's workspace
 builds, lints and tests cleanly against the ported sources.
 
-Rustapp's real-device acceptance (20 healthy images, three device
-replacements, fourth-loss stop on DX12 and Vulkan) was last run against the
-Bevy 0.19 / WGPU 29 ports. It must be repeated for this port before a
-consumer release; it does not run in Rustial's CI. These checks never certified
-actual OS standby/swapchain transitions, Metal, browser runtime, or independent
-simulation-compute recovery. Keep the host's manual acceptance checklist when
-rebasing or deploying on another adapter.
+Real-device fault injection (repeated device replacement on DX12 and Vulkan)
+does not run in Rustial's CI and has not been repeated for this port. OS
+standby/swapchain transitions, Metal and browser runtime recovery have never
+been certified.
 
 ## Rebase/removal checklist
 
@@ -165,19 +162,12 @@ rebasing or deploying on another adapter.
 2. Check native and WebGPU implementations whenever changing dispatch traits.
 3. Audit **resources, entity components, pipeline IDs, visibility caches, and
    CPU asset retention**, not just `RenderErrorHandler`.
-4. Run the Naga builtin-offset tests, Bevy error-handler tests, and Rustapp's
-   recovery/persistence tests.
-5. Run Rustapp's real-device fault injection on each supported native backend.
-   It must regain the same visible static overlays, outlines, and egui fonts.
+4. Run the Naga builtin-offset tests and the Bevy error-handler tests.
+5. Run real-device fault injection on each supported native backend; the map
+   must regain the same visible tiles and overlays.
 6. Check the browser target and perform browser runtime acceptance separately.
 7. Publish the focused Rustial commit, update every consumer pin/patch together,
    then test a plain locked consumer build with no local overrides.
 
 Remove a patch only when the replacement upstream implementation provides its
-contract and the complete recovery test still passes. Remove the corresponding
-pin-guard requirement in the same change, not as a way to bypass a failing pin
-check.
-
-The host retry budget, native recovery-file policy, test commands, and remaining
-OS/driver acceptance work are documented in Rustapp's
-[`renderer-recovery.md`](../../rustapp/docs/renderer-recovery.md).
+contract and the complete recovery test still passes.
