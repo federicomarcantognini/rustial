@@ -65,6 +65,15 @@ mod projection_bulk;
 #[cfg(feature = "terrain-rgb")]
 mod terrain_sources;
 
+// Compile the README quick starts as doctests so they cannot drift from the API.
+#[cfg(doctest)]
+#[doc = include_str!("../../../README.md")]
+struct WorkspaceReadmeDoctests;
+
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct CrateReadmeDoctests;
+
 // ---------------------------------------------------------------------------
 // Escape hatches / sibling crates
 // ---------------------------------------------------------------------------

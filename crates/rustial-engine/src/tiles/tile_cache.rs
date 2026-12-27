@@ -452,7 +452,8 @@ impl TileCache {
     ///
     /// Eviction follows the standard LRU policy: failed/undesired entries
     /// are dropped first, then cold (unpinned) entries.  Pinned entries
-    /// are only evicted as a last resort.  See `docs/fix.md` §11.
+    /// are only evicted as a last resort, so shrinking the cache never
+    /// drops a tile needed this frame while colder entries remain.
     pub fn set_capacity(&mut self, new_capacity: usize) {
         self.max_entries = new_capacity;
         // `evict_if_full` evicts while `len >= max_entries`, so it will
@@ -1553,7 +1554,7 @@ mod tests {
         assert!(!cache.contains(&mid));
         assert_eq!(cache.len(), 4);
 
-        // Insert a new entry � should not panic or corrupt the list.
+        // Insert a new entry — should not panic or corrupt the list.
         cache.insert_pending(TileId::new(5, 0, 0));
         assert_eq!(cache.len(), 5);
     }
@@ -1571,7 +1572,7 @@ mod tests {
         assert!(cache.start_reload(id));
         assert!(cache.get(&id).unwrap().is_reloading());
 
-        // Simulate 304 � refresh TTL.
+        // Simulate 304 — refresh TTL.
         let new_freshness = TileFreshness {
             expires_at: Some(SystemTime::now() + Duration::from_secs(3600)),
             etag: Some("etag-2".into()),
@@ -1640,7 +1641,7 @@ mod tests {
         cache.promote(b, dummy_tile_response());
         assert_eq!(cache.total_bytes(), tile_bytes * 2);
 
-        // Third tile exceeds byte budget � should evict `a`.
+        // Third tile exceeds byte budget — should evict `a`.
         cache.insert_pending(c);
         cache.promote(c, dummy_tile_response());
         assert!(!cache.contains(&a), "a should be evicted by byte budget");

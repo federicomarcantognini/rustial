@@ -4,7 +4,7 @@
 
 For imported features and site coordinates independent of a live map, use
 `rustial::math::LocalMetricFrame`; see the
-[map-independent metre guide](../crates/rustial-engine/README.md#map-independent-local-metres).
+[map-independent metre guide](../../crates/rustial-engine/README.md#map-independent-local-metres).
 That WGS84 ECEF/ENU conversion does not produce a camera-relative scene
 transform or apply terrain heights.
 

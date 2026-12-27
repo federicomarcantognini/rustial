@@ -151,7 +151,7 @@ impl MapState {
     ///
     /// Embedders that maintain scene-relative geometry can use this to
     /// incrementally translate their data instead of rebuilding it from
-    /// scratch every time the origin moves (see `docs/fix.md` §9).
+    /// scratch every time the origin moves.
     pub fn origin_shift_since(
         &self,
         last_origin: glam::DVec3,
@@ -314,7 +314,7 @@ impl MapState {
 
             // Effective screen coverage: Σ(tile_pixel_area) / viewport_area.
             // Uses the camera's flat tile view when available so the figure
-            // tracks projected on-screen tile footprints (see docs/fix.md §10).
+            // tracks projected on-screen tile footprints.
             let (effective_screen_coverage, recommended_visible_tiles) = if let Some(view) =
                 self.camera.flat_tile_view()
             {
@@ -332,7 +332,7 @@ impl MapState {
                     0.0
                 };
                 // Pitch-aware horizon fill factor: steeper pitch = more
-                // tiles fanning toward the horizon (see docs/fix.md §11).
+                // tiles fanning toward the horizon.
                 let pitch = self.camera.ground_pitch().abs();
                 let fill = if pitch > 0.7 {
                     1.6
@@ -857,8 +857,7 @@ impl MapState {
     ///
     /// Allows renderers to look up and mutate a specific layer (e.g.
     /// re-applying [`crate::TileSelectionConfig`] to the engine-owned
-    /// built-in HTTP tile layer when the viewport size changes — see
-    /// `docs/fix.md` §11).
+    /// built-in HTTP tile layer when the viewport size changes).
     #[inline]
     pub fn layers_mut(&mut self) -> &mut LayerStack {
         self.touch_layers();
@@ -1648,7 +1647,8 @@ impl MapState {
     }
 
     /// Update the rolling "visible-tile budget undersized" indicator over a
-    /// short window of recent frames.  See `docs/fix.md` §11.
+    /// short window of recent frames, so a single spike does not flag the
+    /// budget as undersized.
     pub(crate) fn sample_budget_undersized(&mut self) {
         let mut tripped = self.frame_budget_diagnostics.engine_update_over_budget;
         if !tripped {

@@ -148,16 +148,35 @@ $releaseWorkflow = Read-TextFile -Path (Join-Path $workspaceRoot ".github/workfl
 Assert-Contains -Name ".github/workflows/release.yml" -Content $releaseWorkflow -Needle "cargo install cargo-audit --locked"
 Assert-Contains -Name ".github/workflows/release.yml" -Content $releaseWorkflow -Needle "rustup toolchain install 1.97.1"
 
-$roadmap = Read-TextFile -Path (Join-Path $workspaceRoot "docs/roadmap.md")
-Assert-Contains -Name "docs/roadmap.md" -Content $roadmap -Needle "Release contract enforcement"
-Assert-Contains -Name "docs/roadmap.md" -Content $roadmap -Needle "Style-spec compatibility contract"
-Assert-Contains -Name "docs/roadmap.md" -Content $roadmap -Needle "scripts/release.ps1 -ContractOnly"
-Assert-Contains -Name "docs/roadmap.md" -Content $roadmap -Needle "target/release-evidence/"
+$supportContractDoc = Read-TextFile -Path (Join-Path $workspaceRoot "docs/reference/support-contract.md")
+Assert-Contains -Name "docs/reference/support-contract.md" -Content $supportContractDoc -Needle "Release contract enforcement"
+Assert-Contains -Name "docs/reference/support-contract.md" -Content $supportContractDoc -Needle "Style-spec compatibility contract"
+Assert-Contains -Name "docs/reference/support-contract.md" -Content $supportContractDoc -Needle "scripts/release.ps1 -ContractOnly"
+Assert-Contains -Name "docs/reference/support-contract.md" -Content $supportContractDoc -Needle "target/release-evidence/"
 
-$styleCompatibility = Read-TextFile -Path (Join-Path $workspaceRoot "docs/style-spec-compatibility.md")
-Assert-Contains -Name "docs/style-spec-compatibility.md" -Content $styleCompatibility -Needle "Style Spec Compatibility Matrix"
-Assert-Contains -Name "docs/style-spec-compatibility.md" -Content $styleCompatibility -Needle "ignored-with-warning"
-Assert-Contains -Name "docs/style-spec-compatibility.md" -Content $styleCompatibility -Needle "unsupported expression operators in parsed properties"
+# The status page and roadmap state the release they describe; keep both on
+# the workspace version so they cannot silently describe an older release.
+if ($workspaceVersion) {
+    $docVersionPattern = "Rustial $([regex]::Escape($workspaceVersion))(?!\.?\d)"
+    $staleVersionPattern = "Rustial (?!$([regex]::Escape($workspaceVersion))(?!\.?\d))\d+\.\d+\.\d+"
+    foreach ($statusDoc in @("docs/status.md", "docs/roadmap.md")) {
+        $content = Read-TextFile -Path (Join-Path $workspaceRoot $statusDoc)
+        Assert-Matches -Name $statusDoc -Content $content -Pattern $docVersionPattern -Description "'Rustial $workspaceVersion'"
+        if ($content -match $staleVersionPattern) {
+            Add-ContractError "$statusDoc mentions '$($Matches[0])'; it must describe Rustial $workspaceVersion only"
+        }
+    }
+}
+
+$styleCompatibility = Read-TextFile -Path (Join-Path $workspaceRoot "docs/reference/style-spec-compatibility.md")
+Assert-Contains -Name "docs/reference/style-spec-compatibility.md" -Content $styleCompatibility -Needle "Style Spec Compatibility Matrix"
+Assert-Contains -Name "docs/reference/style-spec-compatibility.md" -Content $styleCompatibility -Needle "ignored-with-warning"
+Assert-Contains -Name "docs/reference/style-spec-compatibility.md" -Content $styleCompatibility -Needle "unsupported expression operators in parsed properties"
+
+# README quick starts are compiled as doctests of the facade crate.
+$facadeLib = Read-TextFile -Path (Join-Path $workspaceRoot "crates/rustial/src/lib.rs")
+Assert-Contains -Name "crates/rustial/src/lib.rs" -Content $facadeLib -Needle 'include_str!("../../../README.md")'
+Assert-Contains -Name "crates/rustial/src/lib.rs" -Content $facadeLib -Needle 'include_str!("../README.md")'
 
 $lib = Read-TextFile -Path (Join-Path $workspaceRoot "crates/rustial-engine/src/lib.rs")
 Assert-Contains -Name "crates/rustial-engine/src/lib.rs" -Content $lib -Needle "mod support_contract;"

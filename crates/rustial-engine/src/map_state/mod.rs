@@ -512,7 +512,7 @@ impl Default for FrameBudgetConfig {
             max_pending_vector_tasks: 32,
             max_pending_vector_bucket_tasks: 512,
             max_pending_decode_tasks: 96,
-            // 8 ms per stage by default (docs/fix.md §5).  These are soft
+            // 8 ms per stage by default, about half of a 60 FPS frame.  These are soft
             // budgets used for diagnostics today; selection/terrain/vector
             // honour them by yielding excess work to the next frame when
             // implemented in the heavy-layer path.
@@ -577,7 +577,7 @@ pub struct FrameBudgetDiagnostics {
     /// Decode tasks still in flight after dispatch/poll.
     pub pending_decode_tasks: usize,
     /// Per-stage breakdown of the most recent `update_with_dt` invocation,
-    /// in milliseconds (see docs/fix.md §5 / §6).
+    /// in milliseconds, for checking each stage against its soft budget.
     pub engine_update_breakdown_ms: EngineUpdateBreakdownMs,
 }
 
@@ -687,7 +687,7 @@ impl EngineUpdateBreakdownMs {
 /// drifted at least `threshold_meters` from the last sampled value.
 /// Embedders that maintain scene-relative geometry (network meshes, agent
 /// instances, debug overlays) can listen for this and apply `delta` to
-/// their data instead of rebuilding from scratch (see `docs/fix.md` §9).
+/// their data instead of rebuilding from scratch.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct OriginShifted {
     /// Previously sampled scene origin (meters in the active projection).
@@ -744,12 +744,11 @@ pub struct TilePipelineDiagnostics {
     pub engine_update_breakdown_ms: EngineUpdateBreakdownMs,
     /// Approximate fraction of the viewport area covered by emitted tiles
     /// (sum of projected tile pixel areas / viewport pixel area).  Values above
-    /// 1.0 indicate per-tile overlap (e.g. cross-fades).  See
-    /// `docs/fix.md` §10.
+    /// 1.0 indicate per-tile overlap (e.g. cross-fades).
     pub effective_screen_coverage: f32,
     /// Engine-recommended `expected_visible_tiles` for the current
-    /// viewport, pitch, and observed selection statistics.  See
-    /// `docs/fix.md` §11.
+    /// viewport and camera pitch (steeper pitch uses a larger horizon-fill
+    /// factor).
     pub recommended_visible_tiles: usize,
     /// `true` when the active `visible_tile_budget` / `max_visible_per_frame`
     /// has been undersized for the current viewport for several frames.
@@ -934,7 +933,8 @@ pub struct MapState {
     frame_budget_diagnostics: FrameBudgetDiagnostics,
 
     /// Sliding window of (timestamp_seconds, evicted_pending_count) used to
-    /// compute the rolling request churn rate (see docs/fix.md §4).
+    /// compute the rolling request churn rate, which drives raster request
+    /// backpressure.
     churn_samples: std::collections::VecDeque<(f64, u64)>,
     /// Monotonic clock accumulator (in seconds) used to time-stamp churn samples.
     churn_clock_seconds: f64,
@@ -973,8 +973,7 @@ pub struct MapState {
     /// Rolling count of recent frames in which the visible-tile budget
     /// looked undersized (`thrash_detected`, `dropped_by_draw_budget > 0`,
     /// or the engine update breached its wall-time budget).  Used by
-    /// `TilePipelineDiagnostics::visible_tile_budget_undersized`.  See
-    /// `docs/fix.md` §11.
+    /// `TilePipelineDiagnostics::visible_tile_budget_undersized`.
     budget_undersized_recent_frames: u32,
 
     // -- Per-frame derived state (private, recomputed by update) -----------

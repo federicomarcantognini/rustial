@@ -81,11 +81,11 @@ impl Default for PooledRasterTileSourceConfig {
             source_min_zoom: 0,
             source_max_zoom: 6,
             // Conservative concurrency to limit GPU upload pressure and
-            // network-stack contention on desktops.  See docs/fix.md §3.
+            // network-stack contention on desktops.
             max_concurrent: 12,
             // Sized to comfortably exceed the default visible-tile budget
             // of 256 with sufficient headroom for ancestor/horizon fallback
-            // tiles.  See docs/fix.md §3.
+            // tiles.
             max_cached: 512,
         }
     }

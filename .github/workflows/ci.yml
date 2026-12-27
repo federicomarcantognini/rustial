@@ -120,7 +120,7 @@ jobs:
   # adapter / failed device request from a silent test skip into a hard
   # failure, so this gate cannot pass vacuously.
   #
-  # GPU-test tiers (see docs/gpu-test-tiers.md):
+  # GPU-test tiers (see docs/development/gpu-test-tiers.md):
   #   * required            — must run and pass here (this job, blocking)
   #   * flaky-with-owner     — `#[ignore]`d; exercised non-blocking below
   #   * allowed-to-skip      — feature-gated skips inside the test itself

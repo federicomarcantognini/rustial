@@ -217,7 +217,7 @@ const MAX_RETAINED_TILE_ENTITIES: usize = 256;
 ///
 /// When a frame needs more new allocations, the work is split across
 /// subsequent frames so a single `Update` schedule never spends an
-/// unbounded time in the tile sync stage.  See `docs/fix.md` §8.
+/// unbounded time in the tile sync stage.
 ///
 /// Lowered from 64 to 24 in tandem with entity/material pooling: most
 /// fly_to arrivals can now revive pooled entities (no ECS spawn, no
@@ -239,7 +239,7 @@ const TILE_SYNC_MAX_POOLED_REVIVALS_PER_FRAME: usize = MAX_RETAINED_TILE_ENTITIE
 /// `HashSet`/`Vec` allocations.
 ///
 /// Bevy resources are stable across frames; cleared and reused on each
-/// call.  See `docs/fix.md` §8.
+/// call.
 #[derive(Resource, Default)]
 pub struct TileSyncScratch {
     desired_set: HashSet<FlatTileRenderKey>,

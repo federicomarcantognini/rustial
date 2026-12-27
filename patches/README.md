@@ -127,9 +127,17 @@ without allocating a redundant CPU pixel fill.
 
 ## Publishing and consumer rules
 
-Cargo patches are not inherited from dependencies. A consumer must declare
-**all six** crates.io patches above in its root manifest. Pin every Rustial dependency and patch to the **same published
-40-character Git revision**, and commit the resulting lockfile.
+Cargo patches are not inherited from dependencies, so a consumer must repeat
+them in its root manifest:
+
+- `wgpu` and `naga`: always.
+- `bevy_render` and `bevy_pbr`: with the `bevy-renderer` feature.
+- `bevy_egui` and `bevy_mod_outline`: only when the application itself depends
+  on them. No Rustial crate does, but Rustapp does, and its engine-pin guard
+  requires all six.
+
+Pin every Rustial dependency and patch to the **same published 40-character
+Git revision** (or release tag), and commit the resulting lockfile.
 
 Do not publish a lockfile produced by local path overrides. Rustapp's engine-pin
 guard rejects missing, registry-resolved, mixed-revision, and local-path patches.

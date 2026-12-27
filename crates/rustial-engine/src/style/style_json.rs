@@ -1913,7 +1913,7 @@ const STYLE_COMPATIBILITY_MATRIX: &[StyleCompatibilityEntry] = &[
         area: "sources",
         item: "url, tiles, data, attribution, tileSize, minzoom, maxzoom, bounds, scheme",
         status: StyleCompatibilityStatus::Supported,
-        notes: "Parsed into source metadata; tile min/max zoom is applied to runtime tile selection. `StyleSpecSource::tilejson_metadata` resolves explicit style overrides over host-fetched TileJSON and retains attribution for tile configuration/UI. See [provider guidance](attribution-and-tile-sources.md) for the integer source-zoom contract and host responsibilities.",
+        notes: "Parsed into source metadata; tile min/max zoom is applied to runtime tile selection. `StyleSpecSource::tilejson_metadata` resolves explicit style overrides over host-fetched TileJSON and retains attribution for tile configuration/UI. See [provider guidance](../guides/attribution-and-tile-sources.md) for the integer source-zoom contract and host responsibilities.",
     },
     StyleCompatibilityEntry {
         area: "sources",
@@ -5058,7 +5058,7 @@ mod tests {
     fn style_compatibility_matrix_doc_is_current() {
         let docs = include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/../../docs/style-spec-compatibility.md"
+            "/../../docs/reference/style-spec-compatibility.md"
         ));
         assert_eq!(
             docs.replace("\r\n", "\n"),

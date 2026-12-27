@@ -1,10 +1,10 @@
 //! Support-contract validation tests.
 //!
-//! These tests validate the claims made in `docs/roadmap.md` section 1
-//! (Supported source, format, and projection contract) by exercising every
+//! These tests validate the claims made in `docs/reference/support-contract.md`
+//! by exercising every
 //! stable source family, data-format parser, style-layer type, terrain
-//! source, projection mode, and camera mode at the engine level. Each test
-//! corresponds to a specific row in the support contract tables.
+//! source, projection mode, and camera mode at the engine level. Each section
+//! number below is cited by the matching row of that document.
 //!
 //! The tests are intentionally lightweight (no GPU, no renderer) so they
 //! run in CI without a graphics context.
@@ -480,7 +480,7 @@ mod tests {
     }
 
     // =======================================================================
-    // 8. Precision and geospatial correctness -- roadmap section 5.2
+    // 8. Precision and geospatial correctness
     // =======================================================================
 
     // -----------------------------------------------------------------------
@@ -1231,7 +1231,7 @@ mod tests {
     }
 
     // =======================================================================
-    // 9. Renderer-path precision validation -- roadmap section 5.2
+    // 9. Renderer-path precision validation
     //
     // These tests validate the precision invariants that BOTH renderers
     // (WGPU and Bevy) depend on.  The engine provides the shared origin,

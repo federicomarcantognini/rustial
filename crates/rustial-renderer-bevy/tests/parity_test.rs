@@ -1,10 +1,9 @@
 // ---------------------------------------------------------------------------
-// Cross-renderer parity test -- Bevy side (roadmap S5.1, task 2).
+// Cross-renderer parity test -- Bevy side.
 //
 // Validates that the Bevy renderer can produce headless image output for
-// the same canonical scene used by the WGPU parity tests.  This is the
-// foundation for the cross-comparison test (task 5) which will compare
-// WGPU and Bevy output pixel-by-pixel.
+// the same canonical scene used by the WGPU parity tests. The pixel-by-pixel
+// WGPU/Bevy comparison lives in `crates/rustial/tests/cross_renderer_parity.rs`.
 //
 // Requires a GPU adapter. RUSTIAL_REQUIRE_GPU makes missing readback a failure.
 // ---------------------------------------------------------------------------

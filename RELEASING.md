@@ -73,7 +73,7 @@ dependency versions, `CHANGELOG.md`, release documentation, CI/release workflow
 gates, style-spec compatibility documentation, support-contract tests, or the
 public facade panic policy drift out of sync. `-ContractOnly` also runs the
 style-compatibility contract guard so the committed matrix in
-`docs/style-spec-compatibility.md` stays tied to the Rust audit API.
+`docs/reference/style-spec-compatibility.md` stays tied to the Rust audit API.
 
 ## Publish order
 

@@ -330,7 +330,8 @@ impl MapState {
     /// Maximum union size (base + horizon + fallback) that the first tile
     /// layer's cache can host without thrashing.
     ///
-    /// Returns `cache_capacity - reserved_headroom` (see docs/fix.md §2).
+    /// Returns `cache_capacity - reserved_headroom`, leaving room for new
+    /// requests without evicting still-desired tiles.
     pub(super) fn tile_layer_cache_capacity_cap(&self) -> Option<usize> {
         use crate::layers::TileLayer;
         for layer in self.layers.iter() {
@@ -687,7 +688,7 @@ impl MapState {
                 (0..=max_dz as usize).map(|_| None).collect();
             // Hard cap on the union of base + horizon tiles based on
             // tile-layer cache capacity.  Prevents horizon expansion from
-            // forcing the cache into thrash (see docs/fix.md §2).
+            // forcing the cache into thrash.
             let cache_capacity_cap = self.tile_layer_cache_capacity_cap();
             let mut horizon_budget =
                 terrain_horizon_tile_budget(max_base_tiles, self.camera.ground_pitch());
@@ -1029,7 +1030,7 @@ impl MapState {
         let raster_budget = self.request_coordinator.budget_for(SourcePriority::Raster);
         // Churn-based backpressure: when the request churn rate is high,
         // halve the raster request budget for the current frame to give
-        // the cache time to settle (see docs/fix.md §4).
+        // the cache time to settle.
         let churn_rate = self.churn_rate_per_second();
         let raster_budget = if churn_rate > 32.0 && raster_budget != usize::MAX {
             (raster_budget / 2).max(1)

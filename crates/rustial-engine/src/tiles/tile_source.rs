@@ -420,7 +420,7 @@ pub struct TileResponse {
     /// Freshness metadata derived from the source response.
     pub freshness: TileFreshness,
     /// When `true`, this response represents a `304 Not Modified`
-    /// confirmation � the `data` field is a zero-cost placeholder and
+    /// confirmation — the `data` field is a zero-cost placeholder and
     /// should be ignored.  The cache should refresh the existing entry's
     /// TTL using `freshness` without replacing its payload.
     pub not_modified: bool,
@@ -448,7 +448,7 @@ impl TileResponse {
     /// freshness metadata.
     ///
     /// The `data` field is an empty raster placeholder and should be
-    /// ignored � the cache retains the existing payload and only
+    /// ignored — the cache retains the existing payload and only
     /// refreshes its TTL.
     #[inline]
     pub fn not_modified(freshness: TileFreshness) -> Self {

@@ -1,12 +1,12 @@
 // ---------------------------------------------------------------------------
-// Cross-renderer parity foundation test (roadmap 5.1, tasks 1 + 3 + 4).
+// Cross-renderer parity test -- WGPU side.
 //
 // Validates that WgpuMapRenderer::render_to_buffer() produces correct,
 // non-trivial output for a canonical test scene and that the image
 // comparison utilities work end-to-end.
 //
-// The Bevy-side half of the comparison (task 2) will be added in a
-// follow-up once the Bevy headless image-capture harness is in place.
+// The Bevy side is `crates/rustial-renderer-bevy/tests/parity_test.rs`; the
+// pixel-by-pixel comparison is `crates/rustial/tests/cross_renderer_parity.rs`.
 // ---------------------------------------------------------------------------
 
 use rustial_engine as rustial_math;

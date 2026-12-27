@@ -93,7 +93,7 @@ viewport-local, plain-text credit panel. It follows built-in credits live,
 and deduplicates loaded host-source credits registered in `AttributionSources`,
 or accepts an explicit credits override. Providers requiring clickable links
 need a host-owned UI.
-See [tile providers and attribution](../../docs/attribution-and-tile-sources.md)
+See [tile providers and attribution](../../docs/guides/attribution-and-tile-sources.md)
 for metadata resolution, browser restrictions and viewport behavior.
 
 ## Custom Bevy layers

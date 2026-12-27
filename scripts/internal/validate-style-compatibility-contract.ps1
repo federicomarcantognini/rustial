@@ -64,7 +64,7 @@ foreach ($required in @(
     Assert-Contains -Name "crates/rustial-engine/src/lib.rs" -Content $lib -Needle $required
 }
 
-$docs = Read-TextFile -Path (Join-Path $workspaceRoot "docs/style-spec-compatibility.md")
+$docs = Read-TextFile -Path (Join-Path $workspaceRoot "docs/reference/style-spec-compatibility.md")
 foreach ($required in @(
     'Generated from `rustial_engine::style_json::style_spec_compatibility_matrix()`.',
     "| Area | Item | Status | Notes |",
@@ -72,7 +72,7 @@ foreach ($required in @(
     "unsupported expression operators in parsed properties",
     "The CI style-compatibility contract checks this document"
 )) {
-    Assert-Contains -Name "docs/style-spec-compatibility.md" -Content $docs -Needle $required
+    Assert-Contains -Name "docs/reference/style-spec-compatibility.md" -Content $docs -Needle $required
 }
 
 $ciWorkflow = Read-TextFile -Path (Join-Path $workspaceRoot ".github/workflows/ci.yml")
@@ -92,13 +92,13 @@ foreach ($required in @(
     Assert-Contains -Name "scripts/release.ps1" -Content $releaseScript -Needle $required
 }
 
-$roadmap = Read-TextFile -Path (Join-Path $workspaceRoot "docs/roadmap.md")
+$supportContractDoc = Read-TextFile -Path (Join-Path $workspaceRoot "docs/reference/support-contract.md")
 foreach ($required in @(
     "Style-spec compatibility contract",
-    "docs/style-spec-compatibility.md",
+    "style-spec-compatibility.md",
     "validate-style-compatibility-contract.ps1"
 )) {
-    Assert-Contains -Name "docs/roadmap.md" -Content $roadmap -Needle $required
+    Assert-Contains -Name "docs/reference/support-contract.md" -Content $supportContractDoc -Needle $required
 }
 
 if ($errors.Count -gt 0) {

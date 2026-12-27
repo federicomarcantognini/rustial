@@ -85,8 +85,9 @@ use web_time::{Instant, SystemTime};
 
 /// Default visible-tile budget used by [`TileSelectionConfig`].
 ///
-/// Conservative default matched to a typical 512-entry cache (see
-/// `docs/fix.md` §3).  Embedders running at steep pitch with wide horizon
+/// Conservative default for a typical 512-entry cache: it leaves half of
+/// the cache for ancestor/horizon fallback, well above
+/// [`reserved_cache_headroom`].  Embedders running at steep pitch with wide horizon
 /// views should size the cache via [`recommended_min_cache_capacity`] and
 /// then raise this budget explicitly.
 const DEFAULT_VISIBLE_TILE_BUDGET: usize = 256;
@@ -176,7 +177,8 @@ pub struct TileSelectionConfig {
     /// candidate set exceeds this value after screen-space culling,
     /// the manager keeps tiles ordered by largest projected area /
     /// nearest-to-camera and drops the tail (the dropped tiles are
-    /// covered by parent fallback).  See `docs/fix.md` §10.
+    /// covered by parent fallback).  Keeping this separate from the
+    /// cache budget bounds draw calls without shrinking retention.
     ///
     /// Defaults to `visible_tile_budget` when set to `usize::MAX`.
     pub max_visible_per_frame: usize,
@@ -197,8 +199,7 @@ impl TileSelectionConfig {
     /// The cache reserves at least [`reserved_cache_headroom`] entries as
     /// LRU headroom so that the per-frame desired set never fills the cache
     /// completely.  Without this headroom, every new request would evict a
-    /// still-desired entry and the pipeline would thrash (see
-    /// `docs/fix.md` §2).
+    /// still-desired entry and the pipeline would thrash.
     ///
     /// Callers that want to size their cache to match a particular budget
     /// should use [`recommended_min_cache_capacity`].
@@ -223,7 +224,6 @@ impl TileSelectionConfig {
     ///
     /// Defers to [`Self::visible_tile_budget`] when
     /// [`Self::max_visible_per_frame`] is `usize::MAX` (the default).
-    /// See `docs/fix.md` §10.
     #[inline]
     pub fn effective_draw_budget(&self) -> usize {
         if self.max_visible_per_frame == usize::MAX {
@@ -243,8 +243,6 @@ impl TileSelectionConfig {
 ///    desired tile.
 /// 2. Ancestor/child fallback entries used by the previous frame survive
 ///    long enough for cross-fades to complete.
-///
-/// Matches the recommendation in `docs/fix.md` §2.
 #[inline]
 pub fn reserved_cache_headroom(cache_capacity: usize) -> usize {
     const MIN_RESERVED: usize = 32;
@@ -279,7 +277,8 @@ pub fn recommended_min_cache_capacity(visible_tile_budget: usize, pitch_max: f64
 /// pixel size and a pitch-aware horizon-fill factor.  The result is
 /// clamped to the range `[96, 1024]` so pathological viewports (zero
 /// pixels during resize, multi-monitor 8K) don't produce degenerate
-/// budgets.  See `docs/fix.md` §11.
+/// budgets.  The fill factor accounts for the extra tiles that fan out
+/// toward the horizon at steep pitch.
 ///
 /// # Arguments
 ///
@@ -326,12 +325,12 @@ impl Default for TileSelectionConfig {
             // gaps while new tiles load.  Set to 0 to disable.
             max_child_depth: 2,
             // Conservative finite default — the TileRequestCoordinator can
-            // raise this when cross-source coordination is active.  See
-            // docs/fix.md §3.
+            // raise this when cross-source coordination is active.  Bursts
+            // of new requests in one frame cause engine-update stalls.
             max_requests_per_frame: DEFAULT_MAX_REQUESTS_PER_FRAME,
             // `usize::MAX` defers to `visible_tile_budget` so existing
             // configurations behave identically until an embedder opts in
-            // to a tighter draw budget.  See docs/fix.md §10.
+            // to a tighter draw budget.
             max_visible_per_frame: usize::MAX,
         }
     }
@@ -847,8 +846,7 @@ pub struct TileSelectionStats {
     /// Number of desired tiles that missed both exact and ancestor imagery.
     pub cache_misses: usize,
     /// Number of candidate tiles dropped because their projected pixel
-    /// area was below `FlatTileSelectionConfig::min_tile_pixel_area`
-    /// (see `docs/fix.md` §10).
+    /// area was below `FlatTileSelectionConfig::min_tile_pixel_area`.
     pub culled_by_min_pixel_area: usize,
     /// Number of candidate tiles dropped because their world-space
     /// center was beyond the configured (or ellipsoid-derived) horizon
@@ -1118,7 +1116,7 @@ impl TileManager {
         let desired = rustial_math::visible_tiles_frustum(frustum, zoom, max_tiles, camera_world);
         self.last_desired_tiles = desired.iter().copied().collect();
         // Pin currently-desired tiles so the LRU eviction policy never
-        // discards a tile that is needed this frame (see docs/fix.md §1).
+        // discards a tile that is needed this frame.
         self.cache
             .set_pinned(self.last_desired_tiles.iter().copied());
 
@@ -1380,7 +1378,7 @@ impl TileManager {
         stats.cancelled_stale_pending = self.prune_stale_pending(&desired_set);
         self.last_desired_tiles = desired.iter().copied().collect();
         // Pin currently-desired tiles so the LRU eviction policy never
-        // discards a tile that is needed this frame (see docs/fix.md §1).
+        // discards a tile that is needed this frame.
         self.cache
             .set_pinned(self.last_desired_tiles.iter().copied());
 
@@ -1642,7 +1640,7 @@ impl TileManager {
         // Apply the per-frame draw budget after cache budgeting.  When
         // the candidate set still exceeds `draw_budget`, drop the
         // smallest-on-screen tiles first; their footprint will be
-        // covered by parent fallback (see docs/fix.md §10).
+        // covered by parent fallback.
         if display_tiles.len() > draw_budget {
             let dropped = display_tiles.len() - draw_budget;
             stats.dropped_by_draw_budget = dropped;
@@ -1674,7 +1672,7 @@ impl TileManager {
         stats.cancelled_stale_pending = self.prune_stale_pending(&desired_set);
         self.last_desired_tiles = source_tiles.iter().copied().collect();
         // Pin currently-desired tiles so the LRU eviction policy never
-        // discards a tile that is needed this frame (see docs/fix.md §1).
+        // discards a tile that is needed this frame.
         self.cache
             .set_pinned(self.last_desired_tiles.iter().copied());
 
@@ -1957,8 +1955,8 @@ impl TileManager {
     }
 
     /// Resize the underlying tile cache, evicting excess entries when
-    /// the new capacity is smaller than the current length.  See
-    /// `docs/fix.md` §11.
+    /// the new capacity is smaller than the current length.  Used to
+    /// retune retention when the viewport or pitch class changes.
     pub fn set_cache_capacity(&mut self, new_capacity: usize) {
         self.cache.set_capacity(new_capacity);
     }
@@ -3245,7 +3243,7 @@ mod tests {
 
         assert!(raw.len() > vis.len());
         assert!(!vis.is_empty());
-        // Per-tile LOD (docs/fix.md §10) may demote distant tiles to a
+        // Per-tile LOD may demote distant tiles to a
         // coarser zoom so that their on-screen footprint stays above the
         // target pixel size; check the upper bound rather than equality.
         assert!(vis.iter().all(|tile| tile.target.zoom <= 12));

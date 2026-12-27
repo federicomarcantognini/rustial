@@ -104,14 +104,15 @@ pub struct TileFetchConfig {
     pub max_requests_per_frame: usize,
     /// Cache capacity — sized for working-set retention across frames.
     ///
-    /// See `docs/fix.md` §10 for the cache vs. draw-budget split.
+    /// Kept separate from [`Self::max_visible_per_frame`] so a large
+    /// cache does not raise the per-frame draw cost.
     pub max_cached: usize,
     /// Hard cap on tiles emitted (rendered) per frame.
     ///
     /// Sized for GPU draw cost rather than cache retention.  Defaults to
     /// `DEFAULT_HTTP_TILE_VISIBLE_BUDGET`.  When the candidate set exceeds this value, the
     /// engine keeps the largest-on-screen tiles and drops the tail
-    /// (covered by parent fallback).  See `docs/fix.md` §10.
+    /// (covered by parent fallback).
     pub max_visible_per_frame: usize,
 }
 
@@ -216,7 +217,7 @@ impl TileFetchConfig {
     ///
     /// Horizon-style views union near-field, horizon-fill and ancestor
     /// fallback selections and therefore need significantly more cache
-    /// headroom than the raw visible-tile count.  See `docs/fix.md` §7.
+    /// headroom than the raw visible-tile count.
     ///
     /// `max_visible_per_frame` is sized to the requested visible-tile
     /// count so the GPU draw cost stays bounded even when the cache
@@ -239,7 +240,7 @@ impl TileFetchConfig {
     /// Build a configuration tuned for an overhead (low-pitch) view.
     ///
     /// Overhead views have no horizon expansion so the cache only needs
-    /// modest headroom over the visible-tile count.  See `docs/fix.md` §7.
+    /// modest headroom over the visible-tile count.
     pub fn for_overhead_view(expected_visible_tiles: usize) -> Self {
         let max_cached =
             rustial_engine::recommended_min_cache_capacity(expected_visible_tiles, 0.3).max(128);
@@ -260,7 +261,8 @@ impl TileFetchConfig {
     /// Picks `expected_visible_tiles` from the engine's recommendation
     /// for the given viewport pixel dimensions (assuming a 192px
     /// target tile size and a 1.6x horizon-fill factor), then defers to
-    /// [`Self::for_horizon_view`].  See `docs/fix.md` §11.
+    /// [`Self::for_horizon_view`].  The fill factor accounts for tiles
+    /// fanning out toward the horizon at steep pitch.
     pub fn for_horizon_viewport(viewport_width_px: u32, viewport_height_px: u32) -> Self {
         let expected = rustial_engine::recommended_expected_visible_tiles(
             viewport_width_px,
@@ -274,7 +276,7 @@ impl TileFetchConfig {
     /// Build an overhead-view configuration sized to a specific viewport.
     ///
     /// Uses a 1.0x fill factor since overhead views have no horizon
-    /// expansion.  See `docs/fix.md` §11.
+    /// expansion.
     pub fn for_overhead_viewport(viewport_width_px: u32, viewport_height_px: u32) -> Self {
         let expected = rustial_engine::recommended_expected_visible_tiles(
             viewport_width_px,
@@ -597,7 +599,8 @@ pub(crate) fn setup_engine_http_tile_layer(
         // `TileLayer::cache_capacity`; using cache capacity here makes
         // fly-to animations select hundreds of tiles and thrash uploads.
         visible_tile_budget,
-        // Per-frame GPU draw budget — see `docs/fix.md` §10.
+        // Per-frame GPU draw budget, bounding draw cost independently of
+        // cache retention.
         max_visible_per_frame: visible_tile_budget,
         max_requests_per_frame,
         source_min_zoom: shared.source_min_zoom,
@@ -738,8 +741,7 @@ pub(crate) fn sync_builtin_tile_layer_visibility(_state: ResMut<MapStateResource
 /// layer so we can apply a small hysteresis (>=10% change) and avoid
 /// thrashing the cache during a live resize gesture, plus the last
 /// pitch "class" (horizon vs. overhead) so a pitch change alone -- with
-/// no accompanying resize -- also retunes the budget.  See `docs/fix.md`
-/// §11.
+/// no accompanying resize -- also retunes the budget.
 #[derive(Resource, Default)]
 pub(crate) struct AutoSizeTileBudgetState {
     last_width_px: u32,
@@ -776,7 +778,7 @@ const AUTO_SIZE_PITCH_THRESHOLD_RAD: f64 = 0.4;
 /// independently of the resize hysteresis closes that gap.
 ///
 /// Only runs when [`crate::RustialBevyConfig::auto_size_tile_budget`] is
-/// `true`.  See `docs/fix.md` §11.
+/// `true`.
 #[cfg(feature = "http-tiles")]
 pub(crate) fn auto_resize_builtin_tile_layer(
     cfg: Res<crate::RustialBevyConfig>,

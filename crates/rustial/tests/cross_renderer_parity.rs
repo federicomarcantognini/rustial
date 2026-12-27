@@ -1,5 +1,5 @@
 // ---------------------------------------------------------------------------
-// Cross-renderer parity test (roadmap S5.1, task 5).
+// Cross-renderer parity test: WGPU output compared against Bevy output.
 //
 // Renders the same canonical scene through both the WGPU and Bevy renderers
 // and compares the output images to validate structural equivalence.
@@ -16,7 +16,7 @@
 // tonemapping (TonyMcMapface by default) and gamma correction.  This
 // means the two renderers will NOT produce byte-identical output.
 //
-// The acceptance criteria (from roadmap S5.1.2) are:
+// The acceptance criteria are:
 //   - Per-pixel RMSE < 5.0 / 255.0 (visually indistinguishable), OR
 //   - Differing pixel fraction < 15% at threshold 10/255.
 //
@@ -517,7 +517,7 @@ fn cross_renderer_produces_structurally_equivalent_output() {
         diff_frac * 100.0
     );
 
-    // Acceptance criteria (roadmap S5.1.2):
+    // Acceptance criteria:
     //
     // We use relaxed thresholds because of the known Bevy PBR tonemapping
     // deviation.  The WGPU renderer outputs linear-space colours directly,

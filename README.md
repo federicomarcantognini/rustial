@@ -8,7 +8,7 @@ A scientific-grade precision geospatial library written in pure Rust.
 - **Orthographic and perspective cameras** with smooth animation and momentum
 - **Cross-platform rendering** via WGPU (Vulkan, Metal, DX12, WebGPU)
 - **Multiple renderers**: pure WGPU, Bevy Engine, and Scena scene-graph backends
-- **Framework-agnostic engine** � embed in any application, no windowing dependency
+- **Framework-agnostic engine** — embed in any application, no windowing dependency
 - **Terrain elevation** with displaced mesh rendering, hillshade, and elevation queries
 - **Vector data layers** with GeoJSON parsing, polygon tessellation, terrain draping,
   host-pinned labels, collision placement, route casings, and direction arrows
@@ -91,7 +91,7 @@ state.update();
 **The default Natural Earth raster source stops at zoom 6.** It is a global
 overview, not a street/building basemap. Configure your provider URL/key for
 local-scale maps and set an application-specific HTTP user agent; see
-[attribution and tile sources](docs/attribution-and-tile-sources.md).
+[attribution and tile sources](docs/guides/attribution-and-tile-sources.md).
 
 ## Feature Flags
 
@@ -105,6 +105,7 @@ local-scale maps and set an application-specific HTTP user agent; see
 | `terrain-rgb` | | Built-in AWS / MapTiler / Mapbox terrain elevation sources (reqwest + image) |
 | `geojson` | | GeoJSON vector file import through `rustial::data::open_dataset`, plus direct parsing support |
 | `shapefile` | | Shapefile file/parts/ZIP import with DBF/CPG decoding and explicit CRS overrides |
+| `style-json` | | MapLibre/Mapbox style JSON parsing, ingestion and compatibility audit, plus TileJSON parsing |
 | `geopackage` | | GeoPackage vector layer import through `rustial::data::open_dataset`, with CRS/schema metadata, property projection, and WGS84/source-CRS spatial reads |
 | `gltf` | | GLTF 3D model loading |
 | `obj` | | OBJ 3D model loading |
@@ -114,12 +115,15 @@ local-scale maps and set an application-specific HTTP user agent; see
 
 | Document | Description |
 |---|---|
-| [`docs/geographic-host-integration.md`](docs/geographic-host-integration.md) | Metre-authored frames/models, viewport-local projection, pinned labels, Bevy routing, same-frame picking, and elevated camera targets. |
-| [`docs/route-line-rendering.md`](docs/route-line-rendering.md) | Route-line casings, repeated direction arrows, and depth policies in both renderers. |
-| [`docs/migration-v0.5.1-to-v0.6.0.md`](docs/migration-v0.5.1-to-v0.6.0.md) | Bevy lighting-unit conversion, exposure defaults, and tonemapping. |
+| [`docs/README.md`](docs/README.md) | Index of all guides, references and development notes. |
+| [`docs/status.md`](docs/status.md) | Current release state, architecture and known limits. |
+| [`docs/roadmap.md`](docs/roadmap.md) | Open work only. |
+| [`docs/reference/support-contract.md`](docs/reference/support-contract.md) | Supported sources, formats, layers, projections and cameras, their stability tier, enforcing tests, and release gates. |
+| [`docs/guides/geographic-host-integration.md`](docs/guides/geographic-host-integration.md) | Metre-authored frames/models, viewport-local projection, pinned labels, Bevy routing, same-frame picking, and elevated camera targets. |
+| [`docs/guides/route-line-rendering.md`](docs/guides/route-line-rendering.md) | Route-line casings, repeated direction arrows, and depth policies in both renderers. |
+| [`docs/guides/attribution-and-tile-sources.md`](docs/guides/attribution-and-tile-sources.md) | Attribution overlay, application user-agent requirements, and the Natural Earth default's zoom-6 limit. |
+| [`docs/migrations/v0.5.1-to-v0.6.0.md`](docs/migrations/v0.5.1-to-v0.6.0.md) | Bevy lighting-unit conversion, exposure defaults, and tonemapping. |
 | [`crates/rustial-engine/README.md`](crates/rustial-engine/README.md#vector-dataset-import) | EPSG/WKT imports, uploaded bytes, Shapefile encoding/options, WGS84 extents, and map-independent local metres. |
-| [`docs/attribution-and-tile-sources.md`](docs/attribution-and-tile-sources.md) | Attribution overlay, application user-agent requirements, and the Natural Earth default's zoom-6 limit. |
-| [`docs/roadmap.md`](docs/roadmap.md) | Unified v1.0 roadmap: support contract (source families, formats, projections, camera modes), performance envelope, completed milestones, and open work items. |
 | [`CHANGELOG.md`](CHANGELOG.md) | All notable changes by milestone. |
 
 ## Building
@@ -163,4 +167,4 @@ large artifacts. Local development profiles remain unchanged.
 
 ## License
 
-MIT � see [LICENSE](LICENSE).
+MIT — see [LICENSE](LICENSE).

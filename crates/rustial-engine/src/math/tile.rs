@@ -50,8 +50,9 @@ pub const MAX_ZOOM: u8 = 22;
 /// footprint, and how aggressively that footprint is sampled/clamped.
 ///
 /// The screen-space culling fields (`min_tile_pixel_area`,
-/// `target_tile_pixel_size`, `max_horizon_distance_m`) implement the
-/// horizon-waste mitigation described in `docs/fix.md` §10.
+/// `target_tile_pixel_size`, `max_horizon_distance_m`) mitigate horizon
+/// waste at steep pitch by dropping or coarsening distant tiles whose
+/// on-screen footprint is too small to justify their draw cost.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct FlatTileSelectionConfig {
     /// Minimum pitch (radians) before footprint filtering is applied.
@@ -104,7 +105,7 @@ impl Default for FlatTileSelectionConfig {
 }
 
 /// Per-frame statistics emitted by the screen-space culling and per-tile
-/// LOD passes.  See `docs/fix.md` §10.
+/// LOD passes, used to diagnose how much horizon work was avoided.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct FlatViewSelectionStats {
     /// Tiles dropped because their projected pixel area was below
@@ -1853,8 +1854,9 @@ pub fn visible_tiles_flat_view_capped(
 /// capped to a maximum count and prioritised by distance to the camera target,
 /// using an explicit flat-tile selection policy.
 ///
-/// Applies the screen-space culling and per-tile LOD passes described
-/// in `docs/fix.md` §10:
+/// Applies the screen-space culling and per-tile LOD passes, which keep
+/// steep-pitch horizon views from wasting the tile budget on tiles that
+/// cover only a few pixels:
 ///
 /// 1. Optional horizon-distance cull (drops tiles whose centre lies
 ///    beyond `config.max_horizon_distance_m` or the ellipsoid-derived
@@ -2892,8 +2894,7 @@ mod tests {
     fn screen_culling_drops_horizon_tiles_at_steep_pitch() {
         // Steep-pitch view at 1280x720 with FOV ~45° and altitude ~6 km.
         // The horizon stretches well past the visible-tile budget; the
-        // screen-area cull should drop most of the far tail.  See
-        // `docs/fix.md` §10.
+        // screen-area cull should drop most of the far tail.
         let center = GeoCoord::from_lat_lon(39.8180, 2.6514);
         let center_world = WebMercator::project(&center);
         let bounds = WorldBounds::new(

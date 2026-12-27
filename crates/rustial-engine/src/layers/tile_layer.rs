@@ -188,8 +188,8 @@ impl TileLayer {
     }
 
     /// Resize the underlying tile cache, evicting excess entries when
-    /// the new capacity is smaller than the current length.  See
-    /// `docs/fix.md` §11.
+    /// the new capacity is smaller than the current length.  Used to
+    /// retune retention when the viewport or pitch class changes.
     pub fn set_cache_capacity(&mut self, new_capacity: usize) {
         self.manager.set_cache_capacity(new_capacity);
     }

@@ -81,12 +81,12 @@ foreach ($required in @(
     Assert-Contains -Name ".github/workflows/ci.yml" -Content $ciWorkflow -Needle $required
 }
 
-$roadmap = Read-TextFile -Path (Join-Path $workspaceRoot "docs/roadmap.md")
-Assert-Contains -Name "docs/roadmap.md" -Content $roadmap -Needle "Performance regression budget"
-Assert-Contains -Name "docs/roadmap.md" -Content $roadmap -Needle "mvt_decode"
-Assert-Contains -Name "docs/roadmap.md" -Content $roadmap -Needle "vector_tessellation"
-Assert-Contains -Name "docs/roadmap.md" -Content $roadmap -Needle "symbol_placement"
-Assert-Contains -Name "docs/roadmap.md" -Content $roadmap -Needle "tile_selection"
+$supportContractDoc = Read-TextFile -Path (Join-Path $workspaceRoot "docs/reference/support-contract.md")
+Assert-Contains -Name "docs/reference/support-contract.md" -Content $supportContractDoc -Needle "Performance regression budget"
+Assert-Contains -Name "docs/reference/support-contract.md" -Content $supportContractDoc -Needle "mvt_decode"
+Assert-Contains -Name "docs/reference/support-contract.md" -Content $supportContractDoc -Needle "vector_tessellation"
+Assert-Contains -Name "docs/reference/support-contract.md" -Content $supportContractDoc -Needle "symbol_placement"
+Assert-Contains -Name "docs/reference/support-contract.md" -Content $supportContractDoc -Needle "tile_selection"
 
 if ($errors.Count -gt 0) {
     Write-Error "Performance contract validation failed:`n - $($errors -join "`n - ")"
