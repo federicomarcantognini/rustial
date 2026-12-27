@@ -38,6 +38,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   API is unchanged.
 
 ### Fixed
+- The WGPU renderer no longer panics when the GPU device is lost while a
+  buffer is being created: it uses its own non-panicking buffer initialization
+  instead of `wgpu::util::DeviceExt::create_buffer_init`.
+- Rustial no longer requires the `patches/` overrides: it builds, renders and
+  passes its tests with stock crates.io `wgpu`, `naga` and Bevy. The patches
+  are now optional hardening (Naga DX12 HLSL fix, Bevy device-loss recovery,
+  WebGL2 fixes for BGRA images and the `mesh_bindings` load order).
 - The release scripts and `RELEASING.md` publish `rustial-renderer-scena`
   before `rustial`, which depends on it.
 - The release contract fails when `docs/status.md` or `docs/roadmap.md`

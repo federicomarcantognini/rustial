@@ -32,19 +32,28 @@ A scientific-grade precision geospatial library written in pure Rust.
 
 ## Using Rustial in your project
 
-Rustial is published on crates.io from 0.9.1 (`rustial = "0.9.1"`), but the
-patched wgpu/naga/Bevy crates below are only available from this repository,
-so the recommended setup is still a Git dependency pinned to a release tag (see
-[`CHANGELOG.md`](CHANGELOG.md) for available versions and breaking changes). Depend only on the `rustial` facade crate; renderers are
-enabled through its feature flags and re-exported from it.
+Depend only on the `rustial` facade crate; renderers are enabled through its
+feature flags and re-exported from it. See [`CHANGELOG.md`](CHANGELOG.md) for
+available versions and breaking changes.
 
 ```toml
 [dependencies]
-rustial = { git = "https://github.com/federicomarcantognini/rustial.git", tag = "v0.9.1", features = ["gltf", "obj"] }
+rustial = { version = "0.9.1", features = ["gltf", "obj"] }
+```
 
-# Rustial ships fixed wgpu/naga/Bevy crates under `patches/`. Cargo never applies
-# `[patch]` sections declared by dependencies, so applications must repeat this
-# block. Keep every line on the same tag as the `rustial` dependency.
+Rustial builds and renders with the stock crates.io `wgpu`, `naga` and Bevy
+crates; no `[patch]` section is required.
+
+### Optional: hardened GPU dependencies
+
+The repository's [`patches/`](patches/README.md) directory carries fixes that
+are not yet upstream: a Naga HLSL fix for draws with a non-zero base instance
+on DX12, and Bevy changes that let an application recover from GPU device loss
+instead of panicking. Cargo never applies `[patch]` sections declared by
+dependencies, so an application that wants them must add this block itself,
+on the same tag as its `rustial` version:
+
+```toml
 [patch.crates-io]
 wgpu = { git = "https://github.com/federicomarcantognini/rustial.git", tag = "v0.9.1" }
 naga = { git = "https://github.com/federicomarcantognini/rustial.git", tag = "v0.9.1" }
@@ -53,8 +62,9 @@ bevy_render  = { git = "https://github.com/federicomarcantognini/rustial.git", t
 bevy_pbr     = { git = "https://github.com/federicomarcantognini/rustial.git", tag = "v0.9.1" }
 ```
 
-The repository is private: Cargo must fetch through the system `git` so your
-GitHub credentials are used. Add this to the application's `.cargo/config.toml`:
+While the repository is private, Cargo must fetch it through the system `git`
+so your GitHub credentials are used. Add this to the application's
+`.cargo/config.toml`:
 
 ```toml
 [net]
@@ -66,9 +76,8 @@ git-fetch-with-cli = true
   `default-features = false` to drop the standalone WGPU renderer), and add
   `RustialBevyPlugin`. The plugin owns the 3D camera; do not spawn another
   `Camera3d`.
-- To upgrade, change the tag on every line together and run `cargo update`.
-- Do not depend on a moving branch (`branch = "main"`); builds would change
-  whenever new commits are pushed.
+- If you use the patch block, change its tag together with the `rustial`
+  version when upgrading, and run `cargo update`.
 
 ## Quick Start
 

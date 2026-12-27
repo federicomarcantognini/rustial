@@ -41,8 +41,10 @@ while Bevy loads that module asynchronously and retries affected pipelines.
 On WebGL2, the workspace's Bevy render patch stores BGRA8 image assets as
 RGBA8 and swaps their red and blue bytes before upload. This preserves their
 colors and sRGB setting without using WebGL2's unsupported BGRA pixel format.
-Hosts that bypass Bevy's image assets and upload raw textures must supply
-RGBA8 bytes and use an RGBA8 texture format themselves.
+Rustial itself creates no BGRA8 images; with unpatched Bevy, hosts targeting
+WebGL2 must create their own images as RGBA8. Hosts that bypass Bevy's image
+assets and upload raw textures must always supply RGBA8 bytes and use an RGBA8
+texture format.
 
 See the workspace README for project-level usage and release notes.
 

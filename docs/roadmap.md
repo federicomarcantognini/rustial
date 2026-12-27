@@ -16,7 +16,7 @@ rather than broad "done" labels.
 
 | Workstream | Remaining outcome | Status |
 |---|---|---|
-| Publication hygiene | 0.9.1 is published on crates.io from tag `v0.9.1`. Keep the tag, changelog and crates.io version identical for every release, and make the `patches/` overrides reachable for crates.io consumers (the patches are only served from this repository). | `PARTIAL` |
+| Publication hygiene | 0.9.1 is published on crates.io from tag `v0.9.1`. Rustial works with stock crates.io dependencies; `patches/` is optional hardening. Keep the tag, changelog and crates.io version identical for every release, and upstream the remaining patches (Naga HLSL base-instance fix, Bevy device-loss recovery, WebGL2 BGRA and `mesh_bindings` fixes). | `PARTIAL` |
 | Support-contract traceability | Link every remaining stable claim in the README and crate docs to a test, example or the support contract. | `NEXT` |
 | Public API panic policy | `MapBuilder::build()` documents its panic and `try_build()` returns the error. Audit the rest of the stable facade for undocumented panics. | `PARTIAL` |
 | GPU/headless reliability | WGPU headless tests are tiered and gated in CI ([GPU test tiers](development/gpu-test-tiers.md)). Tier the Bevy headless tests the same way. | `PARTIAL` |
