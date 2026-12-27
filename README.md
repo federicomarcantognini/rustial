@@ -32,9 +32,10 @@ A scientific-grade precision geospatial library written in pure Rust.
 
 ## Using Rustial in your project
 
-Rustial is not published on crates.io yet. Depend on it from Git, pinned to a
-release tag (see [`CHANGELOG.md`](CHANGELOG.md) for available versions and
-breaking changes). Depend only on the `rustial` facade crate; renderers are
+Rustial is published on crates.io from 0.9.1 (`rustial = "0.9.1"`), but the
+patched wgpu/naga/Bevy crates below are only available from this repository,
+so the recommended setup is still a Git dependency pinned to a release tag (see
+[`CHANGELOG.md`](CHANGELOG.md) for available versions and breaking changes). Depend only on the `rustial` facade crate; renderers are
 enabled through its feature flags and re-exported from it.
 
 ```toml

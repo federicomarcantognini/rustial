@@ -10,7 +10,7 @@ in the [validation log](archive/validation-log.md).
 | Item | State |
 |---|---|
 | Version | Rustial 0.9.1, released on GitHub as `v0.9.1`. |
-| crates.io | Not published. Releases so far are GitHub-only. |
+| crates.io | 0.9.1 published from tag `v0.9.1` (`rustial-engine`, `rustial-renderer-wgpu`, `rustial-renderer-bevy`, `rustial-renderer-scena`, `rustial`). Consumers still need the `patches/` overrides from this repository. |
 | Toolchain | Rust 1.97.1 (MSRV), Bevy 0.20, WGPU 30.0.2. |
 | Release evidence | Each GitHub release carries the `scripts/release.ps1 -Stage Validate` record from `target/release-evidence/`. |
 | CI | GitHub Actions is blocked by an account billing problem; local release validation is currently the enforced gate. |
