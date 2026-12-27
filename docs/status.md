@@ -39,6 +39,5 @@ load style sprite assets and register their resolved IDs.
 ## Vendored patches
 
 The root `patches/` directory carries Rustial's renderer fixes to `wgpu`,
-`naga`, `bevy_render` and `bevy_pbr`, plus `bevy_egui` and `bevy_mod_outline`
-for host applications. See [patches/README.md](../patches/README.md) for what
+`naga`, `bevy_render` and `bevy_pbr`. See [patches/README.md](../patches/README.md) for what
 each patch changes and which consumers need it.

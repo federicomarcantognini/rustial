@@ -6,8 +6,6 @@ exclude = [
     "patches/naga",
     "patches/bevy_render",
     "patches/bevy_pbr",
-    "patches/bevy_egui",
-    "patches/bevy_mod_outline",
 ]
 
 members = [

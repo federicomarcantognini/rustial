@@ -18,6 +18,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   roadmap and validation log moved to `docs/archive/`. The new
   `docs/reference/support-contract.md` lists every support claim with the
   test that enforces it, plus the release gates.
+- Removed the `bevy_egui` and `bevy_mod_outline` patches. No Rustial crate
+  depends on them; applications that need them must maintain them separately.
+  Drop those two lines from your `[patch.crates-io]` block.
 - `CONTRIBUTING.md` now describes the current crates, branch, test commands
   and release process.
 

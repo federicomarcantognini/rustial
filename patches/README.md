@@ -15,8 +15,6 @@ dependency constraint.
 | `naga` | 30.0.2 | Published without `.cargo_vcs_info.json`; diff against the crates.io 30.0.2 source |
 | `bevy_render` | 0.20.1 | `bevyengine/bevy` at `a0577b5c6a7b208719dd761c5c6a7a539e472a97` |
 | `bevy_pbr` | 0.20.1 | Same Bevy revision |
-| `bevy_egui` | 0.43.2 | `vladbat00/bevy_egui` at `dd1f8d8a31db7e0f3a31093ad06f5ab028e58ab4` |
-| `bevy_mod_outline` | 0.14.0 | `komadori/bevy_mod_outline` at `254017634a5f4378526502049cc04911723d4658` |
 
 The former `bevy_reflect` patch (glam `BVec3A`/`BVec4A` reflection without
 serde) is gone: Bevy 0.20.1 builds against glam 0.33 unmodified.
@@ -99,21 +97,6 @@ The patched Bevy render manifest requires **exactly WGPU 30.0.2**, and the
 patched WGPU requires exactly Naga 30.0.2. A newer compatible registry version
 must not silently bypass either companion patch.
 
-### Egui and outlines
-
-- Recreate egui's GPU pipeline, specialized cache, transform buffer, and render
-  data on `RenderStartup`.
-- Fully populate each declared bindless texture/sampler array with valid
-  descriptors, repeating a valid entry in unused slots. Keep the texture-ID
-  mapping limited to active entries. Partially populated arrays produced
-  intermittent sRGB sampling differences on DX12, even before device loss;
-  ordinary constant-color geometry remained stable. Both FXC and DXC reproduced
-  it. Padding the arrays preserves bindless rendering and stabilized the same
-  raw-pixel test without weakening its assertions or switching backends.
-- Reset outline pipeline/queue/specialization caches and flood uniforms.
-- Mark newly empty outline view caches for complete specialization/requeue,
-  including otherwise unchanged visible meshes.
-
 ### Rustial's own renderer
 
 The non-vendored changes are in
@@ -132,16 +115,11 @@ them in its root manifest:
 
 - `wgpu` and `naga`: always.
 - `bevy_render` and `bevy_pbr`: with the `bevy-renderer` feature.
-- `bevy_egui` and `bevy_mod_outline`: only when the application itself depends
-  on them. No Rustial crate does, but Rustapp does, and its engine-pin guard
-  requires all six.
 
 Pin every Rustial dependency and patch to the **same published 40-character
 Git revision** (or release tag), and commit the resulting lockfile.
 
-Do not publish a lockfile produced by local path overrides. Rustapp's engine-pin
-guard rejects missing, registry-resolved, mixed-revision, and local-path patches.
-The outline dependency is constrained to its patched 0.14.0 release.
+Do not publish a lockfile produced by local path overrides.
 
 Patch crates are excluded from the release workspace so their unit tests can
 run independently with dev-dependencies. They do not inherit the consumer's

@@ -51,9 +51,6 @@ naga = { git = "https://github.com/federicomarcantognini/rustial.git", tag = "v0
 # Only with the `bevy-renderer` feature (Cargo warns about unused patches otherwise):
 bevy_render  = { git = "https://github.com/federicomarcantognini/rustial.git", tag = "v0.9.1" }
 bevy_pbr     = { git = "https://github.com/federicomarcantognini/rustial.git", tag = "v0.9.1" }
-# Only when the application itself depends on these crates:
-bevy_egui        = { git = "https://github.com/federicomarcantognini/rustial.git", tag = "v0.9.1" }
-bevy_mod_outline = { git = "https://github.com/federicomarcantognini/rustial.git", tag = "v0.9.1" }
 ```
 
 The repository is private: Cargo must fetch through the system `git` so your
