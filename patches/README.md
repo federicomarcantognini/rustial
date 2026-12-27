@@ -81,6 +81,20 @@ reported to the device error sink. What remains local:
 - Bevy 0.20's error wrapper is `WgpuError`; the regression tests construct
   device-loss errors through `WgpuError::new`.
 
+#### WebGL2
+
+- `MeshRenderPlugin::finish` inserts `bevy_pbr::render::mesh_bindings` into
+  `Assets<Shader>` directly, under a fixed UUID, with the device-dependent
+  shader defs. Upstream loads it asynchronously, so pipelines that import it
+  (Rustial's `tile_fog.wesl`) are queued first and the shader cache logs an
+  unresolved-import warning before retrying.
+- On the GL backend in wasm, `GpuImage::prepare_asset` converts `Bgra8Unorm`
+  and `Bgra8UnormSrgb` images to their RGBA8 equivalents, swapping red and
+  blue bytes and mapping view formats. WGPU's GLES backend uploads BGRA8 with
+  the `BGRA` pixel format, which WebGL2 rejects with
+  `texSubImage2D: invalid format`. Both the creation and update uploads are
+  covered.
+
 The patched Bevy render manifest requires **exactly WGPU 30.0.2**, and the
 patched WGPU requires exactly Naga 30.0.2. A newer compatible registry version
 must not silently bypass either companion patch.

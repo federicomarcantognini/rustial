@@ -1,14 +1,14 @@
 use crate::{
     render_asset::{AssetExtractionError, PrepareAssetError, RenderAsset},
     render_resource::{DefaultImageSampler, Sampler, Texture, TextureView},
-    renderer::{RenderDevice, RenderQueue},
+    renderer::{RenderAdapterInfo, RenderDevice, RenderQueue},
 };
 use bevy_asset::{AssetId, RenderAssetUsages};
 use bevy_ecs::system::{lifetimeless::SRes, SystemParamItem};
 use bevy_image::{Image, ImageSampler};
 use bevy_log::warn;
 use bevy_math::{AspectRatio, UVec2};
-use wgpu::{Extent3d, TexelCopyBufferLayout, TextureFormat, TextureUsages};
+use wgpu::{Backend, Extent3d, TexelCopyBufferLayout, TextureFormat, TextureUsages};
 use wgpu_types::{TextureDescriptor, TextureViewDescriptor};
 
 /// The GPU-representation of an [`Image`].
@@ -29,6 +29,7 @@ impl RenderAsset for GpuImage {
         SRes<RenderDevice>,
         SRes<RenderQueue>,
         SRes<DefaultImageSampler>,
+        SRes<RenderAdapterInfo>,
     );
 
     #[inline]
@@ -61,11 +62,18 @@ impl RenderAsset for GpuImage {
 
     /// Converts the extracted image into a [`GpuImage`].
     fn prepare_asset(
-        image: Self::SourceAsset,
+        mut image: Self::SourceAsset,
         _: AssetId<Self::SourceAsset>,
-        (render_device, render_queue, default_sampler): &mut SystemParamItem<Self::Param>,
+        (render_device, render_queue, default_sampler, adapter_info): &mut SystemParamItem<
+            Self::Param,
+        >,
         previous_asset: Option<&Self>,
     ) -> Result<Self, PrepareAssetError<Self::SourceAsset>> {
+        if cfg!(all(target_arch = "wasm32", target_os = "unknown"))
+            && adapter_info.backend == Backend::Gl
+        {
+            normalize_webgl_image(&mut image);
+        }
         let had_data = image.data.is_some();
         let texture = if let Some(prev) = previous_asset
             && prev.texture_descriptor == image.texture_descriptor
@@ -180,6 +188,42 @@ impl RenderAsset for GpuImage {
     }
 }
 
+fn normalize_webgl_image(image: &mut Image) {
+    use TextureFormat::{Bgra8Unorm, Bgra8UnormSrgb, Rgba8Unorm, Rgba8UnormSrgb};
+
+    let desc = &mut image.texture_descriptor;
+    let (alternate, rgba, rgba_alternate) = match desc.format {
+        Bgra8Unorm => (Bgra8UnormSrgb, Rgba8Unorm, &[Rgba8UnormSrgb]),
+        Bgra8UnormSrgb => (Bgra8Unorm, Rgba8UnormSrgb, &[Rgba8Unorm]),
+        _ => return,
+    };
+    if desc
+        .view_formats
+        .iter()
+        .all(|&f| f == desc.format || f == alternate)
+    {
+        desc.view_formats = if desc.view_formats.contains(&alternate) {
+            rgba_alternate
+        } else {
+            &[]
+        };
+    }
+    desc.format = rgba;
+    if let Some(view) = &mut image.texture_view_descriptor {
+        view.format = view.format.map(|format| match format {
+            Bgra8Unorm => Rgba8Unorm,
+            Bgra8UnormSrgb => Rgba8UnormSrgb,
+            other => other,
+        });
+    }
+    if let Some(data) = &mut image.data {
+        // WebGL2 does not accept BGRA as a pixel upload format.
+        for pixel in data.chunks_exact_mut(4) {
+            pixel.swap(0, 2);
+        }
+    }
+}
+
 impl GpuImage {
     /// Returns the aspect ratio (width / height) of a 2D image.
     #[inline]
@@ -210,5 +254,47 @@ impl GpuImage {
             .as_ref()
             .and_then(|view_desc| view_desc.format)
             .unwrap_or(self.texture_descriptor.format)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn webgl_bgra_images_preserve_channels_and_srgb_views() {
+        let mut image = Image::default();
+        image.data = Some(vec![7, 23, 199, 255, 41, 67, 211, 128]);
+        image.texture_descriptor.format = TextureFormat::Bgra8Unorm;
+        image.texture_descriptor.view_formats = &[TextureFormat::Bgra8UnormSrgb];
+        image.texture_view_descriptor = Some(TextureViewDescriptor {
+            format: Some(TextureFormat::Bgra8UnormSrgb),
+            ..Default::default()
+        });
+
+        normalize_webgl_image(&mut image);
+
+        assert_eq!(image.texture_descriptor.format, TextureFormat::Rgba8Unorm);
+        assert_eq!(
+            image.texture_descriptor.view_formats,
+            &[TextureFormat::Rgba8UnormSrgb]
+        );
+        assert_eq!(
+            image.texture_view_descriptor.unwrap().format,
+            Some(TextureFormat::Rgba8UnormSrgb)
+        );
+        assert_eq!(image.data.unwrap(), [199, 23, 7, 255, 211, 67, 41, 128]);
+    }
+
+    #[test]
+    fn webgl_normalization_leaves_float_images_unchanged() {
+        let mut image = Image::default();
+        image.data = Some(23.5f32.to_le_bytes().to_vec());
+        image.texture_descriptor.format = TextureFormat::R32Float;
+        let before = image.clone();
+
+        normalize_webgl_image(&mut image);
+
+        assert_eq!(image, before);
     }
 }

@@ -12,16 +12,15 @@ Scientific-grade 2.5D geospatial map library for Rust.
 ## Quick Start
 
 ```rust
-use rustial::{MapBuilder, MapHandle};
+use rustial::MapBuilder;
 
-let state = MapBuilder::new()
+let mut state = MapBuilder::new()
     .center(51.09916, 17.03664)
     .zoom(10)
     .viewport(1280, 720)
     .build();
 
-let handle = MapHandle::new(state);
-assert_eq!(handle.read().camera.zoom, 10.0);
+state.update();
 ```
 
 ## Feature Flags

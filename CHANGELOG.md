@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.9.1] - 2026-12-27
+
+### Fixed
+- WebGL2: BGRA8 image assets no longer fail to upload with
+  `texSubImage2D: invalid format`. The patched `bevy_render` converts them to
+  RGBA8 before upload, preserving colors and the sRGB setting.
+- WebGL2: the patched `bevy_pbr` registers `mesh_bindings` before the first
+  render extraction, so `tile_fog.wesl` no longer logs an unresolved import on
+  startup.
+- The README quick starts no longer import the removed `MapHandle`.
+
+Applications must update their `[patch.crates-io]` entries for `bevy_render`
+and `bevy_pbr` to `v0.9.1` to receive the WebGL2 fixes.
+
 ## [0.9.0] - 2026-12-26
 
 ### Removed

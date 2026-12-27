@@ -2,7 +2,7 @@ use crate::contact_shadows::ContactShadows;
 use crate::{resources::prepare_atmosphere_buffers, skin::skin_uniforms_from_world};
 use alloc::sync::Arc;
 use bevy_asset::uuid::Uuid;
-use bevy_asset::{embedded_asset, load_embedded_asset, AssetId, AssetIndex, AssetServer};
+use bevy_asset::{embedded_asset, load_embedded_asset, AssetId, AssetIndex, AssetServer, Assets};
 use bevy_camera::visibility::NoCpuCulling;
 use bevy_camera::{
     primitives::Aabb,
@@ -327,12 +327,22 @@ impl Plugin for MeshRenderPlugin {
             );
         }
 
-        // Load the mesh_bindings shader module here as it depends on runtime information about
-        // whether storage buffers are supported, or the maximum uniform buffer binding size.
-        load_shader_library!(app, "mesh_bindings.wesl", move |settings| *settings =
-            ShaderSettings {
-                shader_defs: mesh_bindings_shader_defs.clone(),
-            });
+        // Register synchronously once the device limits are known, before the first
+        // render extraction can see shaders that import this module.
+        let mut shader = Shader::from_wesl(
+            include_str!("mesh_bindings.wesl"),
+            "embedded://bevy_pbr/render/mesh_bindings.wesl",
+        );
+        shader.shader_defs = mesh_bindings_shader_defs;
+        app.world_mut()
+            .resource_mut::<Assets<Shader>>()
+            .insert(
+                AssetId::Uuid {
+                    uuid: Uuid::from_u128(0x6cbc_fc72_7e1b_4b29_b878_d795_4ca7_bfe5),
+                },
+                shader,
+            )
+            .expect("mesh bindings shader uses a UUID asset ID");
     }
 }
 

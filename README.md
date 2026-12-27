@@ -28,7 +28,7 @@ A scientific-grade precision geospatial library written in pure Rust.
 | `rustial-renderer-wgpu` | Pure Rust + WGPU renderer (tile, terrain, vector pipelines) |
 | `rustial-renderer-bevy` | Bevy Engine renderer (behaviour-identical to WGPU) |
 | `rustial-renderer-scena` | [Scena](https://github.com/johannesPettersson80/scena) scene-graph renderer |
-| `rustial` | Public API — thin wrapper, `MapBuilder`, `MapHandle`, re-exports |
+| `rustial` | Public API — thin wrapper, `MapBuilder`, re-exports |
 
 ## Using Rustial in your project
 
@@ -39,20 +39,20 @@ enabled through its feature flags and re-exported from it.
 
 ```toml
 [dependencies]
-rustial = { git = "https://github.com/federicomarcantognini/rustial.git", tag = "v0.9.0", features = ["gltf", "obj"] }
+rustial = { git = "https://github.com/federicomarcantognini/rustial.git", tag = "v0.9.1", features = ["gltf", "obj"] }
 
 # Rustial ships fixed wgpu/naga/Bevy crates under `patches/`. Cargo never applies
 # `[patch]` sections declared by dependencies, so applications must repeat this
 # block. Keep every line on the same tag as the `rustial` dependency.
 [patch.crates-io]
-wgpu = { git = "https://github.com/federicomarcantognini/rustial.git", tag = "v0.9.0" }
-naga = { git = "https://github.com/federicomarcantognini/rustial.git", tag = "v0.9.0" }
+wgpu = { git = "https://github.com/federicomarcantognini/rustial.git", tag = "v0.9.1" }
+naga = { git = "https://github.com/federicomarcantognini/rustial.git", tag = "v0.9.1" }
 # Only with the `bevy-renderer` feature (Cargo warns about unused patches otherwise):
-bevy_render  = { git = "https://github.com/federicomarcantognini/rustial.git", tag = "v0.9.0" }
-bevy_pbr     = { git = "https://github.com/federicomarcantognini/rustial.git", tag = "v0.9.0" }
+bevy_render  = { git = "https://github.com/federicomarcantognini/rustial.git", tag = "v0.9.1" }
+bevy_pbr     = { git = "https://github.com/federicomarcantognini/rustial.git", tag = "v0.9.1" }
 # Only when the application itself depends on these crates:
-bevy_egui        = { git = "https://github.com/federicomarcantognini/rustial.git", tag = "v0.9.0" }
-bevy_mod_outline = { git = "https://github.com/federicomarcantognini/rustial.git", tag = "v0.9.0" }
+bevy_egui        = { git = "https://github.com/federicomarcantognini/rustial.git", tag = "v0.9.1" }
+bevy_mod_outline = { git = "https://github.com/federicomarcantognini/rustial.git", tag = "v0.9.1" }
 ```
 
 The repository is private: Cargo must fetch through the system `git` so your
@@ -75,17 +75,17 @@ git-fetch-with-cli = true
 ## Quick Start
 
 ```rust
-use rustial::{MapBuilder, MapHandle};
+use rustial::MapBuilder;
 
 // Build the map state.
-let state = MapBuilder::new()
+let mut state = MapBuilder::new()
     .center(51.1, 17.0)    // Wroclaw, Poland
     .zoom(10)
     .viewport(1280, 720)
     .build();
 
-// Wrap in a thread-safe handle for multi-threaded access.
-let handle = MapHandle::new(state);
+// Advance one frame: select tiles and prepare layer output for a renderer.
+state.update();
 ```
 
 **The default Natural Earth raster source stops at zoom 6.** It is a global

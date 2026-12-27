@@ -33,9 +33,16 @@ on WebGL2, which has no vertex-stage storage buffers. Hosts targeting both can
 enable Bevy's `webgpu` feature: browsers with WebGPU use it, and the rest fall
 back to WebGL2.
 
-While Bevy registers `bevy_pbr::render::mesh_bindings` during startup, the
-browser console may log "module not found" once for each Rustial shader. Bevy
-retries those pipelines when the module arrives, so the warning is harmless.
+The workspace's Bevy PBR patch registers `bevy_pbr::render::mesh_bindings`
+before the first render extraction, after the GPU limits are known. Hosts
+using unpatched Bevy may still see a transient unresolved-import warning
+while Bevy loads that module asynchronously and retries affected pipelines.
+
+On WebGL2, the workspace's Bevy render patch stores BGRA8 image assets as
+RGBA8 and swaps their red and blue bytes before upload. This preserves their
+colors and sRGB setting without using WebGL2's unsupported BGRA pixel format.
+Hosts that bypass Bevy's image assets and upload raw textures must supply
+RGBA8 bytes and use an RGBA8 texture format themselves.
 
 See the workspace README for project-level usage and release notes.
 

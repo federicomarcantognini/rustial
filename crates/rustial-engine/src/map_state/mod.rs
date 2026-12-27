@@ -48,9 +48,9 @@
 //!
 //! ## Thread safety
 //!
-//! `MapState` is `Send + Sync`.  The facade crate's [`MapHandle`]
-//! wraps it in an `RwLock`, giving shared read access for renderers
-//! and exclusive write access for the input / update path.
+//! `MapState` is `Send + Sync`. Hosts that share it across threads wrap
+//! it in their own lock, such as `RwLock`, giving shared read access for
+//! renderers and exclusive write access for the input / update path.
 //!
 //! ## Coordinate conventions
 //!
@@ -58,8 +58,6 @@
 //! camera uses a **camera-relative** origin to avoid f32 jitter at
 //! large coordinates.  See the [`camera`](crate::camera) module docs
 //! for the full coordinate-system description.
-//!
-//! [`MapHandle`]: https://docs.rs/rustial/latest/rustial/struct.MapHandle.html
 // ---------------------------------------------------------------------------
 
 use crate::async_data::{
