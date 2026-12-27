@@ -26,9 +26,9 @@ use glam::{DAffine3, DVec2, DVec3};
 use rustial_math::GeoCoord;
 
 use super::OverlayDepthPolicy;
+use crate::contracts::robustness::{require_finite, require_positive, RobustnessError};
 use crate::layer::{Layer, LayerId, LayerKind};
 use crate::models::AltitudeMode;
-use crate::robustness::{require_finite, require_positive, RobustnessError};
 
 /// Number of `vec4<f32>` rows in [`ConstructionGridPlacement::shader_params`].
 pub const CONSTRUCTION_GRID_SHADER_PARAM_ROWS: usize = 11;

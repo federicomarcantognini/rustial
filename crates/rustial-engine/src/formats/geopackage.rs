@@ -4,13 +4,13 @@
 //! [`FeatureCollection`] model. Imported coordinates are converted to WGS-84
 //! latitude/longitude [`GeoCoord`] values before they reach map layers.
 
-use crate::coord::GeoCoord;
 use crate::crs::{CrsInfo, CrsTransform, CrsTransformError};
 use crate::data::{PropertyField, PropertyType, ReadOptions, SourceBounds};
 use crate::geometry::{
     Feature, FeatureCollection, Geometry, LineString, MultiLineString, MultiPoint, MultiPolygon,
     Point, Polygon, PropertyValue,
 };
+use crate::math::coord::GeoCoord;
 use rusqlite::types::{Value, ValueRef};
 use rusqlite::{params_from_iter, Connection, OpenFlags, OptionalExtension};
 use std::collections::HashMap;

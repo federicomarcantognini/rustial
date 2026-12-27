@@ -4,9 +4,9 @@ use super::*;
 use crate::cluster::ClusterOptions;
 use crate::expression::Expression;
 use crate::geometry::{Feature, FeatureCollection, Geometry, Point, PropertyValue};
+use crate::interaction::query::FeatureState;
 use crate::layers::{DynamicImageOverlayLayer, VectorLayer};
-use crate::query::FeatureState;
-use crate::tile_source::{TileError, TileResponse, TileSource};
+use crate::tiles::tile_source::{TileError, TileResponse, TileSource};
 use rustial_math::GeoCoord;
 use std::collections::HashMap;
 

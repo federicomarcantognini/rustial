@@ -1025,7 +1025,7 @@ mod tests {
             Some("9007199254740993")
         );
         assert_eq!(
-            crate::query::feature_id_for_feature(feature, 0),
+            crate::interaction::query::feature_id_for_feature(feature, 0),
             id.to_string()
         );
 

@@ -31,9 +31,9 @@
 //!
 //! Altitude (`alt` / `z`) is passed through unchanged in both directions.
 
-use crate::coord::{GeoCoord, WorldCoord};
-use crate::ellipsoid::Ellipsoid;
-use crate::projection::Projection;
+use crate::math::coord::{GeoCoord, WorldCoord};
+use crate::math::ellipsoid::Ellipsoid;
+use crate::math::projection::Projection;
 
 /// Equirectangular projection: trivial linear mapping of lon/lat to meters.
 ///

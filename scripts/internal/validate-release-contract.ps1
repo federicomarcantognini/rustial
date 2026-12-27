@@ -178,8 +178,8 @@ $facadeLib = Read-TextFile -Path (Join-Path $workspaceRoot "crates/rustial/src/l
 Assert-Contains -Name "crates/rustial/src/lib.rs" -Content $facadeLib -Needle 'include_str!("../../../README.md")'
 Assert-Contains -Name "crates/rustial/src/lib.rs" -Content $facadeLib -Needle 'include_str!("../README.md")'
 
-$lib = Read-TextFile -Path (Join-Path $workspaceRoot "crates/rustial-engine/src/lib.rs")
-Assert-Contains -Name "crates/rustial-engine/src/lib.rs" -Content $lib -Needle "mod support_contract;"
+$contractsMod = Read-TextFile -Path (Join-Path $workspaceRoot "crates/rustial-engine/src/contracts/mod.rs")
+Assert-Contains -Name "crates/rustial-engine/src/contracts/mod.rs" -Content $contractsMod -Needle "mod support_contract;"
 
 $supportContract = Read-TextFile -Path (Join-Path $workspaceRoot "crates/rustial-engine/src/contracts/support_contract.rs")
 Assert-Contains -Name "contracts/support_contract.rs" -Content $supportContract -Needle "Support-contract validation tests"

@@ -41,16 +41,16 @@
 //!
 //! `HttpVectorTileSource` is `Send + Sync`.
 //!
-//! [`TileSource`]: crate::tile_source::TileSource
-//! [`TileJson`]: crate::tilejson::TileJson
+//! [`TileSource`]: crate::tiles::tile_source::TileSource
+//! [`TileJson`]: crate::formats::tilejson::TileJson
 
+use crate::formats::mvt::{decode_mvt, MvtDecodeOptions};
+use crate::formats::tilejson::TileJson;
 use crate::io::{HttpClient, HttpRequest, HttpResponse};
-use crate::mvt::{decode_mvt, MvtDecodeOptions};
-use crate::tile_source::{
+use crate::tiles::tile_source::{
     parse_http_date, RevalidationHint, TileData, TileError, TileFreshness, TileResponse,
     TileSource, VectorTileData,
 };
-use crate::tilejson::TileJson;
 use rustial_math::TileId;
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -302,7 +302,7 @@ impl TileSource for HttpVectorTileSource {
                 Ok(resp) if resp.is_success() => {
                     let freshness = parse_http_freshness(&resp);
                     if self.deferred_decode {
-                        let raw = crate::tile_source::RawVectorPayload {
+                        let raw = crate::tiles::tile_source::RawVectorPayload {
                             tile_id,
                             bytes: std::sync::Arc::new(resp.body),
                             decode_options: self.decode_options.clone(),
@@ -635,7 +635,7 @@ mod tests {
         let raw = response.data.as_raw_vector().expect("should be RawVector");
 
         // Decode the raw bytes manually (simulates what the async pipeline does).
-        let layers = crate::mvt::decode_mvt(&raw.bytes, &raw.tile_id, &raw.decode_options)
+        let layers = crate::formats::mvt::decode_mvt(&raw.bytes, &raw.tile_id, &raw.decode_options)
             .expect("should decode");
         assert!(layers.contains_key("test"));
         assert_eq!(layers["test"].len(), 1);

@@ -11,14 +11,14 @@
 
 use crate::crs::{CrsInfo, CrsTransformError};
 #[cfg(any(feature = "geojson", feature = "shapefile"))]
+use crate::geometry::geometry_ops::geometry_bbox;
+#[cfg(any(feature = "geojson", feature = "shapefile"))]
+use crate::geometry::simplify::simplify_geometry_for_view;
+#[cfg(any(feature = "geojson", feature = "shapefile"))]
 use crate::geometry::Geometry;
 #[cfg(any(feature = "geojson", feature = "shapefile"))]
 use crate::geometry::PropertyValue;
 use crate::geometry::{Feature, FeatureCollection};
-#[cfg(any(feature = "geojson", feature = "shapefile"))]
-use crate::geometry_ops::geometry_bbox;
-#[cfg(any(feature = "geojson", feature = "shapefile"))]
-use crate::simplify::simplify_geometry_for_view;
 use crate::GeoBounds;
 #[cfg(feature = "geojson")]
 use std::collections::BTreeMap;
@@ -28,24 +28,22 @@ use std::sync::Arc;
 use thiserror::Error;
 
 #[cfg(any(feature = "geojson", feature = "shapefile"))]
-#[path = "data/spatial_index.rs"]
 mod spatial_index;
 #[cfg(any(feature = "geojson", feature = "shapefile"))]
 use spatial_index::{PointIndex, PointViewItem, SpatialIndex};
 
 #[cfg(feature = "geojson")]
-use crate::geojson::parse_geojson_document;
+use crate::formats::geojson::parse_geojson_document;
 
 #[cfg(feature = "geopackage")]
-use crate::geopackage::{
+use crate::formats::geopackage::{
     GeoPackageDataset, GeoPackageError, GeoPackageGeometryType, GeoPackageLayerInfo,
 };
 
 #[cfg(feature = "shapefile")]
-use crate::shapefile_parser::{shape_to_geometry_with_transform, ShapefileError};
+use crate::formats::shapefile_parser::{shape_to_geometry_with_transform, ShapefileError};
 
 #[cfg(feature = "shapefile")]
-#[path = "formats/shapefile_dataset.rs"]
 mod shapefile_dataset;
 #[cfg(feature = "shapefile")]
 pub use shapefile_dataset::{open_shapefile_from_parts, ShapefileParts};

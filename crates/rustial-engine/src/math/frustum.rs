@@ -32,8 +32,8 @@
 //!
 //! [gh]: http://www.cs.otago.ac.nz/postgrads/alexis/planeExtraction.pdf
 
-use crate::bounds::WorldBounds;
-use crate::coord::WorldCoord;
+use crate::math::bounds::WorldBounds;
+use crate::math::coord::WorldCoord;
 use glam::DVec4;
 
 // ---------------------------------------------------------------------------

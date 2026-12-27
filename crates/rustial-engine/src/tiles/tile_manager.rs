@@ -71,10 +71,10 @@
 //! cache.
 // ---------------------------------------------------------------------------
 
-use crate::tile_cache::{TileCache, TileCacheStats};
-use crate::tile_lifecycle::{TileLifecycleDiagnostics, TileLifecycleTracker};
-use crate::tile_retry::TileRetryBackoff;
-use crate::tile_source::{TileData, TileSource, TileSourceDiagnostics};
+use crate::tiles::tile_cache::{TileCache, TileCacheStats};
+use crate::tiles::tile_lifecycle::{TileLifecycleDiagnostics, TileLifecycleTracker};
+use crate::tiles::tile_retry::TileRetryBackoff;
+use crate::tiles::tile_source::{TileData, TileSource, TileSourceDiagnostics};
 use rustial_math::{
     geo_to_tile, tile_bounds_world, FlatTileSelectionConfig, FlatTileView, GeoCoord, TileId,
     WebMercator, WorldBounds,
@@ -1627,7 +1627,7 @@ impl TileManager {
         stats.raw_candidate_tiles = display_tiles.len();
         if flat_view.is_none() && display_tiles.len() > draw_budget {
             display_tiles.sort_by_cached_key(|&tile| {
-                let distance = crate::tile::tile_target_distance_sq(tile, camera_world);
+                let distance = crate::math::tile::tile_target_distance_sq(tile, camera_world);
                 (distance.to_bits(), tile)
             });
         }
@@ -2175,7 +2175,7 @@ impl TileManager {
         }
     }
 
-    fn record_evicted_tiles(&mut self, evicted: &[crate::tile_cache::EvictedTile]) {
+    fn record_evicted_tiles(&mut self, evicted: &[crate::tiles::tile_cache::EvictedTile]) {
         for tile in evicted {
             if tile.was_pending() {
                 self.lifecycle.record_evicted_while_pending(tile.id);
@@ -2192,7 +2192,10 @@ impl TileManager {
     /// and the async pipeline decodes it, the decoded `TileResponse`
     /// is fed back here to replace the raw entry with a fully decoded
     /// `TileData::Vector` entry.
-    pub fn promote_decoded(&mut self, decoded: Vec<(TileId, crate::tile_source::TileResponse)>) {
+    pub fn promote_decoded(
+        &mut self,
+        decoded: Vec<(TileId, crate::tiles::tile_source::TileResponse)>,
+    ) {
         let now = Instant::now();
         for (id, response) in decoded {
             match response.data.validate() {
@@ -2274,14 +2277,14 @@ impl TileManager {
     }
 
     /// Cancel pending requests that were evicted by the cache.
-    fn cancel_evicted_pending(&self, evicted: &[crate::tile_cache::EvictedTile]) -> usize {
+    fn cancel_evicted_pending(&self, evicted: &[crate::tiles::tile_cache::EvictedTile]) -> usize {
         let mut pending_ids = Vec::new();
         Self::collect_pending_evictions(evicted, &mut pending_ids);
         self.cancel_pending_tiles(&pending_ids)
     }
 
     fn collect_pending_evictions(
-        evicted: &[crate::tile_cache::EvictedTile],
+        evicted: &[crate::tiles::tile_cache::EvictedTile],
         pending_ids: &mut Vec<TileId>,
     ) {
         pending_ids.extend(
@@ -2478,7 +2481,7 @@ impl TileManager {
         // Collect revalidation pairs for expired tiles.
         // Revalidation requests are lightweight (conditional 304) and do
         // not count against the coordinator budget.
-        let mut revalidate_pairs: Vec<(TileId, crate::tile_source::RevalidationHint)> =
+        let mut revalidate_pairs: Vec<(TileId, crate::tiles::tile_source::RevalidationHint)> =
             Vec::with_capacity(refresh.len());
         for candidate in refresh.drain(..) {
             if requested_set.insert(candidate.tile) {
@@ -2553,10 +2556,10 @@ impl TileManager {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tile_cache::TileCacheEntry;
-    use crate::tile_lifecycle::TileLifecycleEventKind;
-    use crate::tile_retry::BASE_RETRY_DELAY;
-    use crate::tile_source::{
+    use crate::tiles::tile_cache::TileCacheEntry;
+    use crate::tiles::tile_lifecycle::TileLifecycleEventKind;
+    use crate::tiles::tile_retry::BASE_RETRY_DELAY;
+    use crate::tiles::tile_source::{
         DecodedImage, TileData, TileError, TileFreshness, TileResponse, TileSource,
     };
     use rustial_math::tile_bounds_world;

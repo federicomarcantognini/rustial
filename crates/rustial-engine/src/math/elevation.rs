@@ -41,8 +41,8 @@
 //! - `FlatElevationSource` produces all-zero grids via
 //!   [`flat`](ElevationGrid::flat).
 
-use crate::coord::GeoCoord;
-use crate::tile::{tile_to_geo, tile_xy_to_geo, TileId};
+use crate::math::coord::GeoCoord;
+use crate::math::tile::{tile_to_geo, tile_xy_to_geo, TileId};
 
 /// A regular grid of elevation samples aligned to a slippy-map tile.
 ///

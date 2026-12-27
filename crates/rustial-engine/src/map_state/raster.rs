@@ -1,5 +1,5 @@
 use crate::layers::{LayerStack, TileLayer};
-use crate::tile_source::{linear_to_srgb8, srgb8_to_linear};
+use crate::tiles::tile_source::{linear_to_srgb8, srgb8_to_linear};
 use crate::{DecodedImage, TileData, TileId, TileTextureRegion, VisibleTile};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;

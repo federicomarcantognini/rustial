@@ -7,7 +7,7 @@
 //! PROJ strings are accepted for custom CRSs. Datum accuracy is limited to the
 //! parameters in that definition; national correction grids are not bundled.
 
-use crate::coord::{GeoCoord, WorldCoord};
+use crate::math::coord::{GeoCoord, WorldCoord};
 use thiserror::Error;
 
 mod proj;
@@ -189,7 +189,7 @@ impl CrsTransform {
         if self.epsg == Some(4326) {
             return checked_source_coord(coord.lon, coord.lat, coord.alt);
         }
-        if self.epsg == Some(3857) && coord.lat.abs() > crate::coord::MAX_MERCATOR_LAT {
+        if self.epsg == Some(3857) && coord.lat.abs() > crate::math::coord::MAX_MERCATOR_LAT {
             return Err(CrsTransformError::InvalidCoordinate(
                 "outside Web Mercator latitude range".into(),
             ));

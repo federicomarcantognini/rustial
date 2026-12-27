@@ -5,10 +5,10 @@
 //! It is a useful math primitive for future MapLibre-style vertical
 //! perspective support.
 
-use crate::bounds::GeoBounds;
-use crate::coord::{GeoCoord, WorldCoord};
-use crate::ellipsoid::Ellipsoid;
-use crate::projection::Projection;
+use crate::math::bounds::GeoBounds;
+use crate::math::coord::{GeoCoord, WorldCoord};
+use crate::math::ellipsoid::Ellipsoid;
+use crate::math::projection::Projection;
 use glam::DVec3;
 
 /// Near-sided vertical perspective projection onto a tangent plane.

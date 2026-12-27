@@ -5,6 +5,7 @@
 //! lightweight spec and then resolved through a host-provided runtime source
 //! registry into an executable [`StyleDocument`].
 
+use crate::formats::tilejson::TileJson;
 use crate::style::{
     BackgroundStyleLayer, CircleStyleLayer, FillExtrusionStyleLayer, FillStyleLayer,
     HeatmapStyleLayer, HillshadeStyleLayer, LightConfig, LineStyleLayer, ModelStyleLayer,
@@ -16,7 +17,6 @@ use crate::symbols::{
     SymbolAnchor, SymbolIconTextFit, SymbolPlacement, SymbolTextJustify, SymbolTextTransform,
     SymbolWritingMode,
 };
-use crate::tilejson::TileJson;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::HashMap;
@@ -1304,7 +1304,7 @@ mod attribution_metadata_tests {
 }
 
 fn apply_tile_selection_options(
-    selection: &mut crate::tile_manager::TileSelectionConfig,
+    selection: &mut crate::tiles::tile_manager::TileSelectionConfig,
     source: &StyleSpecSource,
 ) {
     if let Some(minzoom) = source.minzoom {
@@ -4129,7 +4129,7 @@ mod tests {
         ModelPlacement, ModelPrimitive, ModelScene, ModelSceneId, PbrMaterial,
     };
     use crate::style::{GeoJsonSource, ModelSource, VectorTileSource};
-    use crate::tile_source::{TileResponse, TileSource};
+    use crate::tiles::tile_source::{TileResponse, TileSource};
     use rustial_math::{GeoCoord, TileId};
 
     #[derive(Clone, Default)]

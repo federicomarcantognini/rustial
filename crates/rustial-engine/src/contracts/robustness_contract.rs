@@ -3,7 +3,7 @@
 #[cfg(test)]
 mod tests {
     use crate::async_data::{BoundedThreadDataTaskPool, ThreadDataTaskPool};
-    use crate::robustness::RobustnessError;
+    use crate::contracts::robustness::RobustnessError;
     use crate::{Camera, FrameOutput, GeoBounds, GeoCoord, MapState, StyleDocument};
 
     fn assert_send_sync<T: Send + Sync>() {}

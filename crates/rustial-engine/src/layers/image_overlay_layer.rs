@@ -20,7 +20,7 @@
 //! let layer = ImageOverlayLayer::new("satellite", corners, 256, 256, rgba_bytes);
 //! ```
 
-use crate::camera_projection::CameraProjection;
+use crate::camera::camera_projection::CameraProjection;
 use crate::layer::{Layer, LayerId, LayerKind};
 use rustial_math::GeoCoord;
 use std::any::Any;

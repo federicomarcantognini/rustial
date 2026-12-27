@@ -1,6 +1,6 @@
 //! Exponential retry backoff for failed tile fetches.
 //!
-//! [`TileManager`](crate::tile_manager::TileManager) and
+//! [`TileManager`](crate::tiles::tile_manager::TileManager) and
 //! [`TerrainManager`](crate::terrain::TerrainManager) request every desired
 //! tile that has no payload.  Without a retry gate, a source that fails fast
 //! (an HTTP 403/429 for a rejected API key, an offline network, a CORS

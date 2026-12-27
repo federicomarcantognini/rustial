@@ -229,7 +229,7 @@ pub fn line_along(from: &GeoCoord, to: &GeoCoord, count: usize) -> Vec<GeoCoord>
     let mut points = Vec::with_capacity(n);
     for i in 0..n {
         let fraction = i as f64 / (n - 1) as f64;
-        points.push(crate::geometry_ops::interpolate_great_circle(
+        points.push(crate::geometry::geometry_ops::interpolate_great_circle(
             from, to, fraction,
         ));
     }
@@ -262,7 +262,7 @@ mod tests {
         let ring = circle(&center, radius, 64);
         // Check that each vertex is approximately `radius` meters from centre.
         for v in &ring[..64] {
-            let d = crate::geometry_ops::haversine(&center, v);
+            let d = crate::geometry::geometry_ops::haversine(&center, v);
             assert!((d - radius).abs() < 1.0, "expected ~{radius}m, got {d}m");
         }
     }

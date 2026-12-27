@@ -14,7 +14,7 @@
 //! - **Magic** (`RM`) guards against reading arbitrary files.
 //! - **Version** (`1`) allows future format changes without silent corruption.
 //! - **Kind** (`0` = Raster RGBA8) supports future tile data variants.
-//! - Width / height / pixel data are identical to [`DecodedImage`](crate::tile_source::DecodedImage).
+//! - Width / height / pixel data are identical to [`DecodedImage`](crate::tiles::tile_source::DecodedImage).
 //!
 //! # Thread safety
 //!
@@ -32,7 +32,7 @@
 //! are treated as misses and removed so the caller can fall back to its
 //! authoritative tile source.
 
-use crate::tile_source::TileData;
+use crate::tiles::tile_source::TileData;
 use rustial_math::TileId;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -434,11 +434,13 @@ fn decode_tile_data(bytes: &[u8]) -> Result<TileData, DiskCacheError> {
                 ]));
             }
 
-            Ok(TileData::Raster(crate::tile_source::DecodedImage::new(
-                width,
-                height,
-                std::sync::Arc::new(pixel_data.to_vec()),
-            )))
+            Ok(TileData::Raster(
+                crate::tiles::tile_source::DecodedImage::new(
+                    width,
+                    height,
+                    std::sync::Arc::new(pixel_data.to_vec()),
+                ),
+            ))
         }
         _ => Err(DiskCacheError::Decode(format![
             "unknown tile kind tag: {kind}"
@@ -453,7 +455,7 @@ fn decode_tile_data(bytes: &[u8]) -> Result<TileData, DiskCacheError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tile_source::DecodedImage;
+    use crate::tiles::tile_source::DecodedImage;
 
     /// Create a unique temp directory for each test.
     fn temp_cache(name: &str) -> (DiskCache, PathBuf) {

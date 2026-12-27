@@ -50,7 +50,7 @@
 //! assert!(events[0].is_pan());
 //! ```
 
-use crate::input::{InputEvent, TouchContact, TouchPhase};
+use crate::interaction::input::{InputEvent, TouchContact, TouchPhase};
 use std::collections::HashMap;
 
 // ---------------------------------------------------------------------------
@@ -439,7 +439,7 @@ fn angle_between(a: [f64; 2], b: [f64; 2]) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::input::TouchPhase;
+    use crate::interaction::input::TouchPhase;
 
     fn tc(id: u64, phase: TouchPhase, x: f64, y: f64) -> TouchContact {
         TouchContact { id, phase, x, y }

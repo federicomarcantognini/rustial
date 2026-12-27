@@ -20,6 +20,9 @@ mod transition;
 mod value;
 mod weather;
 
+#[cfg(feature = "style-json")]
+pub mod style_json;
+
 #[cfg(test)]
 mod tests;
 

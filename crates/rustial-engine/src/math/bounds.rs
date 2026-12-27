@@ -27,7 +27,7 @@
 //! [`adjust_antimeridian`](GeoBounds::adjust_antimeridian) methods handle
 //! this correctly.
 
-use crate::coord::{GeoCoord, WorldCoord};
+use crate::math::coord::{GeoCoord, WorldCoord};
 use std::fmt;
 
 /// Wrap a value into the range `[min, max)`.

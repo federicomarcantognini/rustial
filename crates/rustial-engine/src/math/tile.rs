@@ -24,9 +24,9 @@
 //!
 //! [osm]: https://wiki.openstreetmap.org/wiki/Slippy_map_tilenames
 
-use crate::bounds::WorldBounds;
-use crate::coord::{GeoCoord, WorldCoord};
-use crate::mercator::WebMercator;
+use crate::math::bounds::WorldBounds;
+use crate::math::coord::{GeoCoord, WorldCoord};
+use crate::math::mercator::WebMercator;
 use glam::{DMat4, DVec3, DVec4};
 use std::collections::HashSet;
 use std::f64::consts::PI;
@@ -1514,7 +1514,7 @@ pub(crate) fn tile_target_distance_sq(tile: TileId, target: (f64, f64)) -> f64 {
 /// its visible children cannot all fit. Perspective limits the detail of
 /// distant tiles; orthographic scale does not vary with depth.
 pub(crate) fn visible_raster_cover(
-    frustum: &crate::frustum::Frustum,
+    frustum: &crate::math::frustum::Frustum,
     target: (f64, f64),
     min_zoom: u8,
     max_zoom: u8,
@@ -1717,7 +1717,7 @@ pub fn visible_tiles_lod(
 
 /// Return visible tiles by depth-first quadtree traversal with frustum culling.
 pub fn visible_tiles_frustum(
-    frustum: &crate::frustum::Frustum,
+    frustum: &crate::math::frustum::Frustum,
     target_zoom: u8,
     max_tiles: usize,
     camera_world: (f64, f64),
@@ -2263,7 +2263,7 @@ fn dist_to_tile_2d(cx: f64, cy: f64, tx: u32, ty: u32, z: u8) -> f64 {
 /// Results are sorted by ascending distance from the center point and
 /// capped to `opts.max_tiles`.
 pub fn visible_tiles_covering(
-    frustum: &crate::frustum::Frustum,
+    frustum: &crate::math::frustum::Frustum,
     cam: &CoveringCamera,
     opts: &CoveringTilesOptions,
 ) -> Vec<TileId> {
@@ -2505,7 +2505,7 @@ pub fn visible_tiles_covering(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::mercator::WebMercator;
+    use crate::math::mercator::WebMercator;
 
     #[test]
     fn visible_tiles_flat_view_preserves_coverage() {
@@ -2557,7 +2557,7 @@ mod tests {
 
     #[test]
     fn visible_tiles_covering_top_down_returns_uniform_zoom() {
-        use crate::frustum::Frustum;
+        use crate::math::frustum::Frustum;
 
         // Top-down camera (no pitch) should give all tiles at the same zoom.
         let proj = glam::dcamera::rh::proj::directx::perspective(
@@ -2571,7 +2571,7 @@ mod tests {
         let view = glam::dcamera::rh::view::look_at_mat4(eye, target, glam::DVec3::Y);
         let frustum = Frustum::from_view_projection(&(proj * view));
 
-        let world_size = crate::mercator::WebMercator::world_size();
+        let world_size = crate::math::mercator::WebMercator::world_size();
         let cam = CoveringCamera {
             camera_x: 0.5,
             camera_y: 0.5,
@@ -2602,7 +2602,7 @@ mod tests {
 
     #[test]
     fn visible_tiles_covering_pitched_produces_variable_zoom() {
-        use crate::frustum::Frustum;
+        use crate::math::frustum::Frustum;
 
         // Steeply pitched camera should produce tiles at different zoom levels.
         let proj = glam::dcamera::rh::proj::directx::perspective(
@@ -2616,7 +2616,7 @@ mod tests {
         let view = glam::dcamera::rh::view::look_at_mat4(eye, target, glam::DVec3::Z);
         let frustum = Frustum::from_view_projection(&(proj * view));
 
-        let world_size = crate::mercator::WebMercator::world_size();
+        let world_size = crate::math::mercator::WebMercator::world_size();
         let pitch_rad = 1.1; // ~63 degrees
         let cam = CoveringCamera {
             camera_x: 0.5,
@@ -2652,7 +2652,7 @@ mod tests {
 
     #[test]
     fn visible_tiles_covering_respects_max_tiles() {
-        use crate::frustum::Frustum;
+        use crate::math::frustum::Frustum;
 
         let vp = glam::dcamera::rh::proj::directx::orthographic(
             -500_000.0, 500_000.0, -500_000.0, 500_000.0, -500_000.0, 500_000.0,
@@ -2686,7 +2686,7 @@ mod tests {
 
     #[test]
     fn visible_tiles_covering_no_duplicates() {
-        use crate::frustum::Frustum;
+        use crate::math::frustum::Frustum;
 
         let proj = glam::dcamera::rh::proj::directx::perspective(
             std::f64::consts::FRAC_PI_4,
@@ -2850,7 +2850,7 @@ mod tests {
 
     #[test]
     fn visible_tiles_covering_variable_zoom_disabled_gives_uniform_zoom() {
-        use crate::frustum::Frustum;
+        use crate::math::frustum::Frustum;
 
         let proj = glam::dcamera::rh::proj::directx::perspective(
             std::f64::consts::FRAC_PI_4,
@@ -2863,7 +2863,7 @@ mod tests {
         let view = glam::dcamera::rh::view::look_at_mat4(eye, target, glam::DVec3::Z);
         let frustum = Frustum::from_view_projection(&(proj * view));
 
-        let world_size = crate::mercator::WebMercator::world_size();
+        let world_size = crate::math::mercator::WebMercator::world_size();
         let cam = CoveringCamera {
             camera_x: 0.5,
             camera_y: 0.5 - 40_000.0 / world_size,

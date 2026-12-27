@@ -1,7 +1,7 @@
 //! Per-frame update instrumentation and idle gating for [`MapState`].
 
 use super::MapState;
-use crate::camera_projection::CameraProjection;
+use crate::camera::camera_projection::CameraProjection;
 use std::hash::{Hash, Hasher};
 use std::mem::discriminant;
 use web_time::Instant;

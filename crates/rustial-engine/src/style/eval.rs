@@ -1,8 +1,8 @@
 //! Style evaluation contexts and projection selection.
 
-use crate::camera_projection::CameraProjection;
+use crate::camera::camera_projection::CameraProjection;
 use crate::geometry::PropertyValue;
-use crate::query::FeatureState;
+use crate::interaction::query::FeatureState;
 use rustial_math::GeoCoord;
 
 /// Runtime evaluation context for paint/layout values.

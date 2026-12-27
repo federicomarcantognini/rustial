@@ -19,8 +19,14 @@
 //! Later roadmap phases can add an interaction manager and subscription model on
 //! top of these types without changing their core semantics.
 
-use crate::camera_projection::CameraProjection;
-use crate::picking::{HitCategory, HitProvenance, PickHit};
+pub mod gesture;
+pub(crate) mod input;
+pub mod interaction_manager;
+pub mod picking;
+pub mod query;
+
+use crate::camera::camera_projection::CameraProjection;
+use crate::interaction::picking::{HitCategory, HitProvenance, PickHit};
 use rustial_math::{GeoCoord, TileId};
 
 /// Logical screen-space position in pixels relative to the viewport origin.
@@ -337,7 +343,7 @@ impl InteractionEvent {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::picking::PickHit;
+    use crate::interaction::picking::PickHit;
     use std::collections::HashMap;
 
     #[test]

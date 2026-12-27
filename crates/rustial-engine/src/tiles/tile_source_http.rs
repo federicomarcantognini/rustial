@@ -56,10 +56,10 @@
 //! required to be `Send + Sync`.
 //!
 //! [`HttpClient`]: crate::io::HttpClient
-//! [`TileSource`]: crate::tile_source::TileSource
+//! [`TileSource`]: crate::tiles::tile_source::TileSource
 
 use crate::io::{HttpClient, HttpRequest, HttpResponse};
-use crate::tile_source::{
+use crate::tiles::tile_source::{
     parse_http_date, DecodedImage, RevalidationHint, TileData, TileDecoder, TileError,
     TileFreshness, TileResponse, TileSource, TileSourceDiagnostics, TileSourceFailureDiagnostics,
 };

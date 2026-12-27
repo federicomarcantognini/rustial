@@ -458,8 +458,8 @@ fn valid_ground_coord(coord: &GeoCoord) -> bool {
     coord.lat.is_finite()
         && coord.lon.is_finite()
         && coord.alt.is_finite()
-        && coord.lat >= -crate::coord::MAX_MERCATOR_LAT
-        && coord.lat <= crate::coord::MAX_MERCATOR_LAT
+        && coord.lat >= -crate::math::coord::MAX_MERCATOR_LAT
+        && coord.lat <= crate::math::coord::MAX_MERCATOR_LAT
         && coord.lon >= -180.0
         && coord.lon <= 180.0
 }

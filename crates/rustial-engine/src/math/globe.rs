@@ -4,10 +4,10 @@
 //! centered at the origin. It is useful as the geometric foundation for globe
 //! rendering and globe-aware camera helpers.
 
-use crate::bounds::GeoBounds;
-use crate::coord::{GeoCoord, WorldCoord};
-use crate::ellipsoid::Ellipsoid;
-use crate::projection::Projection;
+use crate::math::bounds::GeoBounds;
+use crate::math::coord::{GeoCoord, WorldCoord};
+use crate::math::ellipsoid::Ellipsoid;
+use crate::math::projection::Projection;
 
 /// Geocentric globe projection using the WGS-84 ellipsoid.
 ///

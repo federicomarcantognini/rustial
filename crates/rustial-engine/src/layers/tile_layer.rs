@@ -1,14 +1,14 @@
 //! Concrete tile layer backed by a TileManager.
 
 use crate::layer::{Layer, LayerId};
-use crate::tile_cache::TileCacheStats;
-use crate::tile_lifecycle::TileLifecycleDiagnostics;
-use crate::tile_manager::{
+use crate::tiles::tile_cache::TileCacheStats;
+use crate::tiles::tile_lifecycle::TileLifecycleDiagnostics;
+use crate::tiles::tile_manager::{
     TileManager, TileManagerCounters, TileSelectionConfig, TileSelectionStats, VisibleTileSet,
     ZoomPrefetchDirection,
 };
-use crate::tile_source::TileSource;
-use crate::tile_source::TileSourceDiagnostics;
+use crate::tiles::tile_source::TileSource;
+use crate::tiles::tile_source::TileSourceDiagnostics;
 use rustial_math::{FlatTileView, Frustum, GeoCoord, TileId, WorldBounds};
 use std::any::Any;
 use std::collections::HashSet;
@@ -141,7 +141,7 @@ impl TileLayer {
         let budget = config
             .effective_visible_tile_budget(self.cache_capacity())
             .min(config.effective_draw_budget());
-        let tiles = crate::tile::visible_raster_cover(
+        let tiles = crate::math::tile::visible_raster_cover(
             frustum,
             target,
             config.source_min_zoom,
@@ -224,7 +224,10 @@ impl TileLayer {
     /// See [`TileManager::promote_decoded`] for details.
     pub fn promote_decoded(
         &mut self,
-        decoded: Vec<(rustial_math::TileId, crate::tile_source::TileResponse)>,
+        decoded: Vec<(
+            rustial_math::TileId,
+            crate::tiles::tile_source::TileResponse,
+        )>,
     ) {
         self.manager.promote_decoded(decoded);
     }

@@ -46,9 +46,9 @@
 //! Hurni, L. (2011). *"A Polynomial Equation for the Natural Earth
 //! Projection."* Cartography and Geographic Information Science.
 
-use crate::coord::{GeoCoord, WorldCoord};
-use crate::ellipsoid::Ellipsoid;
-use crate::projection::Projection;
+use crate::math::coord::{GeoCoord, WorldCoord};
+use crate::math::ellipsoid::Ellipsoid;
+use crate::math::projection::Projection;
 
 /// Natural Earth compromise pseudocylindrical projection.
 ///

@@ -3,9 +3,9 @@
 //! This module defines the geometry primitives consumed by:
 //!
 //! - [`VectorLayer`](crate::layers::VectorLayer) -- tessellation + terrain draping
-//! - [`tessellator`](crate::tessellator) -- polygon triangulation + line stroking
-//! - [`simplify`](crate::simplify) -- Douglas-Peucker line simplification
-//! - [`geojson`](crate::geojson) parser (behind the `geojson` feature flag)
+//! - [`tessellator`](crate::geometry::tessellator) -- polygon triangulation + line stroking
+//! - [`simplify`](crate::geometry::simplify) -- Douglas-Peucker line simplification
+//! - [`geojson`](crate::formats::geojson) parser (behind the `geojson` feature flag)
 //! - Both renderers (Bevy and pure WGPU) via [`VectorMeshData`](crate::layers::VectorMeshData)
 //!
 //! # Design

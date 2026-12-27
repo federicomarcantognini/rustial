@@ -2,7 +2,7 @@
 //!
 //! A fixed-capacity, least-recently-used (LRU) in-memory cache for map
 //! tiles.  This is the primary tile storage consumed by
-//! [`TileManager`](crate::tile_manager::TileManager) during the per-frame
+//! [`TileManager`](crate::tiles::tile_manager::TileManager) during the per-frame
 //! update loop.
 //!
 //! ## Lifecycle of a cached tile
@@ -71,7 +71,7 @@
 //! host application.
 // ---------------------------------------------------------------------------
 
-use crate::tile_source::{TileData, TileError, TileFreshness, TileResponse};
+use crate::tiles::tile_source::{TileData, TileError, TileFreshness, TileResponse};
 use rustial_math::TileId;
 use std::collections::{HashMap, HashSet};
 use web_time::SystemTime;
@@ -826,10 +826,13 @@ impl TileCache {
     }
 
     /// Return the revalidation hint (etag + last-modified) for a tile.
-    pub fn revalidation_hint(&self, id: &TileId) -> Option<crate::tile_source::RevalidationHint> {
+    pub fn revalidation_hint(
+        &self,
+        id: &TileId,
+    ) -> Option<crate::tiles::tile_source::RevalidationHint> {
         let (entry, _) = self.entries.get(id)?;
         let freshness = entry.freshness()?;
-        Some(crate::tile_source::RevalidationHint {
+        Some(crate::tiles::tile_source::RevalidationHint {
             etag: freshness.etag.clone(),
             last_modified: freshness.last_modified.clone(),
         })
@@ -1056,7 +1059,7 @@ impl TileCache {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tile_source::{DecodedImage, TileResponse};
+    use crate::tiles::tile_source::{DecodedImage, TileResponse};
     use std::time::Duration;
 
     fn dummy_tile_data() -> TileData {

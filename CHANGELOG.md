@@ -20,6 +20,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   test that enforces it, plus the release gates.
 - `CONTRIBUTING.md` now describes the current crates, branch, test commands
   and release process.
+- `rustial-engine` now uses ordinary nested modules (`math`, `camera`,
+  `formats`, `geometry`, `interaction`, `tiles`, `contracts`, `style`) instead
+  of 54 `#[path]` attributes. Public paths such as `rustial_engine::mvt` and
+  `rustial_engine::query` still resolve to the same items.
 
 ### Fixed
 - The release scripts and `RELEASING.md` publish `rustial-renderer-scena`
