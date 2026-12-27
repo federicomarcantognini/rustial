@@ -52,6 +52,7 @@
 //! its own caching through `SharedTerrainGridMesh` and `CachedHeightTexture`.
 // ---------------------------------------------------------------------------
 
+use crate::gpu::buffer_init::DeviceBufferInit;
 use crate::gpu::terrain_vertex::TerrainVertex;
 use crate::gpu::tile_atlas::TileAtlas;
 use crate::gpu::vector_vertex::VectorVertex;
@@ -62,7 +63,6 @@ use rustial_engine::{
     CameraProjection, OverlayDepthPolicy, PreparedHillshadeRaster, TerrainMeshData, TileId,
     VectorMeshData, VisibleTile,
 };
-use wgpu::util::DeviceExt;
 
 /// Maximum ancestor depth for renderer-side fallback texture search.
 const MAX_FALLBACK_DEPTH: u8 = 8;

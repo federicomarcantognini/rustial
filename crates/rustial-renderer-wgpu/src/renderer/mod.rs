@@ -89,6 +89,7 @@ use crate::gpu::batch::{
     LineBatchEntry, LinePatternBatchEntry, SymbolBatchEntry, TerrainBatch, TilePageBatches,
     VectorBatchEntry,
 };
+use crate::gpu::buffer_init::DeviceBufferInit;
 use crate::gpu::column_vertex::{ColumnInstanceData, ColumnVertex};
 use crate::gpu::depth::create_depth_texture;
 use crate::gpu::grid_extrusion_vertex::GridExtrusionVertex;
@@ -153,7 +154,6 @@ use std::collections::BTreeSet;
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
-use wgpu::util::DeviceExt;
 
 mod caches;
 mod construction;

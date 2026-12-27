@@ -1,5 +1,11 @@
 # Maintained renderer patches
 
+These patches are **optional hardening**. Rustial builds, renders and passes
+its tests with the stock crates.io `wgpu`, `naga` and Bevy crates, and the
+workspace applies the patches only so that its own validation covers them.
+Applications opt in through their own `[patch.crates-io]` block (see the root
+README). Each patch is meant to go upstream and be deleted here.
+
 These are complete published crate sources with narrow local changes, not
 edited Cargo registry-cache files. Keep their licenses and
 `.cargo_vcs_info.json` when the publisher shipped one. `Cargo.toml.orig`
@@ -42,7 +48,10 @@ reported to the device error sink. What remains local:
 - `DeviceExt::create_buffer_init` no longer `expect`s the mapped range. On
   failure it logs, destroys the buffer and returns the destroyed handle, rather
   than exposing usable but uninitialized data or turning device loss into a
-  second synchronous panic. The host must stop that device.
+  second synchronous panic. The host must stop that device. Rustial's WGPU
+  renderer no longer depends on this: it uses its own equivalent
+  (`gpu::buffer_init::DeviceBufferInit`), so the patch only covers calls made
+  by Bevy and other dependencies.
 - The `naga` dependency is pinned to exactly `=30.0.2` so a newer registry
   release cannot silently bypass the companion Naga patch.
 
@@ -110,8 +119,8 @@ without allocating a redundant CPU pixel fill.
 
 ## Publishing and consumer rules
 
-Cargo patches are not inherited from dependencies, so a consumer must repeat
-them in its root manifest:
+Cargo patches are not inherited from dependencies, so a consumer that wants
+them must repeat them in its root manifest:
 
 - `wgpu` and `naga`: always.
 - `bevy_render` and `bevy_pbr`: with the `bevy-renderer` feature.

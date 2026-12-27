@@ -14,6 +14,7 @@ pub trait VertexLayout {
 
 pub mod agent_vertex;
 pub mod batch;
+pub(crate) mod buffer_init;
 pub mod circle_vertex;
 pub mod column_vertex;
 pub mod depth;
