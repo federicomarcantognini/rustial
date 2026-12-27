@@ -20,6 +20,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   test that enforces it, plus the release gates.
 - `CONTRIBUTING.md` now describes the current crates, branch, test commands
   and release process.
+- Split the 10,151-line `rustial-renderer-wgpu` `renderer.rs` into a
+  `renderer/` module with focused submodules (construction, resources, frame,
+  passes, terrain, models, overlays, readback, caches and helpers). The public
+  API is unchanged.
 
 ### Fixed
 - The release scripts and `RELEASING.md` publish `rustial-renderer-scena`

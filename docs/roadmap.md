@@ -79,8 +79,8 @@ behaviour:
 
 - Replace the 52 `#[path]` attributes in `rustial-engine/src/lib.rs` with
   ordinary nested modules, keeping the public re-exports.
-- Split the largest files: the WGPU `renderer.rs`, then `vector_layer.rs` and
-  `style_json.rs`.
+- Split the remaining largest files: `vector_layer.rs` and `style_json.rs`.
+  (The WGPU `renderer.rs` has been split into the `renderer/` module.)
 
 ## Non-goals
 
