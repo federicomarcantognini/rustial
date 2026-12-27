@@ -82,7 +82,13 @@ Workspace crates must be published in dependency order:
 1. `rustial-engine`
 2. `rustial-renderer-wgpu`
 3. `rustial-renderer-bevy`
-4. `rustial`
+4. `rustial-renderer-scena`
+5. `rustial`
+
+`rustial` depends on every renderer crate, including the optional
+`rustial-renderer-scena`. crates.io rejects a package whose dependencies,
+optional ones included, are not published, so all three renderers must be
+published before the facade.
 
 `rustial-examples` is `publish = false` and should not be released.
 
@@ -96,8 +102,9 @@ Run dry-runs in the same order as publication:
 2. Wait for `rustial-engine` `<version>` to become available on crates.io.
 3. `cargo publish --dry-run -p rustial-renderer-wgpu`
 4. `cargo publish --dry-run -p rustial-renderer-bevy`
-5. Wait for both renderer crates to become available on crates.io.
-6. `cargo publish --dry-run -p rustial`
+5. `cargo publish --dry-run -p rustial-renderer-scena`
+6. Wait for all three renderer crates to become available on crates.io.
+7. `cargo publish --dry-run -p rustial`
 
 The reproducible scripted path is:
 
@@ -114,7 +121,8 @@ After the dry-runs succeed, publish in the same order:
 1. `cargo publish -p rustial-engine`
 2. `cargo publish -p rustial-renderer-wgpu`
 3. `cargo publish -p rustial-renderer-bevy`
-4. `cargo publish -p rustial`
+4. `cargo publish -p rustial-renderer-scena`
+5. `cargo publish -p rustial`
 
 The reproducible scripted path is:
 

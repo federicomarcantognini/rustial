@@ -14,6 +14,7 @@ $releaseCrates = @(
     "rustial-engine",
     "rustial-renderer-wgpu",
     "rustial-renderer-bevy",
+    "rustial-renderer-scena",
     "rustial"
 )
 

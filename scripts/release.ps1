@@ -31,7 +31,8 @@
 #   # -Stage is required unless -ContractOnly is specified.
 #
 # Publish order (handled automatically):
-#   rustial-engine → rustial-renderer-wgpu → rustial-renderer-bevy → rustial
+#   rustial-engine → rustial-renderer-wgpu → rustial-renderer-bevy
+#     → rustial-renderer-scena → rustial
 #
 # After each publish the script polls the crates.io API to confirm the
 # version is available before proceeding to the next dependent crate.
@@ -63,7 +64,8 @@ $releaseCrates = @(
     @{ Name = "rustial-engine"; Dependencies = @() },
     @{ Name = "rustial-renderer-wgpu"; Dependencies = @("rustial-engine") },
     @{ Name = "rustial-renderer-bevy"; Dependencies = @("rustial-engine") },
-    @{ Name = "rustial"; Dependencies = @("rustial-engine", "rustial-renderer-wgpu", "rustial-renderer-bevy") }
+    @{ Name = "rustial-renderer-scena"; Dependencies = @("rustial-engine") },
+    @{ Name = "rustial"; Dependencies = @("rustial-engine", "rustial-renderer-wgpu", "rustial-renderer-bevy", "rustial-renderer-scena") }
 )
 
 function Invoke-ReleaseCommand {
