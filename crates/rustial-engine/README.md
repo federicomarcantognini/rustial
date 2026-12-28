@@ -6,7 +6,7 @@ This crate contains the engine-side geospatial math, camera model, tile pipeline
 style/runtime orchestration, interaction state, and retained scene data shared by
 all renderer backends.
 
-See the workspace README for project-level usage and release notes.
+Most applications should depend on the [`rustial`](https://crates.io/crates/rustial) facade crate instead.
 
 ## Bounds fitting
 

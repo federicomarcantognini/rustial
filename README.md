@@ -6,7 +6,8 @@ A scientific-grade precision geospatial library written in pure Rust.
 
 - **2.5D basemap** with full 3D rotation capability (pitch, yaw, zoom)
 - **Orthographic and perspective cameras** with smooth animation and momentum
-- **Cross-platform rendering** via WGPU (Vulkan, Metal, DX12, WebGPU)
+- **Cross-platform rendering** via WGPU (Vulkan, Metal, DX12, WebGPU); the Bevy
+  renderer also runs in browsers over WebGL2
 - **Multiple renderers**: pure WGPU, Bevy Engine, and Scena scene-graph backends
 - **Framework-agnostic engine** — embed in any application, no windowing dependency
 - **Terrain elevation** with displaced mesh rendering, hillshade, and elevation queries
@@ -26,7 +27,7 @@ A scientific-grade precision geospatial library written in pure Rust.
 |---|---|
 | `rustial-engine` | Framework-agnostic map engine including geodetic math, projections, tiling, camera, layers, terrain, vector data, and models |
 | `rustial-renderer-wgpu` | Pure Rust + WGPU renderer (tile, terrain, vector pipelines) |
-| `rustial-renderer-bevy` | Bevy Engine renderer (behaviour-identical to WGPU) |
+| `rustial-renderer-bevy` | Bevy Engine renderer, driven by the same engine output as WGPU (see [remaining parity gaps](docs/roadmap.md#2-renderer-parity-gaps--partial)) |
 | `rustial-renderer-scena` | [Scena](https://github.com/johannesPettersson80/scena) scene-graph renderer |
 | `rustial` | Public API — thin wrapper, `MapBuilder`, re-exports |
 
@@ -42,7 +43,14 @@ rustial = { version = "0.9.2", features = ["gltf", "obj"] }
 ```
 
 Rustial uses the stock crates.io `wgpu`, `naga` and Bevy crates; no `[patch]`
-section is required.
+section is required. These problems in stock wgpu 30 and Bevy 0.20 are not
+worked around:
+
+- On DX12, shaders that copy `vertex_index` or `instance_index` into a variable
+  apply the draw's base offset twice (fixed in Naga 31).
+- The Bevy renderer may not recover after the GPU device is lost.
+- On WebGL2, BGRA8 images fail to upload; create your images as RGBA8.
+- Bevy may log a one-time unresolved-import warning for `mesh_bindings`.
 
 - For Bevy apps, use Bevy 0.20 (Rust 1.97.1 or newer), enable `bevy-renderer`
   with `bevy-zstd-c` or `bevy-zstd-rust` (optionally with
@@ -89,6 +97,28 @@ local-scale maps and set an application-specific HTTP user agent; see
 | `obj` | | OBJ 3D model loading |
 | `disk-cache` | | On-disk tile cache |
 
+## Examples
+
+Bevy and WGPU examples build by default:
+
+```bash
+cargo run -p rustial-examples --bin bevy_basic
+```
+
+| Example | Shows |
+|---|---|
+| `bevy_basic`, `wgpu_basic` | Minimal map in each renderer. |
+| `bevy_camera_switch` | Switching camera mode at runtime. |
+| `bevy_flyto` | `fly_to` camera animation. |
+| `bevy_terrain`, `wgpu_winit_terrain` | Terrain from real elevation data. |
+| `bevy_flyto_terrain`, `bevy_flyto_terrain_ground`, `bevy_flyto_terrain_notile` | Camera flights over terrain. |
+| `bevy_viz`, `wgpu_viz` | Visualization overlays. |
+| `bevy_geojson_overlay` | Spatial overlays on the basemap. |
+| `bevy_network_gpkg -- <file.gpkg>` | The first layer of your GeoPackage. |
+| `bevy_model_placement -- <model.glb>` | Importing and placing a 3D model. |
+| `wgpu_offline_tiles -- [tile_dir]` | A custom tile source reading local `{z}/{x}/{y}.png` files. |
+| `scena_basic`, `scena_flyto` | Scena rendering; add `--no-default-features --features scena-examples`. |
+
 ## Documentation
 
 | Document | Description |
@@ -109,6 +139,7 @@ local-scale maps and set an application-specific HTTP user agent; see
 ```bash
 cargo build -p rustial             # WGPU facade
 cargo test -p rustial-engine -p rustial-renderer-wgpu --all-features -j 1
+cargo test -p rustial-renderer-bevy --lib --test host_api --test plugin_startup --test shader_sources --test parity_test -j 1
 cargo test -p rustial --no-default-features --features bevy-renderer,wgpu-renderer -j 1
 cargo test -p rustial --no-default-features --features scena-renderer,wgpu-renderer -j 1
 cargo fmt --all -- --check

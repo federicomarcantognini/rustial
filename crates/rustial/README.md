@@ -7,7 +7,24 @@ Scientific-grade 2.5D geospatial map library for Rust.
 - WGS-84 geodetic coordinates with Web Mercator projection and reusable CRS metadata/reprojection
 - 2.5D camera with orthographic and perspective modes
 - Cross-platform rendering via WGPU (Vulkan, Metal, DX12, WebGPU)
-- Optional Bevy Engine integration
+- Optional Bevy Engine 0.20 integration, including WebGL2 in browsers
+- Optional [Scena](https://github.com/johannesPettersson80/scena) scene-graph renderer
+
+## Installation
+
+Requires Rust 1.97.1 or newer.
+
+```toml
+[dependencies]
+rustial = "0.9.2"
+```
+
+For Bevy apps, enable `bevy-renderer` with `bevy-zstd-c` or `bevy-zstd-rust`:
+
+```toml
+[dependencies]
+rustial = { version = "0.9.2", default-features = false, features = ["bevy-zstd-c"] }
+```
 
 ## Quick Start
 
@@ -31,6 +48,7 @@ state.update();
 | `bevy-renderer` | no | Enables the Bevy renderer integration, without a zstd backend or tonemapping LUTs. |
 | `bevy-zstd-c` | no | Adds Bevy's C zstd backend and tonemapping/SMAA LUTs. |
 | `bevy-zstd-rust` | no | Adds Bevy's pure-Rust zstd backend and tonemapping/SMAA LUTs. |
+| `scena-renderer` | no | Enables the Scena scene-graph renderer integration. |
 | `geojson` | no | Enables GeoJSON vector file import through `rustial::data::open_dataset`, plus direct parsing support. |
 | `geopackage` | no | Enables GeoPackage vector layer import through `rustial::data::open_dataset`, with CRS/schema metadata, property projection, and WGS84/source-CRS spatial reads. |
 | `style-json` | no | Enables style-document parsing support. |
@@ -48,6 +66,6 @@ state.update();
 exposes EPSG/WKT/PROJ reprojection, and `rustial::math::LocalMetricFrame`
 converts geographic points to/from anchored ENU metres without a live map.
 
-See the [engine import and metre-frame guide](../rustial-engine/README.md#vector-dataset-import)
+See the [engine import and metre-frame guide](https://crates.io/crates/rustial-engine#vector-dataset-import)
 for examples, supported encodings, datum/vertical accuracy limits, and web
 build requirements.

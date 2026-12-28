@@ -56,6 +56,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Replaced code comments that cited a `docs/fix.md` that never existed with
   the reasoning itself, and fixed corrupted characters in several files.
 - Added the `style-json` flag to the README feature table.
+- The READMEs list the examples, the Scena renderer and the known upstream
+  limitations, no longer claim full Bevy/WGPU parity, and the crate READMEs no
+  longer link to files that are missing from crates.io.
 - `scripts/release.ps1 -Stage Validate` now runs the Bevy renderer tests, and
   outside GitHub Actions GPU tests fail instead of skipping when no adapter is
   available.

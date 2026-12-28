@@ -4,7 +4,7 @@
 //! tile images from a local directory rather than fetching them
 //! over HTTP.
 //!
-//! Run with: `cargo run -p rustial-examples --bin offline_tiles -- <tile_dir>`
+//! Run with: `cargo run -p rustial-examples --bin wgpu_offline_tiles -- <tile_dir>`
 //!
 //! The directory should be structured as `{base_path}/{z}/{x}/{y}.png`.
 //! If no directory is provided, the example uses a dummy 2x2 magenta
@@ -337,7 +337,7 @@ fn main() {
     let base_path = std::env::args().nth(1).map(PathBuf::from);
     if base_path.is_none() {
         eprintln!("No tile directory provided; using dummy magenta tiles.");
-        eprintln!("Usage: offline_tiles <path/to/tiles>");
+        eprintln!("Usage: wgpu_offline_tiles <path/to/tiles>");
     }
 
     let event_loop = EventLoop::new().expect("event loop");

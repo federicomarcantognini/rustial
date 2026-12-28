@@ -40,7 +40,7 @@ it retries the affected pipelines and the warning resolves itself.
 WebGL2 cannot upload BGRA8 textures. Rustial creates no BGRA8 images; hosts
 targeting WebGL2 must create their own images and raw textures as RGBA8.
 
-See the workspace README for project-level usage and release notes.
+Most applications should depend on the [`rustial`](https://crates.io/crates/rustial) facade crate instead.
 
 ## Symbol icons
 
@@ -89,8 +89,8 @@ viewport-local, plain-text credit panel. It follows built-in credits live,
 and deduplicates loaded host-source credits registered in `AttributionSources`,
 or accepts an explicit credits override. Providers requiring clickable links
 need a host-owned UI.
-See [tile providers and attribution](../../docs/guides/attribution-and-tile-sources.md)
-for metadata resolution, browser restrictions and viewport behavior.
+Browsers control the `User-Agent` header and may ignore or forbid a custom
+value.
 
 ## Custom Bevy layers
 
