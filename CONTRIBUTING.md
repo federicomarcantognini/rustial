@@ -60,8 +60,7 @@ in [RELEASING.md](RELEASING.md) and runs with
 | `rustial` | Public facade (thin wrapper + re-exports) |
 | `rustial-examples` | Example binaries (`bevy_*`, `wgpu_*`, `wgpu_winit_*`, `scena_*`) |
 
-`patches/` holds vendored wgpu, naga and Bevy crates with local fixes; read
-[patches/README.md](patches/README.md) before changing them.
+
 
 Feature flags are documented in the [README](README.md#feature-flags).
 

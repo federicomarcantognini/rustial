@@ -10,7 +10,7 @@ in the [validation log](archive/validation-log.md).
 | Item | State |
 |---|---|
 | Version | Rustial 0.9.1, released on GitHub as `v0.9.1`. |
-| crates.io | 0.9.1 published from tag `v0.9.1` (`rustial-engine`, `rustial-renderer-wgpu`, `rustial-renderer-bevy`, `rustial-renderer-scena`, `rustial`). Works with stock crates.io `wgpu`, `naga` and Bevy; the `patches/` overrides are optional hardening. |
+| crates.io | 0.9.1 published from tag `v0.9.1` (`rustial-engine`, `rustial-renderer-wgpu`, `rustial-renderer-bevy`, `rustial-renderer-scena`, `rustial`). Depends only on stock crates.io `wgpu`, `naga` and Bevy; no `[patch]` section. |
 | Toolchain | Rust 1.97.1 (MSRV), Bevy 0.20, WGPU 30.0.2. |
 | Release evidence | Each GitHub release carries the `scripts/release.ps1 -Stage Validate` record from `target/release-evidence/`. |
 | CI | GitHub Actions is blocked by an account billing problem; local release validation is currently the enforced gate. |
@@ -36,8 +36,9 @@ sprite crops and can draw dim copies when scene depth hides a pinned label.
 Bevy accepts loaded texture handles; WGPU accepts decoded RGBA images. Hosts
 load style sprite assets and register their resolved IDs.
 
-## Vendored patches
+## Dependencies
 
-The root `patches/` directory carries Rustial's renderer fixes to `wgpu`,
-`naga`, `bevy_render` and `bevy_pbr`. See [patches/README.md](../patches/README.md) for what
-each patch changes and which consumers need it.
+Rustial depends only on stock crates.io crates. Fixes still waiting upstream
+(Naga HLSL base-instance offset on DX12, Bevy GPU device-loss recovery, WebGL2
+BGRA uploads and `mesh_bindings` load order) are not carried in this
+repository.

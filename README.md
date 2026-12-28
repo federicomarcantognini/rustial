@@ -41,43 +41,14 @@ available versions and breaking changes.
 rustial = { version = "0.9.1", features = ["gltf", "obj"] }
 ```
 
-Rustial builds and renders with the stock crates.io `wgpu`, `naga` and Bevy
-crates; no `[patch]` section is required.
-
-### Optional: hardened GPU dependencies
-
-The repository's [`patches/`](patches/README.md) directory carries fixes that
-are not yet upstream: a Naga HLSL fix for draws with a non-zero base instance
-on DX12, and Bevy changes that let an application recover from GPU device loss
-instead of panicking. Cargo never applies `[patch]` sections declared by
-dependencies, so an application that wants them must add this block itself,
-on the same tag as its `rustial` version:
-
-```toml
-[patch.crates-io]
-wgpu = { git = "https://github.com/federicomarcantognini/rustial.git", tag = "v0.9.1" }
-naga = { git = "https://github.com/federicomarcantognini/rustial.git", tag = "v0.9.1" }
-# Only with the `bevy-renderer` feature (Cargo warns about unused patches otherwise):
-bevy_render  = { git = "https://github.com/federicomarcantognini/rustial.git", tag = "v0.9.1" }
-bevy_pbr     = { git = "https://github.com/federicomarcantognini/rustial.git", tag = "v0.9.1" }
-```
-
-While the repository is private, Cargo must fetch it through the system `git`
-so your GitHub credentials are used. Add this to the application's
-`.cargo/config.toml`:
-
-```toml
-[net]
-git-fetch-with-cli = true
-```
+Rustial uses the stock crates.io `wgpu`, `naga` and Bevy crates; no `[patch]`
+section is required.
 
 - For Bevy apps, use Bevy 0.20 (Rust 1.97.1 or newer), enable `bevy-renderer`
   with `bevy-zstd-c` or `bevy-zstd-rust` (optionally with
   `default-features = false` to drop the standalone WGPU renderer), and add
   `RustialBevyPlugin`. The plugin owns the 3D camera; do not spawn another
   `Camera3d`.
-- If you use the patch block, change its tag together with the `rustial`
-  version when upgrading, and run `cargo update`.
 
 ## Quick Start
 

@@ -1,13 +1,6 @@
 [workspace]
 resolver = "2"
 default-members = ["crates/rustial-examples"]
-exclude = [
-    "patches/wgpu",
-    "patches/naga",
-    "patches/bevy_render",
-    "patches/bevy_pbr",
-]
-
 members = [
     "crates/rustial",
     "crates/rustial-engine",
@@ -88,9 +81,3 @@ opt-level = 3
 [profile.release]
 lto = "thin"
 codegen-units = 1
-
-[patch.crates-io]
-wgpu = { path = "patches/wgpu" }
-naga = { path = "patches/naga" }
-bevy_render = { path = "patches/bevy_render" }
-bevy_pbr = { path = "patches/bevy_pbr" }

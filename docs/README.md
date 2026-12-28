@@ -27,7 +27,6 @@
 | [GPU test tiers](development/gpu-test-tiers.md) | Which GPU tests are required, flaky-with-owner or allowed to skip. |
 | [CONTRIBUTING.md](../CONTRIBUTING.md) | Workflow, testing and code style. |
 | [RELEASING.md](../RELEASING.md) | Release stages and publish order. |
-| [patches/README.md](../patches/README.md) | Vendored dependency patches. |
 
 ## Migrations
 
