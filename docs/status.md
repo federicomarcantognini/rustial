@@ -38,7 +38,7 @@ load style sprite assets and register their resolved IDs.
 
 ## Dependencies
 
-Rustial depends only on stock crates.io crates. Fixes still waiting upstream
-(Naga HLSL base-instance offset on DX12, Bevy GPU device-loss recovery, WebGL2
-BGRA uploads and `mesh_bindings` load order) are not carried in this
-repository.
+Rustial depends only on stock crates.io crates. These known problems in
+stock wgpu 30 and Bevy 0.20 are therefore not worked around: the Naga HLSL
+base-instance offset on DX12 (fixed in Naga 31), Bevy GPU device-loss recovery,
+WebGL2 BGRA uploads and `mesh_bindings` load order.

@@ -17,7 +17,7 @@ rather than broad "done" labels.
 | Workstream | Remaining outcome | Status |
 |---|---|---|
 | Publication hygiene | 0.9.1 is published on crates.io from tag `v0.9.1`. Rustial depends only on stock crates.io crates. Keep the tag, changelog and crates.io version identical for every release. | `PARTIAL` |
-| Upstream fixes | Submit the Naga HLSL base-instance fix to `gfx-rs/wgpu`, and Bevy device-loss recovery plus the WebGL2 BGRA and `mesh_bindings` fixes to `bevyengine/bevy`. Rustial picks them up through normal version bumps. | `NEXT` |
+| Upstream fixes | None submitted yet. Propose the WebGL2 BGRA and `mesh_bindings` fixes, then the remaining device-loss gaps, to `bevyengine/bevy`, and a fallible `create_buffer_init` to `gfx-rs/wgpu`. The Naga HLSL base-instance bug is already fixed in Naga 31 and arrives when Bevy moves to wgpu 31. | `NEXT` |
 | Support-contract traceability | Link every remaining stable claim in the README and crate docs to a test, example or the support contract. | `NEXT` |
 | Public API panic policy | `MapBuilder::build()` documents its panic and `try_build()` returns the error. Audit the rest of the stable facade for undocumented panics. | `PARTIAL` |
 | GPU/headless reliability | WGPU headless tests are tiered and gated in CI ([GPU test tiers](development/gpu-test-tiers.md)). Tier the Bevy headless tests the same way. | `PARTIAL` |

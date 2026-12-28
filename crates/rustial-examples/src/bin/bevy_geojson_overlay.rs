@@ -23,8 +23,37 @@ use rustial::{
     RustialBevyPlugin, VectorLayer, VectorStyle,
 };
 
-/// GeoJSON network loaded from the workspace asset.
-const AREA_GEOJSON: &str = include_str!("../../../../assets/graph.geojson");
+/// Illustrative district outline.
+const DISTRICT_GEOJSON: &str = r#"{
+    "type": "Feature",
+    "properties": { "name": "District" },
+    "geometry": {
+        "type": "Polygon",
+        "coordinates": [[
+            [17.0290, 51.1118],
+            [17.0405, 51.1120],
+            [17.0410, 51.1080],
+            [17.0295, 51.1076],
+            [17.0290, 51.1118]
+        ]]
+    }
+}"#;
+
+/// Illustrative walking route through the district.
+const ROUTE_GEOJSON: &str = r#"{
+    "type": "Feature",
+    "properties": { "name": "Walking route" },
+    "geometry": {
+        "type": "LineString",
+        "coordinates": [
+            [17.0300, 51.1080],
+            [17.0318, 51.1096],
+            [17.0342, 51.1099],
+            [17.0366, 51.1106],
+            [17.0398, 51.1115]
+        ]
+    }
+}"#;
 
 /// GeoJSON points and multipoints for visible landmarks.
 const POINT_GEOJSON: &str = r#"{
@@ -145,13 +174,13 @@ fn inject_geojson_layers(mut state: ResMut<MapStateResource>) {
     push_geojson_layer(
         &mut state,
         "district-fill",
-        AREA_GEOJSON,
+        DISTRICT_GEOJSON,
         VectorStyle::fill([0.12, 0.55, 0.92, 0.28], [0.10, 0.32, 0.62, 0.95], 10.0),
     );
     push_geojson_layer(
         &mut state,
         "walking-route",
-        AREA_GEOJSON,
+        ROUTE_GEOJSON,
         VectorStyle::line([1.0, 0.55, 0.10, 0.95], 26.0).with_elevation_offset(5.0),
     );
     push_geojson_layer(

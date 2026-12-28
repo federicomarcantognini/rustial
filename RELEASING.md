@@ -36,6 +36,7 @@ core (engine + wgpu), the Bevy + wgpu column, and the scena + wgpu column:
 - `cargo build -p rustial-engine -p rustial-renderer-wgpu --all-features -j 1`
 - `cargo test -p rustial-engine -p rustial-renderer-wgpu --all-features -j 1 -- --test-threads=1`
 - `cargo clippy -p rustial-engine -p rustial-renderer-wgpu --all-features --all-targets -- -D warnings`
+- `cargo test -p rustial-renderer-bevy --lib --test host_api --test plugin_startup --test shader_sources --test parity_test -j 1 -- --test-threads=1`
 - `cargo test -p rustial --no-default-features --features bevy-renderer,wgpu-renderer,geojson,geopackage,shapefile,style-json,disk-cache,terrain-rgb,gltf,obj -j 1 -- --test-threads=1`
 - `cargo test -p rustial-examples --no-default-features --features bevy-examples,wgpu-examples -j 1 -- --test-threads=1`
 - `cargo clippy -p rustial --no-default-features --features bevy-renderer,wgpu-renderer,geojson,geopackage,shapefile,style-json,disk-cache,terrain-rgb,gltf,obj --all-targets -- -D warnings`

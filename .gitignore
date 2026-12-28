@@ -16,6 +16,12 @@ Thumbs.db
 # Build artifacts
 *.pdb
 
+# Real-world datasets must never be committed; tests generate synthetic data.
+/assets/
+*.gpkg
+*.shp
+*.dbf
+
 # SQLite/GeoPackage transient sidecars
 *.gpkg-shm
 *.gpkg-wal

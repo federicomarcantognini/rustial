@@ -13,38 +13,43 @@ use rustial_engine::data::{
 use rustial_engine::{CrsInfo, Geometry};
 use wasm_bindgen_test::wasm_bindgen_test;
 
-const GPKG: &[u8] = include_bytes!("../../../assets/ped_nodes_v1_EPSG32637.gpkg");
+#[path = "../src/formats/geopackage_fixture.rs"]
+mod fixture;
 
 #[wasm_bindgen_test]
 fn uploaded_geopackage_reprojects_utm_to_wgs84() {
-    let dataset = open_dataset_from_bytes("upload.gpkg", GPKG.to_vec()).unwrap();
+    let dataset = open_dataset_from_bytes("upload.gpkg", fixture::nodes_bytes()).unwrap();
     assert_eq!(dataset.format(), DatasetFormat::GeoPackage);
     let layer = &dataset.layers()[0];
-    assert_eq!(layer.name, "ped_nodes");
-    assert_eq!(layer.crs.epsg_code(), Some(32637));
+    assert_eq!(layer.name, fixture::NODES_LAYER);
+    assert_eq!(layer.crs.epsg_code(), Some(32633));
     let extent = layer.wgs84_bounds().unwrap().unwrap();
-    assert!(extent.west() > 36.0 && extent.east() < 42.0);
+    assert!(extent.west() > 12.0 && extent.east() < 18.0);
 
-    let collection = dataset.read_layer("ped_nodes").unwrap();
-    assert_eq!(collection.len(), 716);
-    assert!(collection.features[0].property("NAME").is_some());
+    let collection = dataset.read_layer(fixture::NODES_LAYER).unwrap();
+    assert_eq!(collection.len(), fixture::NODE_COUNT);
+    assert!(collection.features[0].property("name").is_some());
     let Geometry::Point(point) = &collection.features[0].geometry else {
         panic!("Point expected");
     };
     assert!(point.coord.lat > 0.0 && point.coord.lat < 84.0);
-    assert!(point.coord.lon > 36.0 && point.coord.lon < 42.0);
+    assert!(point.coord.lon > 12.0 && point.coord.lon < 18.0);
 }
 
 #[wasm_bindgen_test]
 fn uploaded_geopackage_honours_crs_override() {
     let options = OpenOptions {
-        source_crs: Some(CrsInfo::from_epsg(32636).unwrap()),
+        source_crs: Some(CrsInfo::from_epsg(32632).unwrap()),
         ..Default::default()
     };
     let dataset =
-        open_dataset_from_bytes_with_options("upload.gpkg", GPKG.to_vec(), options).unwrap();
-    assert_eq!(dataset.layers()[0].crs.epsg_code(), Some(32636));
-    assert_eq!(dataset.read_layer("ped_nodes").unwrap().len(), 716);
+        open_dataset_from_bytes_with_options("upload.gpkg", fixture::nodes_bytes(), options)
+            .unwrap();
+    assert_eq!(dataset.layers()[0].crs.epsg_code(), Some(32632));
+    assert_eq!(
+        dataset.read_layer(fixture::NODES_LAYER).unwrap().len(),
+        fixture::NODE_COUNT
+    );
 }
 
 #[wasm_bindgen_test]

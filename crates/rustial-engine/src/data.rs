@@ -2086,7 +2086,7 @@ mod shapefile_dataset_tests {
 
     fn write_point_shapefile(path: &Path) {
         let table = shapefile::dbase::TableWriterBuilder::new()
-            .add_character_field(shapefile::dbase::FieldName::try_from("NAME").unwrap(), 32)
+            .add_character_field(shapefile::dbase::FieldName::try_from("name").unwrap(), 32)
             .add_numeric_field(
                 shapefile::dbase::FieldName::try_from("VALUE").unwrap(),
                 18,
@@ -2096,7 +2096,7 @@ mod shapefile_dataset_tests {
 
         let mut first = shapefile::dbase::Record::default();
         first.insert(
-            "NAME".to_owned(),
+            "name".to_owned(),
             shapefile::dbase::FieldValue::Character(Some("alpha".into())),
         );
         first.insert(
@@ -2109,7 +2109,7 @@ mod shapefile_dataset_tests {
 
         let mut second = shapefile::dbase::Record::default();
         second.insert(
-            "NAME".to_owned(),
+            "name".to_owned(),
             shapefile::dbase::FieldValue::Character(Some("beta".into())),
         );
         second.insert(
@@ -2138,7 +2138,7 @@ mod shapefile_dataset_tests {
         assert_eq!(layer.info().crs.epsg_code(), None);
         assert_eq!(layer.info().crs.definition, WGS84_PRJ);
         assert_eq!(layer.info().feature_count, 2);
-        assert!(layer.info().fields.iter().any(|field| field.name == "NAME"));
+        assert!(layer.info().fields.iter().any(|field| field.name == "name"));
         assert!(layer
             .info()
             .fields
@@ -2150,12 +2150,12 @@ mod shapefile_dataset_tests {
         );
 
         let projected = layer
-            .read_with_options(ReadOptions::with_limit(1).with_property_fields(["NAME"]))
+            .read_with_options(ReadOptions::with_limit(1).with_property_fields(["name"]))
             .unwrap();
         assert_eq!(projected.len(), 1);
         assert_eq!(
             projected.features[0]
-                .property("NAME")
+                .property("name")
                 .and_then(|value| value.as_str()),
             Some("alpha")
         );
@@ -2215,7 +2215,7 @@ mod shapefile_dataset_tests {
         assert_eq!(dataset.read_layer("site").unwrap().len(), 2);
         assert_eq!(
             dataset.read_layer("site").unwrap().features[0]
-                .property("NAME")
+                .property("name")
                 .and_then(PropertyValue::as_str),
             Some("alpha")
         );
@@ -2273,11 +2273,11 @@ mod shapefile_dataset_tests {
     fn cpg_cp1250_and_encoding_override_decode_polish_attributes() {
         let path = temp_path("shp");
         let table = shapefile::dbase::TableWriterBuilder::with_encoding(yore::code_pages::CP1250)
-            .add_character_field(shapefile::dbase::FieldName::try_from("NAME").unwrap(), 32);
+            .add_character_field(shapefile::dbase::FieldName::try_from("name").unwrap(), 32);
         let mut writer = shapefile::Writer::from_path(&path, table).unwrap();
         let mut record = shapefile::dbase::Record::default();
         record.insert(
-            "NAME".into(),
+            "name".into(),
             shapefile::dbase::FieldValue::Character(Some("Łódź".into())),
         );
         writer
@@ -2293,7 +2293,7 @@ mod shapefile_dataset_tests {
         let name = dataset.layers()[0].name.clone();
         assert_eq!(
             dataset.read_layer(&name).unwrap().features[0]
-                .property("NAME")
+                .property("name")
                 .and_then(PropertyValue::as_str),
             Some("Łódź")
         );
@@ -2302,7 +2302,7 @@ mod shapefile_dataset_tests {
         let dataset = open_dataset(&path).unwrap();
         assert_eq!(
             dataset.read_layer(&name).unwrap().features[0]
-                .property("NAME")
+                .property("name")
                 .and_then(PropertyValue::as_str),
             Some("Łódź")
         );
@@ -2320,7 +2320,7 @@ mod shapefile_dataset_tests {
         let dataset = open_shapefile_from_parts("encoded.shp", parts.clone(), options).unwrap();
         assert_eq!(
             dataset.read_layer("encoded").unwrap().features[0]
-                .property("NAME")
+                .property("name")
                 .and_then(PropertyValue::as_str),
             Some("Łódź")
         );
@@ -2625,22 +2625,38 @@ mod memory_filter_tests {
 #[cfg(feature = "geopackage")]
 mod tests {
     use super::*;
+    use crate::formats::geopackage_fixture::{self as fixture, TempGeoPackage};
     use crate::geometry::Geometry;
 
-    fn asset_path(name: &str) -> PathBuf {
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!("../../assets/{name}"))
+    fn open_nodes() -> (TempGeoPackage, Dataset) {
+        open_fixture(&fixture::nodes_bytes())
+    }
+
+    fn open_edges() -> (TempGeoPackage, Dataset) {
+        open_fixture(&fixture::edges_bytes())
+    }
+
+    fn open_fixture(bytes: &[u8]) -> (TempGeoPackage, Dataset) {
+        let file = TempGeoPackage::new(bytes);
+        let dataset = open_dataset(file.path()).unwrap();
+        (file, dataset)
+    }
+
+    fn filter_bounds() -> SourceBounds {
+        let [min_x, min_y, max_x, max_y] = fixture::FILTER_BOUNDS;
+        SourceBounds::new(min_x, min_y, max_x, max_y)
     }
 
     #[test]
     fn open_dataset_discovers_geopackage_layers() {
-        let dataset = open_dataset(asset_path("ped_edges_v2_EPSG32637.gpkg")).unwrap();
+        let (_file, dataset) = open_edges();
         assert_eq!(dataset.format(), DatasetFormat::GeoPackage);
         assert_eq!(dataset.layers().len(), 1);
 
-        let layer = dataset.layer("ped_edges.gpkg").unwrap();
+        let layer = dataset.layer(fixture::EDGES_LAYER).unwrap();
         assert_eq!(layer.info().geometry_type, GeometryType::MultiLineString);
-        assert_eq!(layer.info().feature_count, 4773);
-        assert_eq!(layer.info().crs.epsg_code(), Some(32637));
+        assert_eq!(layer.info().feature_count, fixture::EDGE_COUNT);
+        assert_eq!(layer.info().crs.epsg_code(), Some(32633));
         assert!(layer
             .info()
             .fields
@@ -2649,35 +2665,31 @@ mod tests {
         assert_eq!(
             layer.info().source_bounds,
             Some(SourceBounds::new(
-                0.0,
-                0.0,
-                1.0,
-                1.0
+                fixture::BOUNDS[0],
+                fixture::BOUNDS[1],
+                fixture::BOUNDS[2],
+                fixture::BOUNDS[3]
             ))
         );
     }
 
     #[test]
     fn opens_uploaded_geopackage_bytes_and_reads_layer() {
-        let bytes = std::fs::read(asset_path("ped_nodes_v1_EPSG32637.gpkg")).unwrap();
-        let dataset =
-            open_geopackage_from_bytes("uploads/ped_nodes_v1_EPSG32637.gpkg", bytes).unwrap();
+        let bytes = fixture::nodes_bytes();
+        let dataset = open_geopackage_from_bytes("uploads/nodes.gpkg", bytes).unwrap();
 
-        assert_eq!(
-            dataset.path(),
-            Path::new("uploads/ped_nodes_v1_EPSG32637.gpkg")
-        );
+        assert_eq!(dataset.path(), Path::new("uploads/nodes.gpkg"));
         assert_eq!(dataset.format(), DatasetFormat::GeoPackage);
         assert_eq!(dataset.layers().len(), 1);
-        assert_eq!(dataset.layers()[0].name, "ped_nodes");
+        assert_eq!(dataset.layers()[0].name, fixture::NODES_LAYER);
 
-        let collection = dataset.read_layer("ped_nodes").unwrap();
-        assert_eq!(collection.len(), 716);
-        assert!(collection.features[0].property("NAME").is_some());
+        let collection = dataset.read_layer(fixture::NODES_LAYER).unwrap();
+        assert_eq!(collection.len(), fixture::NODE_COUNT);
+        assert!(collection.features[0].property("name").is_some());
         match &collection.features[0].geometry {
             Geometry::Point(point) => {
                 assert!(point.coord.lat > 0.0 && point.coord.lat < 84.0);
-                assert!(point.coord.lon > 36.0 && point.coord.lon < 42.0);
+                assert!(point.coord.lon > 12.0 && point.coord.lon < 18.0);
             }
 
             geometry => panic!("expected Point, got {}", geometry.type_name()),
@@ -2686,16 +2698,16 @@ mod tests {
 
     #[test]
     fn generic_uploaded_geopackage_uses_wkt_without_epsg_metadata() {
-        let bytes = std::fs::read(asset_path("ped_nodes_v1_EPSG32637.gpkg")).unwrap();
+        let bytes = fixture::nodes_bytes();
         let mut connection = rusqlite::Connection::open_in_memory().unwrap();
         connection
             .deserialize_read_exact(rusqlite::MAIN_DB, bytes.as_slice(), bytes.len(), false)
             .unwrap();
-        let wkt = crs_definitions::EPSG_32637
+        let wkt = crs_definitions::EPSG_32633
             .wkt
-            .replace(",AUTHORITY[\"EPSG\",\"32637\"]", "");
+            .replace(",AUTHORITY[\"EPSG\",\"32633\"]", "");
         connection.execute(
-            "update gpkg_spatial_ref_sys set organization = 'NONE', organization_coordsys_id = 0, definition = ? where srs_id = 32637",
+            "update gpkg_spatial_ref_sys set organization = 'NONE', organization_coordsys_id = 0, definition = ? where srs_id = 32633",
             [&wkt],
         ).unwrap();
         let bytes = connection.serialize(rusqlite::MAIN_DB).unwrap().to_vec();
@@ -2703,34 +2715,43 @@ mod tests {
         assert_eq!(dataset.layers()[0].crs.epsg_code(), None);
         let extent = dataset.layers()[0].wgs84_bounds().unwrap().unwrap();
         assert!(extent.south() > 0.0 && extent.north() < 84.0);
-        assert!(extent.west() > 36.0 && extent.east() < 42.0);
-        assert_eq!(dataset.read_layer("ped_nodes").unwrap().len(), 716);
+        assert!(extent.west() > 12.0 && extent.east() < 18.0);
+        assert_eq!(
+            dataset.read_layer(fixture::NODES_LAYER).unwrap().len(),
+            fixture::NODE_COUNT
+        );
         let options = OpenOptions {
-            source_crs: Some(CrsInfo::from_epsg(32636).unwrap()),
+            source_crs: Some(CrsInfo::from_epsg(32632).unwrap()),
             ..Default::default()
         };
         let dataset =
             open_dataset_from_bytes_with_options("override.gpkg", bytes, options).unwrap();
-        assert_eq!(dataset.layers()[0].crs.epsg_code(), Some(32636));
-        assert_eq!(dataset.layers()[0].crs.srs_id, 32637);
-        assert_eq!(dataset.read_layer("ped_nodes").unwrap().len(), 716);
+        assert_eq!(dataset.layers()[0].crs.epsg_code(), Some(32632));
+        assert_eq!(dataset.layers()[0].crs.srs_id, 32633);
+        assert_eq!(
+            dataset.read_layer(fixture::NODES_LAYER).unwrap().len(),
+            fixture::NODE_COUNT
+        );
 
-        const WKT2: &str = r#"PROJCRS["WGS 84 / UTM zone 37N",BASEGEOGCRS["WGS 84",DATUM["World Geodetic System 1984",ELLIPSOID["WGS 84",6378137,298.257223563,LENGTHUNIT["metre",1]]],PRIMEM["Greenwich",0,ANGLEUNIT["degree",0.0174532925199433]],ID["EPSG",4326]],CONVERSION["UTM zone 37N",METHOD["Transverse Mercator",ID["EPSG",9807]],PARAMETER["Latitude of natural origin",0,ANGLEUNIT["degree",0.0174532925199433],ID["EPSG",8801]],PARAMETER["Longitude of natural origin",39,ANGLEUNIT["degree",0.0174532925199433],ID["EPSG",8802]],PARAMETER["Scale factor at natural origin",0.9996,SCALEUNIT["unity",1],ID["EPSG",8805]],PARAMETER["False easting",500000,LENGTHUNIT["metre",1],ID["EPSG",8806]],PARAMETER["False northing",0,LENGTHUNIT["metre",1],ID["EPSG",8807]]],CS[Cartesian,2],AXIS["(E)",east,ORDER[1],LENGTHUNIT["metre",1]],AXIS["(N)",north,ORDER[2],LENGTHUNIT["metre",1]]]"#;
+        const WKT2: &str = r#"PROJCRS["WGS 84 / UTM zone 33N",BASEGEOGCRS["WGS 84",DATUM["World Geodetic System 1984",ELLIPSOID["WGS 84",6378137,298.257223563,LENGTHUNIT["metre",1]]],PRIMEM["Greenwich",0,ANGLEUNIT["degree",0.0174532925199433]],ID["EPSG",4326]],CONVERSION["UTM zone 33N",METHOD["Transverse Mercator",ID["EPSG",9807]],PARAMETER["Latitude of natural origin",0,ANGLEUNIT["degree",0.0174532925199433],ID["EPSG",8801]],PARAMETER["Longitude of natural origin",15,ANGLEUNIT["degree",0.0174532925199433],ID["EPSG",8802]],PARAMETER["Scale factor at natural origin",0.9996,SCALEUNIT["unity",1],ID["EPSG",8805]],PARAMETER["False easting",500000,LENGTHUNIT["metre",1],ID["EPSG",8806]],PARAMETER["False northing",0,LENGTHUNIT["metre",1],ID["EPSG",8807]]],CS[Cartesian,2],AXIS["(E)",east,ORDER[1],LENGTHUNIT["metre",1]],AXIS["(N)",north,ORDER[2],LENGTHUNIT["metre",1]]]"#;
         connection
             .execute(
                 "alter table gpkg_spatial_ref_sys add column definition_12_063 text",
                 [],
             )
             .unwrap();
-        connection.execute("update gpkg_spatial_ref_sys set definition = 'undefined', definition_12_063 = ? where srs_id = 32637", [WKT2]).unwrap();
+        connection.execute("update gpkg_spatial_ref_sys set definition = 'undefined', definition_12_063 = ? where srs_id = 32633", [WKT2]).unwrap();
         let dataset = open_dataset_from_bytes(
             "wkt2.gpkg",
             connection.serialize(rusqlite::MAIN_DB).unwrap().to_vec(),
         )
         .unwrap();
         assert!(dataset.layers()[0].crs.definition.starts_with("PROJCRS["));
-        assert_eq!(dataset.read_layer("ped_nodes").unwrap().len(), 716);
-        assert!(dataset.layers()[0].wgs84_bounds().unwrap().unwrap().west() > 36.0);
+        assert_eq!(
+            dataset.read_layer(fixture::NODES_LAYER).unwrap().len(),
+            fixture::NODE_COUNT
+        );
+        assert!(dataset.layers()[0].wgs84_bounds().unwrap().unwrap().west() > 12.0);
     }
 
     #[test]
@@ -2741,20 +2762,20 @@ mod tests {
 
     #[test]
     fn read_layer_through_unified_api() {
-        let dataset = open_dataset(asset_path("ped_nodes_v1_EPSG32637.gpkg")).unwrap();
-        let collection = dataset.read_layer("ped_nodes").unwrap();
-        assert_eq!(collection.len(), 716);
+        let (_file, dataset) = open_nodes();
+        let collection = dataset.read_layer(fixture::NODES_LAYER).unwrap();
+        assert_eq!(collection.len(), fixture::NODE_COUNT);
 
         let feature = collection.features.first().unwrap();
-        assert!(feature.property("NAME").is_some());
-        let fields = &dataset.layer("ped_nodes").unwrap().info().fields;
+        assert!(feature.property("name").is_some());
+        let fields = &dataset.layer(fixture::NODES_LAYER).unwrap().info().fields;
         assert!(fields.iter().any(|field| field.name == "fid"));
-        assert!(fields.iter().any(|field| field.name == "NAME"));
+        assert!(fields.iter().any(|field| field.name == "name"));
         assert!(fields.iter().all(|field| field.name != "geom"));
         match &feature.geometry {
             Geometry::Point(point) => {
                 assert!(point.coord.lat > 0.0 && point.coord.lat < 84.0);
-                assert!(point.coord.lon > 36.0 && point.coord.lon < 42.0);
+                assert!(point.coord.lon > 12.0 && point.coord.lon < 18.0);
             }
             geometry => panic!("expected Point, got {}", geometry.type_name()),
         }
@@ -2762,16 +2783,16 @@ mod tests {
 
     #[test]
     fn read_layer_with_property_fields_projects_attributes() {
-        let dataset = open_dataset(asset_path("ped_nodes_v1_EPSG32637.gpkg")).unwrap();
+        let (_file, dataset) = open_nodes();
         let collection = dataset
             .read_layer_with_options(
-                "ped_nodes",
-                ReadOptions::with_limit(1).with_property_fields(["NAME"]),
+                fixture::NODES_LAYER,
+                ReadOptions::with_limit(1).with_property_fields(["name"]),
             )
             .unwrap();
 
         let feature = collection.features.first().unwrap();
-        assert!(feature.property("NAME").is_some());
+        assert!(feature.property("name").is_some());
         assert!(feature.property("fid").is_none());
         match &feature.geometry {
             Geometry::Point(point) => assert!(point.coord.lat.is_finite()),
@@ -2781,8 +2802,8 @@ mod tests {
 
     #[test]
     fn read_layer_batches_are_lazy_and_ordered() {
-        let dataset = open_dataset(asset_path("ped_edges_v2_EPSG32637.gpkg")).unwrap();
-        let layer = dataset.layer("ped_edges.gpkg").unwrap();
+        let (_file, dataset) = open_edges();
+        let layer = dataset.layer(fixture::EDGES_LAYER).unwrap();
         let options = ReadOptions::with_limit(5).with_batch_size(2);
         let batches: Vec<FeatureBatch> = layer
             .read_batches(options)
@@ -2801,11 +2822,11 @@ mod tests {
 
     #[test]
     fn read_layer_batches_preserve_property_projection() {
-        let dataset = open_dataset(asset_path("ped_nodes_v1_EPSG32637.gpkg")).unwrap();
-        let layer = dataset.layer("ped_nodes").unwrap();
+        let (_file, dataset) = open_nodes();
+        let layer = dataset.layer(fixture::NODES_LAYER).unwrap();
         let options = ReadOptions::with_limit(2)
             .with_batch_size(1)
-            .with_property_fields(["NAME"]);
+            .with_property_fields(["name"]);
         let batches: Vec<FeatureBatch> = layer
             .read_batches(options)
             .unwrap()
@@ -2815,44 +2836,39 @@ mod tests {
         assert_eq!(batches.len(), 2);
         for batch in batches {
             let feature = batch.features.features.first().unwrap();
-            assert!(feature.property("NAME").is_some());
+            assert!(feature.property("name").is_some());
             assert!(feature.property("fid").is_none());
         }
     }
 
     #[test]
     fn read_layer_with_source_bounds_spatially_filters() {
-        let dataset = open_dataset(asset_path("ped_nodes_v1_EPSG32637.gpkg")).unwrap();
-        let layer = dataset.layer("ped_nodes").unwrap();
-        let collection =
-            layer
-                .read_with_options(ReadOptions::default().with_source_bounds(SourceBounds::new(
-                    0.0, 0.0, 1.0, 1.0,
-                )))
-                .unwrap();
+        let (_file, dataset) = open_nodes();
+        let layer = dataset.layer(fixture::NODES_LAYER).unwrap();
+        let collection = layer
+            .read_with_options(ReadOptions::default().with_source_bounds(filter_bounds()))
+            .unwrap();
 
-        assert!(!collection.is_empty());
-        assert!(collection.len() < layer.info().feature_count);
+        assert_eq!(collection.len(), fixture::FILTERED_NODE_COUNT);
     }
 
     #[test]
     fn read_layer_with_wgs84_bounds_spatially_filters() {
-        let dataset = open_dataset(asset_path("ped_nodes_v1_EPSG32637.gpkg")).unwrap();
-        let layer = dataset.layer("ped_nodes").unwrap();
-        let source_bounds = SourceBounds::new(0.0, 0.0, 1.0, 1.0);
+        let (_file, dataset) = open_nodes();
+        let layer = dataset.layer(fixture::NODES_LAYER).unwrap();
+        let source_bounds = filter_bounds();
         let wgs84_bounds = wgs84_bounds_for_source_bounds(&layer.info().crs, source_bounds);
         let collection = layer
             .read_with_options(ReadOptions::default().with_wgs84_bounds(wgs84_bounds))
             .unwrap();
 
-        assert!(!collection.is_empty());
-        assert!(collection.len() < layer.info().feature_count);
+        assert_eq!(collection.len(), fixture::FILTERED_NODE_COUNT);
     }
 
     #[test]
     fn read_layer_batches_accept_source_bounds() {
-        let dataset = open_dataset(asset_path("ped_edges_v2_EPSG32637.gpkg")).unwrap();
-        let layer = dataset.layer("ped_edges.gpkg").unwrap();
+        let (_file, dataset) = open_edges();
+        let layer = dataset.layer(fixture::EDGES_LAYER).unwrap();
         let options = ReadOptions::with_limit(5)
             .with_batch_size(2)
             .with_source_bounds(layer.info().source_bounds.unwrap());
@@ -2870,10 +2886,10 @@ mod tests {
 
     #[test]
     fn read_layer_rejects_invalid_source_bounds() {
-        let dataset = open_dataset(asset_path("ped_nodes_v1_EPSG32637.gpkg")).unwrap();
+        let (_file, dataset) = open_nodes();
         let error = dataset
             .read_layer_with_options(
-                "ped_nodes",
+                fixture::NODES_LAYER,
                 ReadOptions::default().with_source_bounds(SourceBounds::new(1.0, 0.0, 0.0, 1.0)),
             )
             .unwrap_err();
@@ -2883,10 +2899,10 @@ mod tests {
 
     #[test]
     fn read_layer_rejects_invalid_wgs84_bounds() {
-        let dataset = open_dataset(asset_path("ped_nodes_v1_EPSG32637.gpkg")).unwrap();
+        let (_file, dataset) = open_nodes();
         let error = dataset
             .read_layer_with_options(
-                "ped_nodes",
+                fixture::NODES_LAYER,
                 ReadOptions::default()
                     .with_wgs84_bounds(GeoBounds::from_coords(1.0, 0.0, 0.0, 1.0)),
             )
@@ -2897,10 +2913,10 @@ mod tests {
 
     #[test]
     fn read_layer_rejects_unknown_property_field() {
-        let dataset = open_dataset(asset_path("ped_nodes_v1_EPSG32637.gpkg")).unwrap();
+        let (_file, dataset) = open_nodes();
         let error = dataset
             .read_layer_with_options(
-                "ped_nodes",
+                fixture::NODES_LAYER,
                 ReadOptions::default().with_property_fields(["missing_field"]),
             )
             .unwrap_err();
@@ -2913,17 +2929,17 @@ mod tests {
 
     #[test]
     fn read_layer_rejects_duplicate_property_fields() {
-        let dataset = open_dataset(asset_path("ped_nodes_v1_EPSG32637.gpkg")).unwrap();
+        let (_file, dataset) = open_nodes();
         let error = dataset
             .read_layer_with_options(
-                "ped_nodes",
-                ReadOptions::default().with_property_fields(["NAME", "NAME"]),
+                fixture::NODES_LAYER,
+                ReadOptions::default().with_property_fields(["name", "name"]),
             )
             .unwrap_err();
 
         assert!(matches!(
             error,
-            DataError::DuplicatePropertyField { field } if field == "NAME"
+            DataError::DuplicatePropertyField { field } if field == "name"
         ));
     }
 
@@ -2952,19 +2968,22 @@ mod tests {
 
     #[test]
     fn read_all_layers_uses_layer_names() {
-        let dataset = open_dataset(asset_path("ped_nodes_v1_EPSG32637.gpkg")).unwrap();
+        let (_file, dataset) = open_nodes();
         let collections = dataset.read_all_layers().unwrap();
-        assert_eq!(collections["ped_nodes"].len(), 716);
+        assert_eq!(collections[fixture::NODES_LAYER].len(), fixture::NODE_COUNT);
     }
 
     #[test]
     fn offset_read_starts_after_skipped_rows() {
-        let dataset = open_dataset(asset_path("ped_nodes_v1_EPSG32637.gpkg")).unwrap();
+        let (_file, dataset) = open_nodes();
         let first = dataset
-            .read_layer_with_options("ped_nodes", ReadOptions::with_limit(1))
+            .read_layer_with_options(fixture::NODES_LAYER, ReadOptions::with_limit(1))
             .unwrap();
         let second = dataset
-            .read_layer_with_options("ped_nodes", ReadOptions::with_limit(1).with_offset(1))
+            .read_layer_with_options(
+                fixture::NODES_LAYER,
+                ReadOptions::with_limit(1).with_offset(1),
+            )
             .unwrap();
 
         assert_ne!(

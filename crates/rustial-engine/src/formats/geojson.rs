@@ -545,21 +545,37 @@ impl CoordinateParser {
     }
 }
 
+/// Synthetic GeoJSON network of `count` two-point lines with zero altitude.
+#[cfg(test)]
+pub(crate) fn synthetic_line_network(count: usize) -> String {
+    let features: Vec<String> = (0..count)
+        .map(|index| {
+            let lon = 17.0 + (index % 100) as f64 * 0.001;
+            let lat = 51.1 + (index / 100) as f64 * 0.001;
+            format!(
+                r#"{{"type":"Feature","properties":{{"uid":"L{index}"}},"geometry":{{"type":"LineString","coordinates":[[{lon},{lat},0.0],[{},{lat},0.0]]}}}}"#,
+                lon + 0.0008
+            )
+        })
+        .collect();
+    format!(
+        r#"{{"type":"FeatureCollection","features":[{}]}}"#,
+        features.join(",")
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::time::{Duration, Instant};
 
     #[test]
-    fn parse_graph_geojson_asset_under_two_seconds() {
+    fn parse_large_line_network_under_two_seconds() {
+        let input = synthetic_line_network(25_000);
         let started = Instant::now();
-        let input = std::fs::read_to_string(
-            std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets/graph.geojson"),
-        )
-        .unwrap();
         let collection = parse_geojson(&input).unwrap();
-        assert!(!collection.is_empty());
-        assert!(collection.total_coords() > 0);
+        assert_eq!(collection.len(), 25_000);
+        assert_eq!(collection.total_coords(), 50_000);
         assert!(started.elapsed() < Duration::from_secs(2));
     }
 

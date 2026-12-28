@@ -45,9 +45,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   renders and passes its tests with stock crates.io `wgpu`, `naga` and Bevy,
   and the workspace has no `[patch.crates-io]` section. Remove the Rustial
   `wgpu`, `naga`, `bevy_render` and `bevy_pbr` lines from your
-  `[patch.crates-io]` block. The fixes they carried (Naga DX12 HLSL
-  base-instance offset, Bevy device-loss recovery, WebGL2 BGRA uploads and
-  `mesh_bindings` load order) are being submitted upstream.
+  `[patch.crates-io]` block. See "Known limitations" for what they covered.
 - The release scripts and `RELEASING.md` publish `rustial-renderer-scena`
   before `rustial`, which depends on it.
 - The release contract fails when `docs/status.md` or `docs/roadmap.md`
@@ -58,6 +56,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Replaced code comments that cited a `docs/fix.md` that never existed with
   the reasoning itself, and fixed corrupted characters in several files.
 - Added the `style-json` flag to the README feature table.
+- `scripts/release.ps1 -Stage Validate` now runs the Bevy renderer tests, and
+  outside GitHub Actions GPU tests fail instead of skipping when no adapter is
+  available.
+
+### Removed
+- The `assets/` test datasets. Tests now generate synthetic data, and the
+  `bevy_network_gpkg` example takes the GeoPackage to open as an argument.
+
+### Known limitations
+Applications that used the `patches/` overrides lose these fixes, which stock
+wgpu 30 and Bevy 0.20 do not include:
+- On DX12, shaders that copy `vertex_index` or `instance_index` into a variable
+  apply the draw's base offset twice. Fixed upstream in Naga 31.
+- The Bevy renderer may not recover after the GPU device is lost.
+- On WebGL2, BGRA8 images fail to upload; use RGBA8 images instead.
+- Bevy may log a one-time unresolved-import warning for `mesh_bindings`.
 
 ## [0.9.1] - 2026-12-27
 
@@ -387,8 +401,8 @@ release is available as a Git tag, not on crates.io.
   ran against hard-coded fallback rows. The debug HUD can still write CSV
   captures.
 - Stale `docs/reconciliation-plan.md`, the copied upstream `docs/scena/`
-  guides, and the committed SQLite `-shm`/`-wal` sidecars of
-  `assets/Network.gpkg` (its WAL was empty; sidecars are now ignored).
+  guides, and the committed SQLite `-shm`/`-wal` sidecars
+  (sidecars are now ignored).
 
 ## [0.3.0] - 2026-12-12
 

@@ -1,4 +1,6 @@
-//! Bevy app that renders the first layer from `assets/Network.gpkg`.
+//! Bevy app that renders the first layer of a GeoPackage.
+//!
+//! Run with: `cargo run -p rustial-examples --bin bevy_network_gpkg -- <file.gpkg>`
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use bevy::prelude::*;
@@ -8,24 +10,35 @@ use rustial::{
 };
 use std::{error::Error, io, path::PathBuf};
 
-const CENTER: (f64, f64) = (51.1, 17.0);
-
 fn main() -> Result<(), Box<dyn Error>> {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets/Network.gpkg");
+    let path = std::env::args_os()
+        .nth(1)
+        .map(PathBuf::from)
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "usage: bevy_network_gpkg <file.gpkg>",
+            )
+        })?;
     let dataset = data::open_dataset(&path)?;
-    let layer_name = dataset
+    let layer = dataset
         .layers()
         .first()
-        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "GeoPackage has no layers"))?
-        .name
-        .clone();
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "GeoPackage has no layers"))?;
+    let layer_name = layer.name.clone();
+    let center = layer.wgs84_bounds()?.map_or((0.0, 0.0), |bounds| {
+        (
+            (bounds.south() + bounds.north()) / 2.0,
+            (bounds.west() + bounds.east()) / 2.0,
+        )
+    });
     let features = dataset.read_layer(&layer_name)?;
 
     App::new()
-        .add_plugins(default_plugins("rustial - Network.gpkg", (1440, 900)))
+        .add_plugins(default_plugins("rustial - GeoPackage", (1440, 900)))
         .insert_resource(GpkgLayer(Some((layer_name, features))))
         .insert_resource(RustialBevyConfig {
-            center: CENTER,
+            center,
             zoom: 15,
             pitch: Some(58.0),
             max_pitch: Some(82.0),

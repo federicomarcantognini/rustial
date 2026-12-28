@@ -900,6 +900,7 @@ fn bytes_to_hex(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::formats::geopackage_fixture::{self as fixture, TempGeoPackage};
 
     #[test]
     fn bundled_sqlite_meets_security_floor() {
@@ -911,32 +912,42 @@ mod tests {
         );
     }
 
-    fn asset_path(name: &str) -> PathBuf {
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!("../../assets/{name}"))
+    fn open_nodes() -> (TempGeoPackage, GeoPackageDataset) {
+        open_fixture(&fixture::nodes_bytes())
+    }
+
+    fn open_edges() -> (TempGeoPackage, GeoPackageDataset) {
+        open_fixture(&fixture::edges_bytes())
+    }
+
+    fn open_fixture(bytes: &[u8]) -> (TempGeoPackage, GeoPackageDataset) {
+        let file = TempGeoPackage::new(bytes);
+        let dataset = GeoPackageDataset::open(file.path()).unwrap();
+        (file, dataset)
     }
 
     #[test]
     fn discovers_supplied_geopackage_layers() {
-        let nodes = GeoPackageDataset::open(asset_path("ped_nodes_v1_EPSG32637.gpkg")).unwrap();
+        let (_nodes_file, nodes) = open_nodes();
         assert_eq!(nodes.layers().len(), 1);
-        let nodes_layer = nodes.layer("ped_nodes").unwrap();
+        let nodes_layer = nodes.layer(fixture::NODES_LAYER).unwrap();
         assert_eq!(nodes_layer.geometry_type, GeoPackageGeometryType::Point);
         assert_eq!(nodes_layer.geometry_column, "geom");
-        assert_eq!(nodes_layer.feature_count, 716);
-        assert_eq!(nodes_layer.crs.epsg_code(), Some(32637));
+        assert_eq!(nodes_layer.feature_count, fixture::NODE_COUNT);
+        assert_eq!(nodes_layer.crs.epsg_code(), Some(32633));
         assert!(nodes_layer.fields.iter().any(|field| field.name == "fid"));
-        assert!(nodes_layer.fields.iter().any(|field| field.name == "NAME"));
+        assert!(nodes_layer.fields.iter().any(|field| field.name == "name"));
         assert!(nodes_layer.fields.iter().all(|field| field.name != "geom"));
 
-        let edges = GeoPackageDataset::open(asset_path("ped_edges_v2_EPSG32637.gpkg")).unwrap();
+        let (_edges_file, edges) = open_edges();
         assert_eq!(edges.layers().len(), 1);
-        let edges_layer = edges.layer("ped_edges.gpkg").unwrap();
+        let edges_layer = edges.layer(fixture::EDGES_LAYER).unwrap();
         assert_eq!(
             edges_layer.geometry_type,
             GeoPackageGeometryType::MultiLineString
         );
-        assert_eq!(edges_layer.feature_count, 4773);
-        assert_eq!(edges_layer.crs.epsg_code(), Some(32637));
+        assert_eq!(edges_layer.feature_count, fixture::EDGE_COUNT);
+        assert_eq!(edges_layer.crs.epsg_code(), Some(32633));
         assert!(edges_layer
             .fields
             .iter()
@@ -945,46 +956,46 @@ mod tests {
 
     #[test]
     fn reads_nodes_with_attributes_and_wgs84_coords() {
-        let dataset = GeoPackageDataset::open(asset_path("ped_nodes_v1_EPSG32637.gpkg")).unwrap();
+        let (_file, dataset) = open_nodes();
         let collection = dataset
-            .read_layer_with_options("ped_nodes", ReadOptions::default())
+            .read_layer_with_options(fixture::NODES_LAYER, ReadOptions::default())
             .unwrap();
-        assert_eq!(collection.len(), 716);
-        assert!(collection.total_coords() >= 716);
+        assert_eq!(collection.len(), fixture::NODE_COUNT);
+        assert!(collection.total_coords() >= fixture::NODE_COUNT);
 
         let first_feature = collection.features.first().unwrap();
         assert!(first_feature.property("fid").is_some());
-        assert!(first_feature.property("NAME").is_some());
+        assert!(first_feature.property("name").is_some());
         match &first_feature.geometry {
-            Geometry::Point(point) => assert_coord_in_utm_37(point.coord),
+            Geometry::Point(point) => assert_coord_in_utm_33(point.coord),
             geometry => panic!("expected Point, got {}", geometry.type_name()),
         }
     }
 
     #[test]
     fn reads_projected_attributes() {
-        let dataset = GeoPackageDataset::open(asset_path("ped_nodes_v1_EPSG32637.gpkg")).unwrap();
+        let (_file, dataset) = open_nodes();
         let collection = dataset
             .read_layer_with_options(
-                "ped_nodes",
-                ReadOptions::with_limit(1).with_property_fields(["NAME"]),
+                fixture::NODES_LAYER,
+                ReadOptions::with_limit(1).with_property_fields(["name"]),
             )
             .unwrap();
         let first_feature = collection.features.first().unwrap();
 
-        assert!(first_feature.property("NAME").is_some());
+        assert!(first_feature.property("name").is_some());
         assert!(first_feature.property("fid").is_none());
         match &first_feature.geometry {
-            Geometry::Point(point) => assert_coord_in_utm_37(point.coord),
+            Geometry::Point(point) => assert_coord_in_utm_33(point.coord),
             geometry => panic!("expected Point, got {}", geometry.type_name()),
         }
     }
 
     #[test]
     fn reads_edges_multilinestrings_with_limit() {
-        let dataset = GeoPackageDataset::open(asset_path("ped_edges_v2_EPSG32637.gpkg")).unwrap();
+        let (_file, dataset) = open_edges();
         let collection = dataset
-            .read_layer_with_options("ped_edges.gpkg", ReadOptions::with_limit(8))
+            .read_layer_with_options(fixture::EDGES_LAYER, ReadOptions::with_limit(8))
             .unwrap();
         assert_eq!(collection.len(), 8);
 
@@ -994,7 +1005,7 @@ mod tests {
             Geometry::MultiLineString(lines) => {
                 assert!(!lines.lines.is_empty());
                 assert!(!lines.lines[0].coords.is_empty());
-                assert_coord_in_utm_37(lines.lines[0].coords[0]);
+                assert_coord_in_utm_33(lines.lines[0].coords[0]);
             }
             geometry => panic!("expected MultiLineString, got {}", geometry.type_name()),
         }
@@ -1002,13 +1013,16 @@ mod tests {
 
     #[test]
     fn reads_dotted_layer_name_with_source_bounds() {
-        let dataset = GeoPackageDataset::open(asset_path("ped_edges_v2_EPSG32637.gpkg")).unwrap();
-        let layer = dataset.layer("ped_edges.gpkg").unwrap();
+        let (_file, dataset) = open_edges();
+        let layer = dataset.layer(fixture::EDGES_LAYER).unwrap();
         let collection = dataset
             .read_layer_with_options(
-                "ped_edges.gpkg",
+                fixture::EDGES_LAYER,
                 ReadOptions::default().with_source_bounds(SourceBounds::new(
-                    0.0, 0.0, 1.0, 1.0,
+                    fixture::FILTER_BOUNDS[0],
+                    fixture::FILTER_BOUNDS[1],
+                    fixture::FILTER_BOUNDS[2],
+                    fixture::FILTER_BOUNDS[3],
                 )),
             )
             .unwrap();
@@ -1017,10 +1031,10 @@ mod tests {
         assert!(collection.len() < layer.feature_count);
     }
 
-    fn assert_coord_in_utm_37(coord: GeoCoord) {
+    fn assert_coord_in_utm_33(coord: GeoCoord) {
         assert!(coord.lat.is_finite());
         assert!(coord.lon.is_finite());
         assert!(coord.lat > 0.0 && coord.lat < 84.0, "lat={}", coord.lat);
-        assert!(coord.lon > 36.0 && coord.lon < 42.0, "lon={}", coord.lon);
+        assert!(coord.lon > 12.0 && coord.lon < 18.0, "lon={}", coord.lon);
     }
 }

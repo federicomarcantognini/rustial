@@ -322,10 +322,10 @@ fn drape_uses_feature_elevation_mode_override_when_present() {
 
 #[cfg(feature = "geojson")]
 #[test]
-fn graph_geojson_line_mesh_clamps_to_terrain() {
-    let features = crate::formats::geojson::parse_geojson(include_str!(
-        "../../../../../../assets/graph.geojson"
-    ))
+fn geojson_network_line_mesh_clamps_to_terrain() {
+    let features = crate::formats::geojson::parse_geojson(
+        &crate::formats::geojson::synthetic_line_network(500),
+    )
     .unwrap();
     assert!(!features.is_empty());
     assert!(features.total_coords() > 0);
