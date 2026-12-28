@@ -43,7 +43,7 @@ Latest vector-import and independent-metre validation (Windows, Rust 1.97.1):
   — passed; the pure-Rust upload/reprojection paths compile for the web.
 - `cargo test -p rustial-engine --target wasm32-unknown-unknown --features geopackage --test wasm_geopackage`
   with `wasm-bindgen-test-runner` and LLVM `clang` — 3 tests passed inside
-  WebAssembly (UTM reprojection of 716 features, CRS override, error paths).
+  WebAssembly (UTM reprojection, CRS override, error paths).
   `rustial` also builds for the web with `geojson,geopackage,shapefile`.
 - Bevy renderer on the web: the facade with `bevy-renderer,terrain-rgb,geojson`
   and the renderer with `bevy/webgpu` build for `wasm32-unknown-unknown` without

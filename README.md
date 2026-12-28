@@ -38,7 +38,7 @@ available versions and breaking changes.
 
 ```toml
 [dependencies]
-rustial = { version = "0.9.1", features = ["gltf", "obj"] }
+rustial = { version = "0.9.2", features = ["gltf", "obj"] }
 ```
 
 Rustial uses the stock crates.io `wgpu`, `naga` and Bevy crates; no `[patch]`

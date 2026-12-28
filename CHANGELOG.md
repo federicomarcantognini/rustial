@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.9.2] - 2026-12-28
+
 ### Changed
 - Bevy debug files (`DebugConfig::log_file_txt`, `log_file_csv`,
   `log_file_jpg`) are now written to `target/rustial-debug` instead of
@@ -51,8 +53,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The release contract fails when `docs/status.md` or `docs/roadmap.md`
   describe a different version, and the README quick starts are compiled as
   `rustial` doctests.
-- `patches/README.md` and the root README now agree on which patches a
-  consumer needs.
 - Replaced code comments that cited a `docs/fix.md` that never existed with
   the reasoning itself, and fixed corrupted characters in several files.
 - Added the `style-json` flag to the README feature table.

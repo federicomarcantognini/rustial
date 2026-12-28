@@ -1,6 +1,6 @@
 # Rustial Roadmap
 
-Open work only, for Rustial 0.9.1. The current state is in
+Open work only, for Rustial 0.9.2. The current state is in
 [status.md](status.md); supported surfaces and release gates are in the
 [support contract](reference/support-contract.md). Completed phases and their
 design notes are in the [archived roadmap](archive/roadmap-v1.md).
@@ -16,7 +16,7 @@ rather than broad "done" labels.
 
 | Workstream | Remaining outcome | Status |
 |---|---|---|
-| Publication hygiene | 0.9.1 is published on crates.io from tag `v0.9.1`. Rustial depends only on stock crates.io crates. Keep the tag, changelog and crates.io version identical for every release. | `PARTIAL` |
+| Publication hygiene | 0.9.2 is prepared; the latest version on crates.io is 0.9.1. Rustial depends only on stock crates.io crates. Keep the tag, changelog and crates.io version identical for every release. | `PARTIAL` |
 | Upstream fixes | None submitted yet. Propose the WebGL2 BGRA and `mesh_bindings` fixes, then the remaining device-loss gaps, to `bevyengine/bevy`, and a fallible `create_buffer_init` to `gfx-rs/wgpu`. The Naga HLSL base-instance bug is already fixed in Naga 31 and arrives when Bevy moves to wgpu 31. | `NEXT` |
 | Support-contract traceability | Link every remaining stable claim in the README and crate docs to a test, example or the support contract. | `NEXT` |
 | Public API panic policy | `MapBuilder::build()` documents its panic and `try_build()` returns the error. Audit the rest of the stable facade for undocumented panics. | `PARTIAL` |
