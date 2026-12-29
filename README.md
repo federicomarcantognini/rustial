@@ -1,6 +1,6 @@
-# Rustial 2.5D
+# Rustial
 
-A scientific-grade precision geospatial library written in pure Rust.
+A geospatial library written in pure Rust.
 
 ## Features
 
